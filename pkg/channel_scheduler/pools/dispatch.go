@@ -13,9 +13,10 @@ import (
 // Lane is evidence for one credential and actual model. Missing financial and
 // performance evidence is represented by nil, never by a fabricated zero.
 type Lane struct {
-	QualitySource string `json:"quality_source,omitempty"`
-	CacheSource   string `json:"cache_source,omitempty"`
-	CacheUntil    int64  `json:"cache_until,omitempty"`
+	Short         *ShortWeight `json:"short_quality,omitempty"`
+	QualitySource string       `json:"quality_source,omitempty"`
+	CacheSource   string       `json:"cache_source,omitempty"`
+	CacheUntil    int64        `json:"cache_until,omitempty"`
 	Member
 	Actual       string   `json:"actual_model"`
 	Share        float64  `json:"share"`
@@ -45,6 +46,8 @@ type Lane struct {
 }
 
 type Snapshot struct {
+	Generation      int64    `json:"binding_generation,omitempty"`
+	ShortApplied    bool     `json:"short_quality_applied,omitempty"`
 	PricingBasis    string   `json:"pricing_basis,omitempty"`
 	RevenueSource   string   `json:"revenue_source,omitempty"`
 	ID              string   `json:"plan_id"`
@@ -90,6 +93,7 @@ type Reservation struct {
 	EstimatedLoss     int64
 	Eligible          []int
 	Normal, Recompute bool
+	protected         bool
 	exposure          Exposure
 	deltas            []delta
 	active            bool
@@ -290,7 +294,7 @@ func (b *Book) Commit(r *Reservation, p *Snapshot, id int, pool, user string, sh
 			return Exposure{}, false
 		}
 		lane, found := p.lane(id)
-		if !found || lane.Revision != r.Revision {
+		if !found || lane.Revision != r.Revision || (p.ShortApplied || r.protected) && p.ID != r.PlanID || r.protected && p.ValidUntil <= now.Unix() {
 			return Exposure{}, false
 		}
 		if r.Normal {
@@ -392,7 +396,7 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	all, personal := b.counts(p.Pool, user, shadow, s, now, nil)
-	res := &Reservation{Version: p.Version, PlanID: p.ID}
+	res := &Reservation{Version: p.Version, PlanID: p.ID, protected: p.ShortApplied && p.ValidUntil > now.Unix()}
 	admitted := make(map[int]bool, len(ids))
 	for _, id := range ids {
 		admitted[id] = true
@@ -400,6 +404,12 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 	options := make([]option, 0, len(ids))
 	tier := 4
 	for _, lane := range p.Lanes {
+		if p.ShortApplied {
+			switch lane.Reason {
+			case "pool_drain", "not_authorized", "technical_hold", "paused", "drain", "zero_weight", "credential_changed":
+				continue
+			}
+		}
 		if !admitted[lane.ID] {
 			if lane.Share > eps {
 				res.Recompute = true
@@ -431,6 +441,15 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 		}
 	}
 	key := domain{p.Pool, p.Model, shadow}
+	if p.ShortApplied {
+		// Outstanding debt earned under higher shares cannot defeat a new fast cap.
+		for _, o := range normal {
+			if prior := b.counters[key][o.l.ID]; prior != nil && prior.weight > o.l.Share/total+eps {
+				delete(b.counters, key)
+				break
+			}
+		}
+	}
 	counters := b.buckets(key, normal, total)
 	chosen := -1
 	if len(normal) > 0 && renormalizedAllowed(normal, total, p) {
@@ -470,7 +489,35 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 		}
 	} else {
 		res.Recompute = true
+		qualityRescue := false
+		if p.ShortApplied && p.ValidUntil > now.Unix() {
+			live := make([]option, 0, len(options))
+			for _, o := range options {
+				if o.l.Short == nil || o.l.Short.State == nil || o.l.Short.State.H > 0 {
+					live = append(live, o)
+				}
+			}
+			// Preserve technical and non-loss priorities even when a lane is paused.
+			if len(live) > 0 && bestEconomics(live, tier) <= best {
+				options = live
+			} else if len(live) < len(options) {
+				qualityRescue = true
+			}
+		}
 		winner, res.Decision, res.Reason = chooseRescue(p, options, tier, best)
+		if p.ShortApplied && winner.l.ID == 0 && p.ValidUntil > now.Unix() {
+			// A delegation to native would silently restore paused candidates
+			// when all prices are unknown. Keep the same admitted subset.
+			for _, o := range options {
+				if o.tier == tier && o.finance == best && (winner.l.ID == 0 || economicsOrder(p, o, winner, best) < 0) {
+					winner = o
+				}
+			}
+			res.Reason = "unverified_margin"
+		}
+		if qualityRescue && winner.l.ID != 0 && winner.l.Short != nil && winner.l.Short.State != nil && winner.l.Short.State.H == 0 {
+			res.Reason = "quality_rescue"
+		}
 		if winner.l.ID == 0 {
 			return res
 		}
