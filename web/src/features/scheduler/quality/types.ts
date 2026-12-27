@@ -144,6 +144,23 @@ export type Replay = {
   data_id: string
   digest: string
   rows: Round[]
+  counts?: {
+    normal: number
+    affinity: number
+    retry: number
+    rescue: number
+    canceled: number
+    shadow: number
+    other: number
+    technical: number
+    recovered: number
+  }
+  faults?: {
+    at: number
+    channel_id: number
+    recovered_to?: number
+    completed_ms?: number
+  }[]
   moves?: {
     session: string
     from: number

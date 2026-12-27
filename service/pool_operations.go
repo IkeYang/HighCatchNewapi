@@ -464,7 +464,15 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 			if action == "short-policy" && err == nil {
 				audit["operation"] = cmd.Operation
 				audit["input_digest"] = cmd.Digest
+				audit["previous_short_policy"] = v.Configs[id].ShortFor(cmd.Model)
 				audit["short_policy"] = cfg.ShortFor(cmd.Model)
+				audit["routing_version"] = cfg.RoutingVersion
+				if draft, ok := v.Configs[id].ShortDrafts[cmd.Model]; ok {
+					audit["previous_short_draft"] = draft
+				}
+				if cmd.Operation == "draft" {
+					audit["short_draft"] = cfg.ShortDrafts[cmd.Model]
+				}
 			}
 			if action == "inputs" && err == nil {
 				change, _ := parseOperations(body)

@@ -24,6 +24,7 @@ import { Switch } from '@/components/ui/switch'
 
 import { Block, Pager } from '../pools/Fields'
 import { episodes, label, type Episode } from './series'
+import { TechnicalEvents } from './TechnicalEvents'
 import type { Replay, Snapshot } from './types'
 import { useText } from './use-text'
 
@@ -210,6 +211,12 @@ export function Events(props: Props) {
           </p>
         </div>
       )}
+      <TechnicalEvents
+        key={props.result.data_id}
+        result={props.result}
+        zone={props.zone}
+        select={props.select}
+      />
     </Block>
   )
 }

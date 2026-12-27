@@ -106,6 +106,7 @@ func testShortChanges(t *testing.T, r *poolRuntime, db *gorm.DB, cid int) {
 	res, err := PoolShortAction(ctx, 17, "F", "short-replay", raw(trial))
 	require.NoError(t, err)
 	replay := res.(shortReplay)
+	require.Equal(t, &shortTrafficCounts{Normal: 1, Shadow: 1, Other: 1}, replay.Counts)
 	require.NotEmpty(t, replay.Rows)
 	assert.NotContains(t, string(raw(replay)), sample.ID)
 	last := replay.Rows[len(replay.Rows)-1].Lanes[0]
@@ -187,4 +188,17 @@ func testShortChanges(t *testing.T, r *poolRuntime, db *gorm.DB, cid int) {
 	var count int64
 	require.NoError(t, db.Model(&model.PoolRecord{}).Where("kind = ? AND pool_id = ? AND reason = ?", "audit", "F", "short-policy").Count(&count).Error)
 	require.Equal(t, int64(7), count)
+	var row model.PoolRecord
+	require.NoError(t, db.Where("kind = ? AND pool_id = ? AND reason = ? AND version = ?", "audit", "F", "short-policy", draft.Version).First(&row).Error)
+	var audit struct {
+		Before  pools.ShortPolicy `json:"previous_short_policy"`
+		Draft   pools.ShortPolicy `json:"short_draft"`
+		Current pools.ShortPolicy `json:"short_policy"`
+		Routing int64             `json:"routing_version"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(row.Document, &audit))
+	require.Equal(t, saved, audit.Before)
+	require.Equal(t, tuned, audit.Draft)
+	require.Equal(t, audit.Before, audit.Current)
+	require.Equal(t, original.RoutingVersion, audit.Routing)
 }

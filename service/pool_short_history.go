@@ -61,6 +61,8 @@ type frozenQuality struct {
 	estimate    *pools.Snapshot
 	dispatches  []poolEvent
 	moves       []qualityMove
+	counts      *shortTrafficCounts
+	faults      []shortFault
 	bytes       int
 }
 type qualityCache struct {
@@ -190,13 +192,14 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 	}
 	// Read indexed immutable entries. A plan target, retry, rescue, owner or
 	// shadow alone can never be evidence of a normal fresh placement.
-	rows, err := db.Model(&model.PoolRecord{}).Select("document, stamp, kind, version, plan_id").Where("pool_id = ? AND model = ? AND kind IN ? AND stamp >= ? AND stamp <= ? AND version >= ?", d.pool, d.model, []string{"dispatch", "final"}, start/1000, (end-1)/1000, d.generation).Order("stamp ASC, id ASC").Limit(maxRows + 1).Rows()
+	rows, err := db.Model(&model.PoolRecord{}).Select("document, stamp, kind, version, plan_id").Where("pool_id = ? AND model = ? AND kind IN ? AND stamp >= ? AND stamp <= ? AND version >= ?", d.pool, d.model, []string{"dispatch", "outcome", "canceled", "final"}, start/1000, (end-1)/1000, d.generation).Order("stamp ASC, id ASC").Limit(maxRows + 1).Rows()
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	count := 0
-	dispatchIDs, requestIDs := map[string]bool{}, map[string]bool{}
+	traffic := newShortTraffic()
+	requestIDs := map[string]bool{}
 	for rows.Next() {
 		count++
 		if count > maxRows {
@@ -214,6 +217,7 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 		if e.Stamp < start || e.Stamp >= end {
 			continue
 		}
+		normal := traffic.observe(e)
 		if e.Phase == "final" {
 			if m := e.Move; m != nil && m.Generation == d.generation && m.Session != "" && m.Eligible >= start && m.Eligible <= e.Stamp && m.From != m.To {
 				move := *m
@@ -224,7 +228,7 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 			}
 			continue
 		}
-		if !e.Fresh || !e.First || e.Attempt != 1 || e.Mode != pools.Active || e.Decision != "normal" && e.Decision != "thin" {
+		if !normal {
 			continue
 		}
 		plan := plans[e.PlanID]
@@ -234,16 +238,17 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 			d.gap("missing_dispatch")
 			continue
 		}
-		if dispatchIDs[e.DispatchID] || requestIDs[e.RequestID] {
+		if requestIDs[e.RequestID] {
 			continue
 		}
-		dispatchIDs[e.DispatchID], requestIDs[e.RequestID] = true, true
+		requestIDs[e.RequestID] = true
 		d.dispatches = append(d.dispatches, poolEvent{Stamp: e.Stamp, ChannelID: e.ChannelID, Actual: e.Actual, Revision: e.Revision, PlanID: e.PlanID})
 		d.bytes += 768
 		if d.bytes > 64<<20 {
 			return errors.New("quality_window_too_large")
 		}
 	}
+	traffic.finish(d)
 	if len(d.moves) == 0 {
 		d.gap("missing_session")
 	}

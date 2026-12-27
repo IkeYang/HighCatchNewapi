@@ -49,12 +49,14 @@ type shortRow struct {
 	Lanes []shortLane `json:"lanes"`
 }
 type shortReplay struct {
-	Seq    int64         `json:"seq"`
-	ID     string        `json:"data_id"`
-	Digest string        `json:"digest"`
-	Rows   []shortRow    `json:"rows"`
-	Moves  []qualityMove `json:"moves"`
-	Gaps   []string      `json:"gaps"`
+	Counts *shortTrafficCounts `json:"counts,omitempty"`
+	Faults []shortFault        `json:"faults,omitempty"`
+	Seq    int64               `json:"seq"`
+	ID     string              `json:"data_id"`
+	Digest string              `json:"digest"`
+	Rows   []shortRow          `json:"rows"`
+	Moves  []qualityMove       `json:"moves"`
+	Gaps   []string            `json:"gaps"`
 }
 
 func (out *shortReplay) gap(key string) {
@@ -177,7 +179,7 @@ func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel
 }
 
 func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPolicy) (shortReplay, error) {
-	out := shortReplay{Seq: seq, ID: d.meta.ID, Digest: poolHash(d.meta.ID, policy), Gaps: slices.Clone(d.meta.Gaps), Moves: d.moves, Rows: make([]shortRow, 0, len(d.times))}
+	out := shortReplay{Seq: seq, ID: d.meta.ID, Digest: poolHash(d.meta.ID, policy), Gaps: slices.Clone(d.meta.Gaps), Moves: d.moves, Counts: d.counts, Faults: d.faults, Rows: make([]shortRow, 0, len(d.times))}
 	a, b := make([]qualityCursor, len(d.lines)), make([]qualityCursor, len(d.lines))
 	var plan *pools.Snapshot
 	pi, di := 0, 0
