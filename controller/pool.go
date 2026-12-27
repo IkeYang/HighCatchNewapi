@@ -83,12 +83,8 @@ func PoolAdmin(action string) gin.HandlerFunc {
 			poolResponse(c, data, err)
 			return
 		}
-		if action == "quality-schedule" || action == "quality-fetch" {
-			if len(c.Request.Header.Values("Idempotency-Key")) != 1 {
-				poolResponse(c, nil, errors.New("idempotency_key_required"))
-				return
-			}
-			data, err := service.PoolQualityWrite(c.Request.Context(), c.GetInt("id"), action, c.GetHeader("Idempotency-Key"), body)
+		if action == "short-history" || action == "short-replay" || action == "short-preview" {
+			data, err := service.PoolShortAction(c.Request.Context(), c.GetInt("id"), id, action, body)
 			poolResponse(c, data, err)
 			return
 		}

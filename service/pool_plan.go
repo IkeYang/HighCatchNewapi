@@ -172,6 +172,9 @@ func (d *poolData) prepare(v *poolView, cfg pools.Config, policy pools.Policy, n
 	policy.Members = slices.Clone(policy.Members)
 	slices.SortFunc(policy.Members, func(a, b pools.Member) int { return cmp.Compare(a.ID, b.ID) })
 	s := &pools.Snapshot{ID: uuid.NewString(), Pool: cfg.ID, Model: policy.Model, Version: cfg.RoutingVersion, SettingsVersion: v.Settings.Version, Tariff: policy.Tariff, Unit: policy.Unit, Currency: policy.Currency, Scale: policy.Scale, Rules: policy.Rules, Weights: pools.WeightVersion, AsOf: d.now.Unix(), ValidUntil: d.now.Add(time.Duration(v.Settings.TTL) * time.Minute).Unix(), Status: "unavailable", Scope: "hc_only", Warnings: []string{}}
+	if cfg.Binding != nil {
+		s.Generation = cfg.Binding.Generation
+	}
 	for _, e := range d.facts[pools.Revenue] {
 		if e.Pool != cfg.ID || e.Model != policy.Model || e.Unit != policy.Unit || e.Tariff != policy.Tariff || e.Currency != policy.Currency || e.Until == nil || !e.Until.After(d.now) {
 			continue
@@ -397,7 +400,14 @@ func (r *poolRuntime) preview(ctx context.Context, v *poolView, cfg pools.Config
 	if err != nil {
 		return nil, err
 	}
-	return plans[poolKey{cfg.ID, p.Model}], nil
+	plan := plans[poolKey{cfg.ID, p.Model}]
+	if r.usesShort(cfg, p.Model) && p.Strategy == "auto" {
+		f, _ := loadQualityHistory(now)
+		if err := protectPlan(ctx, plan, cfg, f, now); err != nil {
+			return nil, err
+		}
+	}
+	return plan, nil
 }
 
 func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
@@ -408,6 +418,8 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 	previous := r.plans.Load()
 	next := &poolPlanSet{Plans: map[poolKey]*pools.Snapshot{}, Updated: now}
 	native := poolNativeState()
+	evidence, _ := loadQualityHistory(now)
+	r.qualityEvidence.Store(evidence)
 	for _, id := range pools.IDs {
 		cfg := v.Configs[id]
 		if len(cfg.Models) == 0 {
@@ -422,10 +434,18 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 			return err
 		}
 		for key, plan := range plans {
+			if r.usesShort(cfg, key.model) {
+				if err := protectPlan(ctx, plan, cfg, evidence, now); err != nil {
+					return err
+				}
+			}
 			if previous != nil {
 				prior := previous.Plans[key]
 				if prior != nil && prior.Version == plan.Version && prior.SettingsVersion == plan.SettingsVersion && prior.ValidUntil > now.Unix() && prior.Mapping == plan.Mapping {
-					if plan.Status == "failed" && (!r.operational || prior.Digest == plan.Digest) || now.Unix()-prior.AsOf < int64(v.Settings.Period)*60 && (prior.Digest == plan.Digest || !r.operational && !force && prior.Status == plan.Status && prior.Status != "target_shortfall") {
+					unchanged := prior.Digest == plan.Digest
+					legacyReuse := !prior.ShortApplied && !plan.ShortApplied && !r.operational && !force && prior.Status == plan.Status && prior.Status != "target_shortfall"
+					keepOnFailure := plan.Status == "failed" && !prior.ShortApplied && (!r.operational || unchanged)
+					if keepOnFailure || now.Unix()-prior.AsOf < int64(v.Settings.Period)*60 && (unchanged || legacyReuse) {
 						next.Plans[key] = prior
 						continue
 					}

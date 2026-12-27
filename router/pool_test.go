@@ -23,6 +23,11 @@ func TestPoolAllocationAdminScopes(t *testing.T) {
 		permission     authz.Permission
 	}{
 		{http.MethodGet, "allocation", authz.ChannelRead},
+		{http.MethodGet, "quality/config", authz.ChannelRead},
+		{http.MethodPost, "quality/history", authz.ChannelRead},
+		{http.MethodPost, "quality/replay", authz.ChannelRead},
+		{http.MethodPost, "quality/preview", authz.ChannelSensitiveWrite},
+		{http.MethodPut, "quality/policy", authz.ChannelSensitiveWrite},
 		{http.MethodPut, "profile", authz.ChannelSensitiveWrite},
 		{http.MethodPut, "inputs", authz.ChannelSensitiveWrite},
 		{http.MethodPost, "simulate", authz.ChannelRead},

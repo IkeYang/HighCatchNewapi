@@ -147,10 +147,13 @@ func testOperatingInputs(t *testing.T, r *poolRuntime, db *gorm.DB, cid int) {
 	require.Nil(t, r.currentPlan("F", name).Lanes[0].Q)
 	testProfileChanges(t, r, db, cid)
 	// An API assessment returning after a manual edit does not override it.
-	inputs.Scores[accountIdentity{Channel: cid, Revision: rev}] = qualityScore{Channel: cid, Revision: rev, Score: common.GetPointer(98.0), Count: 44, Models: 2, Observed: now.Unix(), Until: now.Unix() + 60}
+	inputs.Scores[accountIdentity{Channel: cid, Revision: rev}] = qualityScore{ByModel: map[string]qualityScore{actual: {Channel: cid, Actual: actual, Revision: rev, Score: common.GetPointer(98.), Count: 44, Observed: now.Unix(), Until: now.Unix() + 60}}, Channel: cid, Revision: rev, Score: common.GetPointer(98.0), Count: 44, Models: 2, Observed: now.Unix(), Until: now.Unix() + 60}
 	require.NoError(t, r.refreshPlans(ctx, true))
 	require.Equal(t, 99.8, *r.currentPlan("R", name).Lanes[0].Q)
 	require.Equal(t, 98., *r.currentPlan("F", name).Lanes[0].Q)
+	require.NoError(t, write("F", "quality-cost-fixture", operationChange{Action: "save", Base: info("F").Version, Model: name, Reason: "fixture rate", Entries: []operationOverride{{Channel: cid, Revision: rev, Model: name, Actual: actual, Cost: common.GetPointer(.15)}}}))
+	require.NoError(t, r.refreshPlans(ctx, true))
+	testShortChanges(t, r, db, cid)
 	allInfo, err := r.inputStatus(r.view.Load(), r.view.Load().Configs["F"], "*")
 	require.NoError(t, err)
 	require.Len(t, allInfo.Entries, 1)
@@ -329,6 +332,9 @@ func TestOperatingRatesAndQualityIdentity(t *testing.T) {
 	require.Equal(t, 90., *aggregate.Score)
 	require.Equal(t, 17, aggregate.Count)
 	require.Equal(t, 2, aggregate.Models)
+	require.Equal(t, 99., *aggregate.ByModel["test"].Score)
+	require.Equal(t, 81., *aggregate.ByModel["other"].Score)
+	require.Nil(t, aggregate.ByModel["unmapped"].Score)
 	old := second
 	old.Actual = "old-model"
 	old.Observed = now.Add(-7 * time.Hour).Unix()

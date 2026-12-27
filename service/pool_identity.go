@@ -30,6 +30,7 @@ type VerifiedSubTenant struct {
 	generation                       int64
 }
 type poolRequest struct {
+	move                  *qualityMove
 	localToken, localUser int
 	tenant                VerifiedSubTenant
 	runtime               *poolRuntime

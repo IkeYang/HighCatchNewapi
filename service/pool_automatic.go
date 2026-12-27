@@ -25,14 +25,16 @@ type accountIdentity struct {
 	Revision string
 }
 type qualityScore struct {
-	Channel  int      `json:"channel_id"`
-	Revision string   `json:"credential_revision"`
-	Actual   string   `json:"actual_model"`
-	Score    *float64 `json:"q_pct"`
-	Count    int      `json:"sample_count"`
-	Models   int      `json:"model_count"`
-	Observed int64    `json:"observed_at"`
-	Until    int64    `json:"valid_until"`
+	// Account-level aggregates are for display only. Route by verified actual model.
+	ByModel  map[string]qualityScore `json:"-"`
+	Channel  int                     `json:"channel_id"`
+	Revision string                  `json:"credential_revision"`
+	Actual   string                  `json:"actual_model"`
+	Score    *float64                `json:"q_pct"`
+	Count    int                     `json:"sample_count"`
+	Models   int                     `json:"model_count"`
+	Observed int64                   `json:"observed_at"`
+	Until    int64                   `json:"valid_until"`
 }
 type accountMeasurement struct {
 	CachePct *float64 `json:"cache_pct"`
@@ -78,11 +80,12 @@ func qualitySnapshot(now time.Time, catalog map[int]pools.CatalogEntry) (map[acc
 		return nil, 0
 	}
 	type scoreAggregate struct {
-		total  float64
-		count  int
-		models int
-		oldest int64
-		until  int64
+		byModel map[string]qualityScore
+		total   float64
+		count   int
+		models  int
+		oldest  int64
+		until   int64
 	}
 	aggregates := make(map[accountIdentity]scoreAggregate, len(file.Rows))
 	seen := make(map[inputIdentity]struct{}, len(file.Rows))
@@ -109,6 +112,10 @@ func qualitySnapshot(now time.Time, catalog map[int]pools.CatalogEntry) (map[acc
 		if aggregate.models == 0 || q.Observed < aggregate.oldest {
 			aggregate.oldest = q.Observed
 		}
+		if aggregate.byModel == nil {
+			aggregate.byModel = map[string]qualityScore{}
+		}
+		aggregate.byModel[q.Actual] = q
 		aggregate.total += *q.Score
 		if aggregate.models == 0 || q.Count < aggregate.count {
 			aggregate.count = q.Count
@@ -122,7 +129,7 @@ func qualitySnapshot(now time.Time, catalog map[int]pools.CatalogEntry) (map[acc
 			continue
 		}
 		average := aggregate.total / float64(aggregate.models)
-		values[account] = qualityScore{Channel: account.Channel, Revision: account.Revision, Score: &average, Count: aggregate.count, Models: aggregate.models, Observed: aggregate.oldest, Until: aggregate.until}
+		values[account] = qualityScore{ByModel: aggregate.byModel, Channel: account.Channel, Revision: account.Revision, Score: &average, Count: aggregate.count, Models: aggregate.models, Observed: aggregate.oldest, Until: aggregate.until}
 	}
 	return values, file.Stamp
 }
@@ -373,7 +380,7 @@ func (o *operatingInputs) apply(l *pools.Lane, policy pools.Policy, rateMode boo
 	if l.Q != nil {
 		l.QualitySource = "quality_events"
 	}
-	if q, ok := o.scores[id]; ok && q.Observed <= at && q.Until > at && q.Observed+int64(settings.FreshHours)*3600 > at && q.Observed >= l.LastQuality && !l.Bad && l.Quality != "once" {
+	if q, ok := o.scores[id].ByModel[l.Actual]; ok && q.Observed <= at && q.Until > at && q.Observed+int64(settings.FreshHours)*3600 > at && q.Observed >= l.LastQuality && !l.Bad && l.Quality != "once" {
 		l.Q, l.QualityN, l.QualitySource, l.New, l.LastQuality = q.Score, q.Count, "quality_api", q.Count < settings.MinQuality, q.Observed
 		l.QualityUntil = min(q.Until, q.Observed+int64(settings.FreshHours)*3600)
 		l.Quality = "normal"

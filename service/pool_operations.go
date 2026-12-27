@@ -203,6 +203,10 @@ func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, ac
 		if err := r.bind(tx, v, cfg, b); err != nil {
 			return nil, err
 		}
+	case "short-policy":
+		if err := r.setShort(tx, v, cfg, cmd, raw, actor); err != nil {
+			return nil, err
+		}
 	case "profile":
 		if err := r.setProfile(tx, cfg, cmd, now); err != nil {
 			return nil, err
@@ -292,7 +296,8 @@ func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, ac
 	default:
 		return nil, errors.New("unknown_operation")
 	}
-	if action != "draft" && action != "quality-rechecks" && action != "acknowledge" {
+	configOnly := action == "short-policy" && (cmd.Operation == "draft" || !r.shortQuality[cfg.ID])
+	if !configOnly && action != "draft" && action != "quality-rechecks" && action != "acknowledge" {
 		cfg.RoutingVersion = version
 	}
 	cfg.Version = version
@@ -455,6 +460,11 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 				audit["profile"] = cmd.Profile
 				audit["previous_profile"] = v.Configs[id].SelectedProfile(cmd.Model)
 				audit["input_digest"] = cmd.Digest
+			}
+			if action == "short-policy" && err == nil {
+				audit["operation"] = cmd.Operation
+				audit["input_digest"] = cmd.Digest
+				audit["short_policy"] = cfg.ShortFor(cmd.Model)
 			}
 			if action == "inputs" && err == nil {
 				change, _ := parseOperations(body)
