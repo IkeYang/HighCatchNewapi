@@ -1,0 +1,219 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import {
+  StaticDataTable,
+  type StaticDataTableColumn,
+} from '@/components/data-table'
+import { Button } from '@/components/ui/button'
+
+import { Block, Pager } from '../pools/Fields'
+import { actual, delta, label } from './series'
+import type { Account, Lane, Round, State } from './types'
+import { useText } from './use-text'
+
+type Props = {
+  accounts: Account[]
+  rows: Round[]
+  focus: string
+  selected: number
+  select: (i: number) => void
+  zone: string
+}
+
+export function Rounds(props: Props) {
+  const { t } = useTranslation()
+  const { clock, number, decimal, pct, describe } = useText(props.zone)
+  const ref = useRef<HTMLDivElement>(null)
+  const size = 12
+  const page = Math.floor(props.selected / size)
+  const names = new Map(props.accounts.map((a) => [a.id, label(a)]))
+  const current = props.rows[props.selected]
+  const active = props.selected
+  useEffect(() => {
+    const box = ref.current
+    const target = box?.querySelector<HTMLElement>('[aria-current="step"]')
+    if (target && box) box.scrollTop = target.offsetTop - box.clientHeight / 2
+  }, [active])
+  function sent(lane: Lane) {
+    if (lane.total == null || lane.total < 0) return t('Unknown')
+    if (!lane.total) return t('No new sessions')
+    return `${pct(actual(lane))} · ${number(lane.sent)}/${number(lane.total)}`
+  }
+  function component(flag?: boolean) {
+    if (flag == null) return '—'
+    return flag ? t('Passed') : t('Failed')
+  }
+  function state(s: State) {
+    return (
+      <span className='space-y-1'>
+        <span className='block'>
+          {describe(s.mode)} · {describe(s.why)}
+        </span>
+        <span className='block'>
+          S {decimal(s.s)} · C {pct(s.c)} · h {pct(s.h)}
+        </span>
+        <span className='block'>
+          {t('Fast / severe / perfect')} · {number(s.fast)} / {number(s.bad)} /{' '}
+          {number(s.good)}
+        </span>
+        <span className='block'>
+          w {decimal(s.w)} · p {pct(s.p)} · {t('Feasible share')}{' '}
+          {pct(s.feasible)}
+        </span>
+      </span>
+    )
+  }
+  const columns: StaticDataTableColumn<Lane>[] = [
+    {
+      id: 'account',
+      header: t('Account and actual model'),
+      cell: (l) => (
+        <div className='max-w-64 min-w-36 break-all whitespace-normal'>
+          {names.get(l.id) ?? l.id}
+          <div>
+            {l.observed ? t('New probe') : t('No new probe')} · x{' '}
+            {decimal(l.adjusted.x)}
+          </div>
+          <div>
+            {t('Pelican / fingerprint')} · {component(l.pelican)} /{' '}
+            {component(l.fingerprint)}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'actual',
+      header: t('Historical actual'),
+      cell: (l) => (
+        <div>
+          <div>b {pct(l.base)}</div>
+          <div>
+            {t('Planned')} {pct(l.planned)}
+          </div>
+          <div>{sent(l)}</div>
+        </div>
+      ),
+    },
+    {
+      id: 'current',
+      header: t('Current group replay'),
+      cell: (l) => state(l.current),
+    },
+    {
+      id: 'adjusted',
+      header: t('Adjusted replay'),
+      cell: (l) => state(l.adjusted),
+    },
+    { id: 'delta', header: t('Change (pp)'), cell: (l) => decimal(delta(l)) },
+  ]
+  const items = props.rows
+    .slice(page * size, page * size + size)
+    .flatMap((row, i) => {
+      const lanes = props.focus
+        ? row.lanes.filter((l) => l.id === props.focus)
+        : row.lanes
+      return lanes.map((l) => ({ index: page * size + i, at: row.at, l }))
+    })
+  return (
+    <Block
+      title={`${t('Round details')} · ${clock(current.at)}`}
+      description={t(
+        'Filtering highlights an account. The denominator always includes the whole request model pool.'
+      )}
+    >
+      <StaticDataTable
+        columns={columns}
+        data={current.lanes}
+        getRowKey={(lane) => lane.id}
+        getRowClassName={(l) => (l.id === props.focus ? 'bg-muted' : undefined)}
+      />
+      <div className='relative max-h-96 overflow-y-auto' ref={ref}>
+        <StaticDataTable
+          data={items}
+          getRowKey={({ index, l }) => `${index}-${l.id}`}
+          getRowClassName={({ index }) =>
+            index === props.selected ? 'bg-muted' : undefined
+          }
+          columns={[
+            {
+              id: 'time',
+              header: t('Time'),
+              cell: ({ index, at }) => (
+                <Button
+                  variant='link'
+                  size='sm'
+                  aria-current={index === props.selected ? 'step' : undefined}
+                  onClick={() => props.select(index)}
+                >
+                  {clock(at)}
+                </Button>
+              ),
+            },
+            {
+              id: 'id',
+              header: t('Account'),
+              cell: ({ l }) => names.get(l.id) ?? l.id,
+            },
+            {
+              id: 'x',
+              header: 'x',
+              cell: ({ l }) => (l.observed ? decimal(l.adjusted.x) : '—'),
+            },
+            { id: 's', header: 'S', cell: ({ l }) => decimal(l.adjusted.s) },
+            { id: 'h', header: 'h', cell: ({ l }) => pct(l.adjusted.h) },
+            {
+              id: 'actual',
+              header: t('Historical actual'),
+              cell: ({ l }) => sent(l),
+            },
+            {
+              id: 'current',
+              header: t('Current group replay'),
+              cell: ({ l }) => pct(l.current.p),
+            },
+            {
+              id: 'adjusted',
+              header: t('Adjusted replay'),
+              cell: ({ l }) => pct(l.adjusted.p),
+            },
+            {
+              id: 'delta',
+              header: t('Change (pp)'),
+              cell: ({ l }) => decimal(delta(l)),
+            },
+            {
+              id: 'reason',
+              header: t('Reason'),
+              cell: ({ l }) => describe(l.adjusted.why),
+            },
+          ]}
+        />
+      </div>
+      <Pager
+        page={page}
+        total={props.rows.length}
+        size={size}
+        onChange={(p) => props.select(p * size)}
+      />
+    </Block>
+  )
+}

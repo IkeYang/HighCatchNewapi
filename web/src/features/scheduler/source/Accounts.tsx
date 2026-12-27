@@ -46,6 +46,7 @@ type Props = {
   data?: SourceSnapshot
   disabled: boolean
   afterImport: () => void
+  onQuality?: (entry: Entry) => void
   refreshSource?: () => void
 }
 
@@ -219,6 +220,26 @@ export function Accounts(props: Props) {
           {local?.groups.join(' · ')}
         </span>
       ),
+    })
+  }
+  if (props.onQuality) {
+    columns.push({
+      id: 'quality',
+      header: t('Intelligence history and tuning'),
+      cell: ({ local }) =>
+        local ? (
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={props.disabled}
+            aria-label={`${t('Intelligence history and tuning')} #${local.channel_id}`}
+            onClick={() => props.onQuality?.(local)}
+          >
+            {t('Replay')}
+          </Button>
+        ) : (
+          '—'
+        ),
     })
   }
   function confirmImport() {

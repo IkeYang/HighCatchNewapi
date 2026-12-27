@@ -43,6 +43,7 @@ type DeskProps = {
   userId: number
   model: string
   onModel: (name: string) => void
+  onQuality?: (name: string) => void
   sensitive: boolean
   refresh: () => void
 }
@@ -141,6 +142,15 @@ export function AllocationDesk(props: DeskProps) {
           )}
         </div>
         <div className='flex max-w-full flex-wrap items-center gap-2'>
+          {props.onQuality && (
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => props.onQuality?.(model)}
+            >
+              {t('Intelligence history and tuning')}
+            </Button>
+          )}
           <Pick
             label={t('Time range')}
             compact

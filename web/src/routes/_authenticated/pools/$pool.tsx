@@ -34,7 +34,17 @@ import { useAuthStore } from '@/stores/auth-store'
 export const Route = createFileRoute('/_authenticated/pools/$pool')({
   validateSearch: (
     search: Record<string, unknown>
-  ): { tab?: 'inputs' | 'replay' | 'allocation'; model?: string } => ({
+  ): {
+    tab?: 'inputs' | 'replay' | 'allocation' | 'quality'
+    model?: string
+    channel?: number
+  } => ({
+    channel:
+      typeof search.channel === 'number' &&
+      Number.isSafeInteger(search.channel) &&
+      search.channel > 0
+        ? search.channel
+        : undefined,
     model:
       typeof search.model === 'string' && search.model.length <= 128
         ? search.model
@@ -42,6 +52,7 @@ export const Route = createFileRoute('/_authenticated/pools/$pool')({
     tab:
       search.tab === 'inputs' ||
       search.tab === 'replay' ||
+      search.tab === 'quality' ||
       search.tab === 'allocation'
         ? search.tab
         : undefined,
