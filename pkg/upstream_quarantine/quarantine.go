@@ -209,8 +209,11 @@ func (s *Store) Load() error {
 		s.unavailable = true
 		return ErrUnavailable
 	}
-	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 48<<20+1))
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
 	var loaded state
 	if err != nil || len(data) > 48<<20 || common.Unmarshal(data, &loaded) != nil || loaded.Schema != 1 || loaded.Entries == nil || len(loaded.Entries) > MaxUpstreams+MaxApprovedHistory {
 		s.unavailable = true
@@ -325,7 +328,7 @@ func (s *Store) saveLocked() error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(name, s.path)
+		err = replaceStateFile(name, s.path)
 	}
 	if err != nil {
 		return ErrUnavailable
@@ -788,6 +791,14 @@ func (s *Store) Complete(task Task, r Result) error {
 		copyEntry := *item
 		copyEntry.Results = slices.Clone(item.Results)
 		oldEntries[id] = &copyEntry
+	}
+	if r.Reason == "deferred_budget" {
+		e.RunID, e.RunExpires, e.NextProbeAt = 0, 0, s.now().Unix()+60
+		if err := s.saveLocked(); err != nil {
+			s.data.Entries = oldEntries
+			return err
+		}
+		return nil
 	}
 	encodedHTML, encodeErr := common.Marshal(r.HTML)
 	if encodeErr != nil || len(r.HTML) > MaxHTMLBytes || len(encodedHTML) > MaxHTMLBytes {

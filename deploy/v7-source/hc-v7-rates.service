@@ -1,0 +1,31 @@
+[Unit]
+Description=HighCatch V7 supplier rate lookup
+After=network-online.target
+ConditionPathExists=/var/lib/new-api-v7/new-api.db
+
+[Service]
+Type=oneshot
+User=newapi-v7
+Group=newapi-v7
+WorkingDirectory=/var/lib/new-api-v7
+Environment=NEW_API_DB=/var/lib/new-api-v7/new-api.db
+Environment=UPSTREAM_BILLING_SNAPSHOT=/var/lib/new-api-v7/upstream-billing.json
+Environment=UPSTREAM_BILLING_FALLBACKS=/var/lib/new-api-v7/upstream-billing-fallbacks.json
+ExecStart=/usr/bin/python3 -I -B /opt/hc-v7-operations/v7_inputs.py rates
+PrivateTmp=true
+NoNewPrivileges=true
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/new-api-v7
+InaccessiblePaths=/var/lib/new-api-high-cache /etc/new-api-v7 /var/run/docker.sock
+MemoryMax=96M
+MemorySwapMax=0
+CPUQuota=10%
+CPUWeight=5
+IOWeight=10
+Nice=15
+TasksMax=12
+LimitCORE=0
+UMask=0077
+TimeoutStartSec=200

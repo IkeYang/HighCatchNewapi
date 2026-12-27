@@ -53,6 +53,7 @@ go.work.sum
 *.sqlite3-*
 *.db-*
 *.sql
+!/deploy/v7-source/sub-read.sql
 *.dump
 *.log
 *.log.*

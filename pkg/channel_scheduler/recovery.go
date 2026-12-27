@@ -214,6 +214,11 @@ func (e *Engine) refreshRecoveryScheduleLocked(s *channelState, m *Metrics) {
 		m.RecoveryReason = "probe_model_not_selected"
 		return
 	}
+	if m.BudgetRetryAt > e.now().Unix() {
+		m.RecoveryReason = "deferred_budget"
+		m.NextProbeAt = m.BudgetRetryAt
+		return
+	}
 	if m.RecoveryAnchorAt == 0 {
 		m.RecoveryAnchorAt = m.LastSeen
 		if m.RecoveryAnchorAt == 0 {
@@ -469,6 +474,18 @@ func (e *Engine) CompleteRecoveryProbe(task RecoveryProbeTask, result RecoveryPr
 	if e.channels[task.ChannelID] != s || s.channel.Identity != task.Identity || e.findMetricLocked(s, task.Model, task.Group) != m || m.RecoveryGeneration != task.Generation {
 		_ = e.writeLocked()
 		return false
+	}
+	if valid && result.Reason == "deferred_budget" {
+		m.BudgetRetryAt = e.now().Unix() + 60
+		if task.Kind == "idle" {
+			m.IdleProbeNextAt, m.IdleProbeReason = m.BudgetRetryAt, result.Reason
+		} else {
+			m.Health = "open"
+			m.NextProbeAt, m.OpenUntil, m.RecoveryReason = m.BudgetRetryAt, m.BudgetRetryAt, result.Reason
+			m.ManualProbeRequested = task.Manual
+		}
+		e.addEventLocked(Event{Type: "probe", ChannelID: task.ChannelID, Model: task.Model, Group: task.Group, Reason: result.Reason})
+		return e.writeLocked() == nil
 	}
 	if task.Kind == "idle" {
 		return e.completeIdleProbeLocked(task, result, s, m, valid)

@@ -1,0 +1,9 @@
+[Unit]
+Description=Start a V7 quality pull requested from the admin console
+
+[Path]
+PathExists=/var/lib/new-api-v7/quality-refresh.request
+Unit=hc-v7-quality.service
+
+[Install]
+WantedBy=multi-user.target

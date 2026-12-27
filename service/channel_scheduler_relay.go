@@ -429,6 +429,7 @@ func FinalizeScheduledUpstream(c *gin.Context, apiErr *types.NewAPIError) *types
 // ReleaseScheduledRequest also covers validation errors and panics before an
 // attempt starts. A lease is always released once, independently of success.
 func ReleaseScheduledRequest(c *gin.Context) {
+	cancelPoolReservation(c)
 	value, exists := c.Get(schedulerRequestContextKey)
 	if !exists {
 		return
@@ -586,6 +587,7 @@ func FinishScheduledAttempt(c *gin.Context, info *relaycommon.RelayInfo, apiErr 
 			RequestPolicy(c).AddEvent(PolicyEvent{ChannelID: state.channelID, Model: state.modelName, Decision: PolicyDecision{Action: "unbind", Reason: "upstream_failure_binding_cleared", Source: "scheduler"}})
 		}
 	}
+	finishPoolAttempt(c, sample)
 	ObserveScheduledAttempt(sample)
 }
 
@@ -817,6 +819,9 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 		}
 	}
 	if state.ownershipReason != "" && affinityID == 0 {
+		if poolRequestFor(c) != nil {
+			return nil, "", &ChannelSelectError{StatusCode: http.StatusConflict, Message: "unsafe_continuation"}
+		}
 		if !strings.HasPrefix(state.ownershipReason, "upstream_state_") {
 			return nil, "", &ChannelSelectError{StatusCode: http.StatusBadRequest, Message: "scheduler_request_not_inspectable"}
 		}
@@ -920,17 +925,31 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 		}
 		groups = ordered
 	}
+	initial := retry.GetRetry() == 0 && affinityID == 0 && state.affinityChannelID == 0 && len(state.excluded) == 0 &&
+		(state.bindingState == "not_matched" || state.bindingState == "binding_miss") && state.ownershipReason == "" && !IsStandaloneSearch(c)
+	if recovery := conversationRecoveryRequestFor(c); recovery != nil {
+		initial = initial && !recovery.attempt.Recovery && !recovery.attempt.Reconstructed
+	}
+	if lossy := lossyPrivateRequest(c); lossy != nil {
+		initial = initial && !lossy.active && !lossy.continuation
+	}
+	p := poolRequestFor(c)
+	if p != nil {
+		p.initial = initial && state.replayable && RequestPolicy(c).SessionMode != "strict" && !constraints.SuppressesRetry() && c.GetString("expected_task_plugin_key") == ""
+		if _, pinned, _ := constraints.ResolvedPin(); pinned {
+			p.initial = false
+		}
+	}
 	if !state.highCacheDecided {
 		state.highCacheDecided = true
-		initial := retry.GetRetry() == 0 && affinityID == 0 && state.affinityChannelID == 0 && len(state.excluded) == 0 &&
-			(state.bindingState == "not_matched" || state.bindingState == "binding_miss") && state.ownershipReason == "" && !IsStandaloneSearch(c)
-		if recovery := conversationRecoveryRequestFor(c); recovery != nil {
-			initial = initial && !recovery.attempt.Recovery && !recovery.attempt.Reconstructed
+		active := false
+		if p != nil && p.initial && p.text {
+			if cfg, ok := p.current(); ok && p.mode(cfg) == "active" {
+				plan := p.plan()
+				active = plan != nil && plan.Version == cfg.RoutingVersion
+			}
 		}
-		if lossy := lossyPrivateRequest(c); lossy != nil {
-			initial = initial && !lossy.active && !lossy.continuation
-		}
-		state.highCacheRoute = initial && channelSchedulerEngine.DrawHighCacheRoute()
+		state.highCacheRoute = initial && !active && channelSchedulerEngine.DrawHighCacheRoute()
 	}
 	abilities := model.GetAllEnableAbilities()
 	var revisitCandidate *model.Channel
@@ -954,6 +973,8 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 				switch {
 				case err != nil || channel == nil:
 					candidate.Reason = "channel_unavailable"
+				case !poolChannelAllowed(c, retry.ModelName, group, channel, false):
+					candidate.Reason = "pool_excluded"
 				case model.IsChannelQuarantined(channel.Id):
 					candidate.Name = channel.Name
 					candidate.Reason = "quarantined"
@@ -1018,7 +1039,7 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 		if affinityGroup == group {
 			preferred = affinityID
 		}
-		channel, lease, reason, trace := selectScheduledChannelForRoute(candidates, retry.ModelName, state.excluded, preferred, state.highCacheRoute && retry.GetRetry() == 0, group)
+		channel, lease, reason, trace := selectPoolRoute(p, candidates, retry.ModelName, state.excluded, preferred, state.highCacheRoute && retry.GetRetry() == 0, group)
 		if lossy := lossyPrivateRequest(c); lossy != nil && lossy.active && reason == "last_resort_unhealthy" && lease != nil {
 			lease.Release()
 			continue
@@ -1053,6 +1074,9 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 			}
 		}
 		source := "economic"
+		if strings.HasPrefix(reason, "v7_") {
+			source = "v7"
+		}
 		if strings.HasPrefix(reason, "high_cache_") {
 			source = "high_cache_pool"
 		}
@@ -1116,6 +1140,9 @@ func recordScheduledSelection(c *gin.Context, channel *model.Channel, modelName,
 			decision = trace
 		}
 	}
+	if p := poolRequestFor(c); p != nil {
+		p.selection, p.source = reason, source
+	}
 	decision.RequestID = c.GetString(common.RequestIdKey)
 	decision.Attempt = RequestPolicy(c).Attempts + 1
 	decision.SelectionSource = source
@@ -1152,6 +1179,9 @@ func recordScheduledSelection(c *gin.Context, channel *model.Channel, modelName,
 func scopedAffinityValue(c *gin.Context, value string) string {
 	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
 	tokenID := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
+	if p := poolRequestFor(c); p != nil {
+		return poolHash("affinity-v7", p.tenant.namespace, userID, tokenID, p.model, p.tenant.group, value)
+	}
 	if userID == 0 && tokenID == 0 {
 		return value
 	}

@@ -1,0 +1,9 @@
+[Unit]
+Description=Start a V7 supplier price pull requested from the admin console
+
+[Path]
+PathExists=/var/lib/new-api-v7/rates-refresh.request
+Unit=hc-v7-rates.service
+
+[Install]
+WantedBy=multi-user.target

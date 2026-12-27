@@ -1,0 +1,33 @@
+[Unit]
+Description=One bounded read-only SUB snapshot for V7 (%i)
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+Environment=V7_FEED_DIR=/run/%i
+ExecStart=/usr/bin/python3 -I -B /opt/hc-v7-source/bridge.py
+User=root
+Group=root
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+MemoryHigh=80M
+MemoryMax=128M
+MemorySwapMax=0
+CPUQuota=15%
+CPUWeight=10
+IOWeight=10
+Nice=15
+TasksMax=32
+RuntimeMaxSec=10
+LimitCORE=0
+StandardOutput=null
+StandardError=null

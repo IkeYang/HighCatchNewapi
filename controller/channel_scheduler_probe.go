@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ type boundedSchedulerProbeBody struct {
 }
 
 func StartChannelSchedulerProbeWorker(ctx context.Context) {
+	if os.Getenv("HC_V7_DISABLE_PROBES") == "true" {
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -118,7 +122,7 @@ func runChannelSchedulerRecoveryProbe(parent context.Context) {
 	// Match the main site's account test: use a normal response request and
 	// accept any non-empty response before the 60-second deadline.
 	tested := testChannel(ctx, channel, 0, task.Model, endpoint, false, channelTestOptions{
-		recoveryProbe: true, group: task.Group,
+		probeCategory: task.Kind, recoveryProbe: true, group: task.Group,
 		configureProbe: func(request dto.Request) error {
 			request.SetModelName(task.ProbeModel)
 			return configureSchedulerProbeRequest(request)
@@ -131,6 +135,11 @@ func runChannelSchedulerRecoveryProbe(parent context.Context) {
 			return nil
 		},
 	})
+	if errors.Is(tested.localErr, service.ErrProbeDeferred) {
+		result.Reason = "deferred_budget"
+		result.Canceled = false
+		return
+	}
 	result.Canceled = errors.Is(ctx.Err(), context.Canceled)
 	if ctx.Err() != nil || time.Since(started) > probeTimeout {
 		result.Reason = "probe_timeout"

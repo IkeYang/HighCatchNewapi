@@ -156,7 +156,7 @@ func runChannelHealthObservation(parent context.Context) {
 	}
 	stream := channel.Type == constant.ChannelTypeCodex
 	tested := testChannel(ctx, channel, 0, task.Lease.RoutingModel, endpoint, stream, channelTestOptions{
-		recoveryProbe: true, quarantineProbe: true, group: task.Lease.Group, probeBodyLimit: 2 << 20,
+		probeCategory: "observation", recoveryProbe: true, quarantineProbe: true, group: task.Lease.Group, probeBodyLimit: 2 << 20,
 		configureProbe: func(request dto.Request) error {
 			request.SetModelName(task.Lease.ProbeModel)
 			if err := configureQuarantineProbeRequest(request); err != nil {
@@ -183,6 +183,10 @@ func runChannelHealthObservation(parent context.Context) {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			result.Reason = "canceled"
 		}
+		return
+	}
+	if errors.Is(tested.localErr, service.ErrProbeDeferred) {
+		result.Reason = "deferred_budget"
 		return
 	}
 	if tested.localErr != nil || tested.newAPIError != nil {

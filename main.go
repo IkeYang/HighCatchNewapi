@@ -112,6 +112,11 @@ func main() {
 	// endpoint inference can read cached route settings on first request.
 	model.GetPricing()
 	service.InitChannelScheduler()
+	if err := service.InitSchedulerPools(); err != nil {
+		common.FatalLog("Failed to load dedicated pool access controls")
+		return
+	}
+	defer service.CloseSchedulerPools()
 	service.InitUpstreamQuarantine()
 	controller.StartUpstreamQuarantineWorker(context.Background())
 	controller.StartChannelSchedulerProbeWorker(context.Background())

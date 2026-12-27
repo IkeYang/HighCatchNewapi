@@ -18,9 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { Pause, Play, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -30,6 +30,11 @@ import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -46,6 +51,7 @@ import {
   hasPermission,
 } from '@/lib/admin-permissions'
 import { formatTimestamp } from '@/lib/format'
+import { Route } from '@/routes/_authenticated/scheduler'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getScheduler, setSchedulerConfig } from './api'
@@ -64,7 +70,18 @@ import { SchedulerSummary } from './components/scheduler-summary'
 import { schedulerLabel } from './lib/labels'
 import type { SchedulerChannel, SchedulerMode } from './types'
 
+const PoolWorkbench = lazy(() => import('./pools'))
+
 export function Scheduler() {
+  const search = Route.useSearch()
+  const navigate = useNavigate()
+  const views = new Set([
+    'overview',
+    'pools',
+    'health-observation',
+    'rate-statistics',
+  ])
+  const view = views.has(search.view ?? '') ? search.view : 'overview'
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
@@ -166,186 +183,22 @@ export function Scheduler() {
         )}
         {snapshot && (
           <div className='space-y-6 pb-4'>
-            <div className='rounded-xl border p-4'>
-              <div className='flex flex-wrap items-end justify-between gap-3'>
-                <div className='space-y-2'>
-                  <Label htmlFor='scheduler-global-mode'>
-                    {t('Scheduling mode')}
-                  </Label>
-                  <div className='flex flex-wrap items-center gap-2'>
-                    <Select
-                      value={selectedMode}
-                      onValueChange={(value) => {
-                        if (
-                          value === 'observe' ||
-                          value === 'auto' ||
-                          value === 'manual'
-                        ) {
-                          setDraftMode(value)
-                        }
-                      }}
-                      items={modes.map((value) => ({
-                        value,
-                        label: schedulerLabel(value, t),
-                      }))}
-                      disabled={
-                        !canOperate || mutation.isPending || query.isError
-                      }
-                    >
-                      <SelectTrigger
-                        id='scheduler-global-mode'
-                        className='w-52'
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {modes.map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {schedulerLabel(value, t)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      size='sm'
-                      disabled={
-                        !canOperate ||
-                        mutation.isPending ||
-                        selectedMode === snapshot.mode ||
-                        query.isError
-                      }
-                      onClick={() =>
-                        mutation.mutate(
-                          { mode: selectedMode },
-                          {
-                            onSuccess: () => {
-                              setDraftMode(null)
-                              toast.success(t('Scheduling mode saved'))
-                            },
-                          }
-                        )
-                      }
-                    >
-                      {mutation.isPending ? t('Saving...') : t('Apply mode')}
-                    </Button>
-                    <Badge variant='outline'>
-                      {t('Active: {{mode}}', {
-                        mode: schedulerLabel(snapshot.mode, t),
-                      })}
-                    </Badge>
-                  </div>
-                </div>
-                <div className='text-muted-foreground space-y-1 text-xs'>
-                  <p aria-live='polite'>
-                    {autoRefresh
-                      ? t('Refreshes every 5 seconds')
-                      : t('Refresh paused; routing continues')}
-                  </p>
-                  <p>
-                    {t('Last refreshed: {{time}}', {
-                      time: formatTimestamp(query.dataUpdatedAt / 1000),
-                    })}
-                  </p>
-                  <p>
-                    {t('Policy revision {{version}} · {{time}}', {
-                      version: snapshot.version,
-                      time: formatTimestamp(snapshot.last_updated),
-                    })}
-                  </p>
-                </div>
-              </div>
-              <p className='text-muted-foreground mt-3 text-sm'>
-                {modeDescriptions[selectedMode]}
-              </p>
-              {!canOperate && (
-                <p className='text-muted-foreground mt-2 text-xs'>
-                  {t(
-                    'Read-only access. Channel operation permission is required to change policies.'
-                  )}
-                </p>
-              )}
-              <CircuitBreakerSettings
-                settings={{
-                  consecutive_failure_threshold:
-                    config?.consecutive_failure_threshold ?? 3,
-                  error_rate_window: config?.error_rate_window ?? 20,
-                  error_rate_threshold_percent:
-                    config?.error_rate_threshold_percent ?? 50,
-                  idle_probe_failure_threshold:
-                    config?.idle_probe_failure_threshold ?? 3,
-                }}
-                disabled={!canOperate || mutation.isPending || query.isError}
-                onSave={(settings) => mutation.mutateAsync(settings)}
-              />
-              <AffinityRetrySettings
-                retries={config?.affinity_retry_limit ?? 10}
-                disabled={!canOperate || mutation.isPending || query.isError}
-                onSave={(retries) =>
-                  mutation.mutateAsync({ affinity_retry_limit: retries })
-                }
-              />
-              <RecoverySettings
-                minutes={config?.peak_recovery_interval_minutes ?? 30}
-                firstEventSeconds={config?.first_event_timeout_seconds ?? 60}
-                disabled={!canOperate || mutation.isPending || query.isError}
-                onSave={(minutes) =>
-                  mutation.mutateAsync({
-                    peak_recovery_interval_minutes: minutes,
-                  })
-                }
-                onSaveFirstEvent={(seconds) =>
-                  mutation.mutateAsync({ first_event_timeout_seconds: seconds })
-                }
-              />
-            </div>
-            {query.isError && (
+            {search.view && !views.has(search.view) && (
               <Alert variant='destructive'>
                 <AlertDescription>
-                  {t(
-                    'Refresh failed. Showing the last received snapshot; editing is disabled until refresh succeeds.'
-                  )}
+                  {t('Invalid scheduling view')}
                 </AlertDescription>
               </Alert>
             )}
-            {mutation.isError && (
-              <Alert variant='destructive'>
-                <AlertDescription>
-                  {t(
-                    'Scheduling configuration was not saved. Your entries are retained; retry when ready.'
-                  )}
-                </AlertDescription>
-              </Alert>
-            )}
-            {snapshot.storage_error && (
-              <Alert variant='destructive'>
-                <AlertDescription>
-                  {t(
-                    'Scheduler persistence is unavailable. Check server storage before changing policies.'
-                  )}
-                </AlertDescription>
-              </Alert>
-            )}
-            <HighCachePoolSettings
-              config={config?.high_cache_pool}
-              channels={snapshot.channels}
-              disabled={!canOperate || mutation.isPending || query.isError}
-              onSave={(highCachePool) =>
-                mutation.mutateAsync({ high_cache_pool: highCachePool })
-              }
-            />
-            <ProbeModelSettings
-              models={
-                snapshot.probe_policy?.models ??
-                snapshot.config?.probe_models ??
-                snapshot.probe_models ?? ['gpt-6-astra']
-              }
-              userId={user?.id}
-              disabled={!canOperate || mutation.isPending || query.isError}
-              onSave={(models) =>
-                mutation.mutateAsync({ probe_models: models })
-              }
-            />
-            <Tabs defaultValue='overview'>
+            <Tabs
+              value={view}
+              onValueChange={(next) => {
+                if (typeof next === 'string') {
+                  void navigate({ to: '/scheduler', search: { view: next } })
+                }
+              }}
+              className='min-w-0 gap-4'
+            >
               <TabsList
                 className='h-auto max-w-full flex-wrap justify-start'
                 aria-label={t('Scheduling views')}
@@ -353,6 +206,7 @@ export function Scheduler() {
                 <TabsTrigger value='overview'>
                   {t('Scheduling overview')}
                 </TabsTrigger>
+                <TabsTrigger value='pools'>{t('Routing pools')}</TabsTrigger>
                 <TabsTrigger value='health-observation'>
                   {t('Scheduling pool health observation')}
                 </TabsTrigger>
@@ -360,7 +214,230 @@ export function Scheduler() {
                   {t('Approximate rate statistics')}
                 </TabsTrigger>
               </TabsList>
+              <TabsContent value='pools' className='min-w-0'>
+                <Suspense
+                  fallback={
+                    <LoadingState message={t('Loading scheduler...')} />
+                  }
+                >
+                  <PoolWorkbench
+                    native={snapshot}
+                    userId={user?.id}
+                    canOperate={canOperate && !query.isError}
+                    sensitive={canQuarantine && !query.isError}
+                    refresh={autoRefresh}
+                  />
+                </Suspense>
+              </TabsContent>
               <TabsContent value='overview' className='space-y-6'>
+                <Collapsible>
+                  <CollapsibleTrigger
+                    render={<Button size='sm' variant='outline' />}
+                  >
+                    {t('Original scheduler settings')}
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className='mt-3 flex flex-col gap-4'>
+                    <div className='rounded-xl border p-4'>
+                      <div className='flex flex-wrap items-end justify-between gap-3'>
+                        <div className='space-y-2'>
+                          <Label htmlFor='scheduler-global-mode'>
+                            {t('Scheduling mode')}
+                          </Label>
+                          <div className='flex flex-wrap items-center gap-2'>
+                            <Select
+                              value={selectedMode}
+                              onValueChange={(value) => {
+                                if (
+                                  value === 'observe' ||
+                                  value === 'auto' ||
+                                  value === 'manual'
+                                ) {
+                                  setDraftMode(value)
+                                }
+                              }}
+                              items={modes.map((value) => ({
+                                value,
+                                label: schedulerLabel(value, t),
+                              }))}
+                              disabled={
+                                !canOperate ||
+                                mutation.isPending ||
+                                query.isError
+                              }
+                            >
+                              <SelectTrigger
+                                id='scheduler-global-mode'
+                                className='w-52'
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {modes.map((value) => (
+                                  <SelectItem key={value} value={value}>
+                                    {schedulerLabel(value, t)}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <Button
+                              size='sm'
+                              disabled={
+                                !canOperate ||
+                                mutation.isPending ||
+                                selectedMode === snapshot.mode ||
+                                query.isError
+                              }
+                              onClick={() =>
+                                mutation.mutate(
+                                  { mode: selectedMode },
+                                  {
+                                    onSuccess: () => {
+                                      setDraftMode(null)
+                                      toast.success(t('Scheduling mode saved'))
+                                    },
+                                  }
+                                )
+                              }
+                            >
+                              {mutation.isPending
+                                ? t('Saving...')
+                                : t('Apply mode')}
+                            </Button>
+                            <Badge variant='outline'>
+                              {t('Active: {{mode}}', {
+                                mode: schedulerLabel(snapshot.mode, t),
+                              })}
+                            </Badge>
+                          </div>
+                        </div>
+                        <div className='text-muted-foreground space-y-1 text-xs'>
+                          <p aria-live='polite'>
+                            {autoRefresh
+                              ? t('Refreshes every 5 seconds')
+                              : t('Refresh paused; routing continues')}
+                          </p>
+                          <p>
+                            {t('Last refreshed: {{time}}', {
+                              time: formatTimestamp(query.dataUpdatedAt / 1000),
+                            })}
+                          </p>
+                          <p>
+                            {t('Policy revision {{version}} · {{time}}', {
+                              version: snapshot.version,
+                              time: formatTimestamp(snapshot.last_updated),
+                            })}
+                          </p>
+                        </div>
+                      </div>
+                      <p className='text-muted-foreground mt-3 text-sm'>
+                        {modeDescriptions[selectedMode]}
+                      </p>
+                      {!canOperate && (
+                        <p className='text-muted-foreground mt-2 text-xs'>
+                          {t(
+                            'Read-only access. Channel operation permission is required to change policies.'
+                          )}
+                        </p>
+                      )}
+                      <CircuitBreakerSettings
+                        settings={{
+                          consecutive_failure_threshold:
+                            config?.consecutive_failure_threshold ?? 3,
+                          error_rate_window: config?.error_rate_window ?? 20,
+                          error_rate_threshold_percent:
+                            config?.error_rate_threshold_percent ?? 50,
+                          idle_probe_failure_threshold:
+                            config?.idle_probe_failure_threshold ?? 3,
+                        }}
+                        disabled={
+                          !canOperate || mutation.isPending || query.isError
+                        }
+                        onSave={(settings) => mutation.mutateAsync(settings)}
+                      />
+                      <AffinityRetrySettings
+                        retries={config?.affinity_retry_limit ?? 10}
+                        disabled={
+                          !canOperate || mutation.isPending || query.isError
+                        }
+                        onSave={(retries) =>
+                          mutation.mutateAsync({
+                            affinity_retry_limit: retries,
+                          })
+                        }
+                      />
+                      <RecoverySettings
+                        minutes={config?.peak_recovery_interval_minutes ?? 30}
+                        firstEventSeconds={
+                          config?.first_event_timeout_seconds ?? 60
+                        }
+                        disabled={
+                          !canOperate || mutation.isPending || query.isError
+                        }
+                        onSave={(minutes) =>
+                          mutation.mutateAsync({
+                            peak_recovery_interval_minutes: minutes,
+                          })
+                        }
+                        onSaveFirstEvent={(seconds) =>
+                          mutation.mutateAsync({
+                            first_event_timeout_seconds: seconds,
+                          })
+                        }
+                      />
+                    </div>
+                    {query.isError && (
+                      <Alert variant='destructive'>
+                        <AlertDescription>
+                          {t(
+                            'Refresh failed. Showing the last received snapshot; editing is disabled until refresh succeeds.'
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    {mutation.isError && (
+                      <Alert variant='destructive'>
+                        <AlertDescription>
+                          {t(
+                            'Scheduling configuration was not saved. Your entries are retained; retry when ready.'
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    {snapshot.storage_error && (
+                      <Alert variant='destructive'>
+                        <AlertDescription>
+                          {t(
+                            'Scheduler persistence is unavailable. Check server storage before changing policies.'
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    <HighCachePoolSettings
+                      config={config?.high_cache_pool}
+                      channels={snapshot.channels}
+                      disabled={
+                        !canOperate || mutation.isPending || query.isError
+                      }
+                      onSave={(highCachePool) =>
+                        mutation.mutateAsync({ high_cache_pool: highCachePool })
+                      }
+                    />
+                    <ProbeModelSettings
+                      models={
+                        snapshot.probe_policy?.models ??
+                        snapshot.config?.probe_models ??
+                        snapshot.probe_models ?? ['gpt-6-astra']
+                      }
+                      userId={user?.id}
+                      disabled={
+                        !canOperate || mutation.isPending || query.isError
+                      }
+                      onSave={(models) =>
+                        mutation.mutateAsync({ probe_models: models })
+                      }
+                    />
+                  </CollapsibleContent>
+                </Collapsible>
                 <SchedulerSummary summary={snapshot.summary} />
                 <p className='text-muted-foreground text-xs'>
                   {t(

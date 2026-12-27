@@ -205,6 +205,9 @@ export function parseTaskResult() { return {}; }
 	setting := `{"task_extend_plugin_keys":["gateway-bind"]}`
 	channel := model.Channel{Type: constant.ChannelTypeNewAPI, Status: common.ChannelStatusEnabled, Name: "existing-gateway", Models: "gateway-doc", Group: "default", Key: "sk", BaseURL: &baseURL, Setting: &setting}
 	require.NoError(t, channel.Insert())
+	require.NoError(t, authz.SetUserPermissions(2, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionSensitiveWrite: true},
+	}))
 	update := func(name, setting string) string {
 		return fmt.Sprintf(`{"id":%d,"type":60,"name":%q,"key":"sk","models":"gateway-doc","group":"default","base_url":"https://gateway.example","setting":%q}`, channel.Id, name, setting)
 	}

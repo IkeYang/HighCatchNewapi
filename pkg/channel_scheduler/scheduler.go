@@ -113,6 +113,7 @@ type Policy struct {
 }
 
 type Channel struct {
+	InitialConcurrency  int               `json:"-"`
 	IsMultiKey          bool              `json:"-"`
 	ProbeUpstreamModels map[string]string `json:"-"`
 	ProbePaths          map[string]string `json:"-"`
@@ -166,6 +167,7 @@ type Metrics struct {
 	IdleProbeNextAt         int64   `json:"idle_probe_next_at"`
 	IdleProbeFailures       int     `json:"idle_probe_failures"`
 	IdleProbeInFlight       bool    `json:"idle_probe_in_flight"`
+	BudgetRetryAt           int64   `json:"budget_retry_at,omitempty"`
 	IdleProbeReason         string  `json:"idle_probe_reason"`
 	LastSuccessAt           int64   `json:"last_success_at"`
 	Group                   string  `json:"group"`
@@ -456,7 +458,7 @@ func (e *Engine) Sync(channels []Channel) {
 		seen[ch.ID] = true
 		state, ok := e.channels[ch.ID]
 		if !ok {
-			state = &channelState{policy: Policy{Mode: "auto"}, metrics: make(map[string]*Metrics)}
+			state = &channelState{policy: Policy{Mode: "auto", MaxConcurrency: max(0, min(ch.InitialConcurrency, 1000000))}, metrics: make(map[string]*Metrics)}
 			e.channels[ch.ID] = state
 			e.addEventLocked(Event{Type: "channel_added", ChannelID: ch.ID, ChannelName: ch.Name, Reason: "channel_discovered"})
 		}
@@ -787,6 +789,30 @@ func (e *Engine) SelectWithDecision(ids []int, model string, excluded map[int]bo
 // SelectForRouteWithDecision applies the pool preference only to already
 // admitted candidates. The caller draws the route once for a new conversation.
 func (e *Engine) SelectForRouteWithDecision(ids []int, model string, excluded map[int]bool, affinityID int, highCache bool, groups ...string) (int, *Lease, string, *SelectionDecision) {
+	return e.SelectAdmitted(ids, model, excluded, affinityID, highCache, nil, groups...)
+}
+
+// AdmittedSelector runs once under the native lock. It must not call the engine
+// or perform I/O. Zero leaves the native ranking and its random draws untouched.
+type AdmittedSelector func(ids []int) (id int, reason string)
+
+func (e *Engine) ValidateDispatch(l *Lease, owner bool) bool {
+	if l == nil || l.engine != e || l.state == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.channels[l.state.channel.ID]
+	if state != l.state || state.admissionEpoch != l.AdmissionEpoch || state.channel.Identity != l.Identity || state.channel.Status != 1 || state.policy.Mode == "paused" {
+		return false
+	}
+	if owner {
+		return true
+	}
+	return state.policy.Mode != "drain" && !((e.config.Mode == "manual" || state.policy.Mode == "manual") && state.policy.Weight != nil && *state.policy.Weight == 0)
+}
+
+func (e *Engine) SelectAdmitted(ids []int, model string, excluded map[int]bool, affinityID int, highCache bool, choose AdmittedSelector, groups ...string) (int, *Lease, string, *SelectionDecision) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// Retain a compatible owner before consuming any new-session admission
@@ -843,6 +869,22 @@ func (e *Engine) SelectForRouteWithDecision(ids []int, model string, excluded ma
 			continue
 		}
 		available = append(available, candidate)
+	}
+	if choose != nil && affinityID == 0 && e.config.Mode != "observe" && len(available) > 0 {
+		admitted := make([]int, 0, len(available))
+		for _, cand := range available {
+			admitted = append(admitted, cand.state.channel.ID)
+		}
+		id, reason := choose(admitted)
+		if id > 0 {
+			for _, cand := range available {
+				if cand.state.channel.ID != id {
+					continue
+				}
+				lease := e.attachLeaseDecisionLocked(e.acquireLocked(cand.state, cand.metric, reason), ids, model, excluded, 0, reason, softBlocked)
+				return id, lease, reason, lease.Decision()
+			}
+		}
 	}
 	if highCache && affinityID == 0 && e.config.Mode != "observe" {
 		if best, ok := e.highCacheCandidateLocked(available); ok {

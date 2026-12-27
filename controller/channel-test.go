@@ -46,6 +46,7 @@ type testResult struct {
 }
 
 type channelTestOptions struct {
+	probeCategory   string
 	recoveryProbe   bool
 	quarantineProbe bool
 	configureProbe  func(dto.Request) error
@@ -491,6 +492,23 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			if err := option.beforeDispatch(); err != nil {
 				return testResult{context: c, localErr: err}
 			}
+		}
+	}
+	kind := option.probeCategory
+	if kind == "" {
+		kind = "channel_test"
+	}
+	release, probeErr := service.ReserveNativeProbe(c, channel.Id, kind)
+	if probeErr != nil {
+		return testResult{context: c, localErr: probeErr}
+	}
+	defer release()
+	switch channel.Type {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeSub2API, constant.ChannelTypeNewAPI:
+		// The shared HTTP transport commits these only after request construction.
+	default:
+		if err := service.BeginPoolProbe(c); err != nil {
+			return testResult{context: c, localErr: err}
 		}
 	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
@@ -953,7 +971,11 @@ func TestChannel(c *gin.Context) {
 	if c.Request != nil {
 		requestCtx = c.Request.Context()
 	}
-	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
+	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream, channelTestOptions{probeCategory: "manual"})
+	if errors.Is(result.localErr, service.ErrProbeDeferred) {
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Operation failed"), gin.H{"code": "deferred_budget"})
+		return
+	}
 	if result.localErr != nil {
 		resp := gin.H{
 			"success": false,
@@ -1001,6 +1023,9 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
 	tik := time.Now()
 	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
+	if errors.Is(result.localErr, service.ErrProbeDeferred) {
+		return summary
+	}
 	milliseconds := time.Since(tik).Milliseconds()
 	if ctx.Err() != nil {
 		return summary

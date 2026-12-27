@@ -104,6 +104,16 @@ func RefreshChannelScheduler() error {
 	for _, row := range rows {
 		identity := schedulerCredentialFingerprint(row)
 		ch := channelscheduler.Channel{Identity: identity, ID: row.Id, Name: row.Name, Status: row.Status, Models: strings.Split(row.Models, ","), Groups: strings.Split(row.Group, ","), Priority: row.GetPriority(), Weight: row.GetWeight(), RateSource: "unknown"}
+		// Apply a source concurrency cap on first discovery only. Never reset a
+		// persisted operator override during subsequent refreshes.
+		if row.Tag != nil && strings.HasPrefix(*row.Tag, "sub-") && strings.Contains(row.OtherSettings, "v7_initial_concurrency") {
+			var opts struct {
+				Limit int `json:"v7_initial_concurrency"`
+			}
+			if common.UnmarshalJsonStr(row.OtherSettings, &opts) == nil {
+				ch.InitialConcurrency = opts.Limit
+			}
+		}
 		ch.ProbePaths = schedulerTextProbePaths(row)
 		ch.IsMultiKey = row.ChannelInfo.IsMultiKey
 		ch.ProbeUpstreamModels = schedulerProbeUpstreamModels(row)
@@ -164,6 +174,10 @@ func selectScheduledChannelWithDecision(candidates []*model.Channel, modelName s
 }
 
 func selectScheduledChannelForRoute(candidates []*model.Channel, modelName string, excluded map[int]bool, affinityID int, highCache bool, groups ...string) (*model.Channel, *channelscheduler.Lease, string, *channelscheduler.SelectionDecision) {
+	return selectPoolRoute(nil, candidates, modelName, excluded, affinityID, highCache, groups...)
+}
+
+func selectPoolRoute(p *poolRequest, candidates []*model.Channel, modelName string, excluded map[int]bool, affinityID int, highCache bool, groups ...string) (*model.Channel, *channelscheduler.Lease, string, *channelscheduler.SelectionDecision) {
 	if channelSchedulerEngine == nil {
 		return nil, nil, "scheduler_unavailable", nil
 	}
@@ -183,8 +197,12 @@ func selectScheduledChannelForRoute(candidates []*model.Channel, modelName strin
 			byID[ch.Id] = ch
 		}
 	}
+	var choose channelscheduler.AdmittedSelector
+	if p != nil {
+		choose = p.initialChoice()
+	}
 	for range len(ids) {
-		id, lease, reason, decision := channelSchedulerEngine.SelectForRouteWithDecision(ids, metricModel, skip, affinityID, highCache, groups...)
+		id, lease, reason, decision := channelSchedulerEngine.SelectAdmitted(ids, metricModel, skip, affinityID, highCache, choose, groups...)
 		if lease == nil {
 			return nil, nil, reason, decision
 		}
@@ -211,6 +229,12 @@ func selectScheduledChannelForRoute(candidates []*model.Channel, modelName strin
 			channelSchedulerEngine.RecordDecision(id, metricModel, group, "channel_changed_before_dispatch", decision)
 		}
 		lease.Release()
+		if p != nil {
+			p.runtime.book.Cancel(p.reservation)
+			p.runtime.book.Cancel(p.shadow)
+			p.reservation, p.shadow = nil, nil
+			choose = nil
+		}
 		skip[id] = true
 		if err == nil {
 			_ = RefreshChannelScheduler()

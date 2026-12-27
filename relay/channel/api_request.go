@@ -144,6 +144,9 @@ func shouldSkipPassthroughHeader(name string) bool {
 		return true
 	}
 	lower := strings.ToLower(name)
+	if service.IsSubHeader(name) {
+		return true
+	}
 	if _, ok := passthroughSkipHeaderNamesLower[lower]; ok {
 		return true
 	}
@@ -165,6 +168,9 @@ func applyHeaderOverridePlaceholders(template string, c *gin.Context, apiKey str
 		}
 		if c == nil || c.Request == nil {
 			return "", false, fmt.Errorf("missing request context for client_header placeholder")
+		}
+		if service.IsSubHeader(name) {
+			return "", false, nil
 		}
 		clientHeaderValue := c.Request.Header.Get(name)
 		if strings.TrimSpace(clientHeaderValue) == "" {
@@ -263,7 +269,7 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 	}
 
 	for k, v := range headerOverrideSource {
-		if isHeaderPassthroughRuleKey(k) {
+		if isHeaderPassthroughRuleKey(k) || service.IsSubHeader(k) {
 			continue
 		}
 		key := strings.TrimSpace(strings.ToLower(k))
@@ -487,7 +493,16 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	service.StripSubHeaders(req.Header)
+	service.StripSubHeaders(req.Trailer)
+	if err := service.BeforePoolDispatch(c, req, info); err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusConflict, types.ErrOptionWithSkipRetry())
+	}
 	resp, err := relayClient.Do(req)
+	if resp != nil {
+		service.StripSubHeaders(resp.Header)
+		service.StripSubHeaders(resp.Trailer)
+	}
 	if err != nil {
 		logger.LogError(c, common2.LogText("do request failed: %s", err.Error()))
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))

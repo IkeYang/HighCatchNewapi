@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/gin-gonic/gin"
 )
 
 type accessTokenRuleKind int
@@ -328,6 +329,20 @@ func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz
 		panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.scope, rule.scope))
 	}
 	permissionRouteRules[key] = rule
+}
+
+// DeclareAccessTokenExternalRoute lets a separately authenticated machine
+// endpoint pass through dashboard token-scope auditing. The handler must
+// verify its own machine identity and least-privilege scope.
+func DeclareAccessTokenExternalRoute(method, fullPath string) gin.HandlerFunc {
+	key := method + " " + fullPath
+	permissionRouteRulesMu.Lock()
+	defer permissionRouteRulesMu.Unlock()
+	if existing, ok := permissionRouteRules[key]; ok && existing != accessTokenAnyRule {
+		panic(fmt.Sprintf("access token route %s has a conflicting machine rule", key))
+	}
+	permissionRouteRules[key] = accessTokenAnyRule
+	return func(c *gin.Context) { c.Next() }
 }
 
 // AccessTokenRouteRule returns the rule for "METHOD /full/path".

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the configured V7 quality refresh schedule every minute
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=1min
+RandomizedDelaySec=5s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,602 @@
+[
+  {
+    "code": "Q1-R",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.135,
+          "cache": 90,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "C",
+          "cost": 0.2,
+          "cache": 92,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q1-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.135,
+          "cache": 90,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "C",
+          "cost": 0.2,
+          "cache": 92,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q1-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.135,
+          "cache": 90,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "C",
+          "cost": 0.2,
+          "cache": 92,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q2-R",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 70,
+          "q": 97,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.12,
+          "cache": 84,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q2-buffer0",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 70,
+          "q": 97,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.12,
+          "cache": 84,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ],
+      "fastBuffer": 0
+    }
+  },
+  {
+    "code": "R-carry",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 84,
+          "q": 96,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.13,
+          "cache": 94,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ],
+      "carry": {
+        "cache": 76,
+        "tokens": 600,
+        "nextTokens": 400
+      }
+    }
+  },
+  {
+    "code": "Q3-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.16,
+          "cache": 90,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q9-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.135,
+          "cache": 95,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.135,
+          "cache": 87,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q14-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "new",
+          "cost": 0.09,
+          "cache": 91,
+          "q": 100,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "mature",
+          "cost": 0.14,
+          "cache": 91,
+          "q": 99.5,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q15-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "bad",
+          "cost": 0.1,
+          "cache": 94,
+          "q": 99.6,
+          "state": "bad",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "ok",
+          "cost": 0.155,
+          "cache": 89,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "DEF-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "D",
+          "cost": 0.1,
+          "cache": 86,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "E",
+          "cost": 0.132,
+          "cache": 94,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "F",
+          "cost": 0.153,
+          "cache": 90,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q23-F",
+    "input": {
+      "group": "F",
+      "price": 0.15,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.115,
+          "cache": 86,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.149,
+          "cache": 96,
+          "q": 99.9,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q9-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.135,
+          "cache": 95,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.135,
+          "cache": 87,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q14-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "new",
+          "cost": 0.09,
+          "cache": 91,
+          "q": 100,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "mature",
+          "cost": 0.14,
+          "cache": 91,
+          "q": 99.5,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q15-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "bad",
+          "cost": 0.1,
+          "cache": 94,
+          "q": 99.6,
+          "state": "bad",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "ok",
+          "cost": 0.155,
+          "cache": 89,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "DEF-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "D",
+          "cost": 0.1,
+          "cache": 86,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "E",
+          "cost": 0.132,
+          "cache": 94,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "F",
+          "cost": 0.153,
+          "cache": 90,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "Q23-K",
+    "input": {
+      "group": "K",
+      "price": 0.15,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.115,
+          "cache": 86,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.149,
+          "cache": 96,
+          "q": 99.9,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "R-unreachable",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 70,
+          "q": 97,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.12,
+          "cache": 78,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "K-new-pair",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "new1",
+          "cost": 0.07,
+          "cache": 95,
+          "q": 100,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "new2",
+          "cost": 0.08,
+          "cache": 95,
+          "q": 99.9,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "old",
+          "cost": 0.16,
+          "cache": 90,
+          "q": 99.6,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    }
+  },
+  {
+    "code": "F-degraded",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 94,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 95
+        },
+        {
+          "id": "B",
+          "cost": 0.121,
+          "cache": 90,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.3,
+          "final": 99.96
+        }
+      ]
+    }
+  }
+]

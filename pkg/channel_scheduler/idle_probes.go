@@ -168,6 +168,7 @@ func (e *Engine) ClaimBackgroundProbe() (*RecoveryProbeTask, string) {
 	before := *m
 	e.nextProbeID++
 	task := RecoveryProbeTask{ProbeModel: chosen.model, Kind: "idle", ID: e.nextProbeID, ChannelID: s.channel.ID, Model: m.Model, RoutingModel: m.Model, Group: m.Group, RequestPath: m.RequestPath, Identity: s.channel.Identity, Generation: m.RecoveryGeneration, ActivityGeneration: m.ActivityGeneration, ExpiresAt: e.now().Unix() + 60, PolicyRevision: s.policyRevision, ConfigRevision: e.configRevision}
+	m.BudgetRetryAt = 0
 	m.IdleProbeLastAt, m.IdleProbeInFlight, m.IdleProbeReason = e.now().Unix(), true, "idle_probe_in_flight"
 	m.IdleProbeNextAt = m.IdleProbeLastAt + IdleProbeIntervalSeconds
 	s.inFlight++
@@ -225,6 +226,15 @@ func (e *Engine) refreshIdleScheduleLocked(state *channelState, m *Metrics) {
 	}
 	if m.Health == "open" || m.Health == "half_open" {
 		m.IdleProbeNextAt, m.IdleProbeReason = 0, "idle_probe_circuit_open"
+		return
+	}
+	if m.BudgetRetryAt > 0 {
+		m.IdleProbeNextAt = m.BudgetRetryAt
+		if m.IdleProbeNextAt > e.now().Unix() {
+			m.IdleProbeReason = "deferred_budget"
+			return
+		}
+		m.IdleProbeReason = "idle_probe_due"
 		return
 	}
 	anchor := max(m.LastSeen, m.IdleProbeLastAt, m.LastSuccessAt)

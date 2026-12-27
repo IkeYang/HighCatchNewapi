@@ -61,6 +61,10 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
+		if poolErr := service.PreparePoolRequest(c, modelRequest.Model); poolErr != nil {
+			abortWithOpenAiMessage(c, http.StatusConflict, poolErr.Error(), types.ErrorCodeInvalidRequest)
+			return
+		}
 		_, pinned, _ := constraints.ResolvedPin()
 		if !pinned {
 			// Select a channel for the user
@@ -141,6 +145,10 @@ func Distribute() func(c *gin.Context) {
 				abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
 				return
 			}
+		}
+		if channel != nil && !service.PoolSelectedChannelAllowed(c, modelRequest.Model, channel) {
+			abortWithOpenAiMessage(c, http.StatusConflict, "relay_route_unavailable", types.ErrorCodeAccessDenied)
+			return
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)

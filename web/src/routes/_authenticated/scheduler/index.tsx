@@ -16,18 +16,44 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, lazyRouteComponent, redirect } from '@tanstack/react-router'
+import {
+  createFileRoute,
+  lazyRouteComponent,
+  redirect,
+} from '@tanstack/react-router'
+import { z } from 'zod'
 
-import { ADMIN_PERMISSION_ACTIONS, ADMIN_PERMISSION_RESOURCES, hasPermission } from '@/lib/admin-permissions'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+  hasPermission,
+} from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/scheduler/')({
+  validateSearch: z.object({
+    view: z.string().optional().catch('invalid'),
+    pool: z.string().optional().catch('invalid'),
+    model: z.string().max(128).optional().catch('invalid'),
+    tab: z.string().optional().catch('invalid'),
+  }),
   beforeLoad: () => {
     const user = useAuthStore.getState().auth.user
-    if (!user || user.role < ROLE.ADMIN || !hasPermission(user, ADMIN_PERMISSION_RESOURCES.CHANNEL, ADMIN_PERMISSION_ACTIONS.READ)) {
+    if (
+      !user ||
+      user.role < ROLE.ADMIN ||
+      !hasPermission(
+        user,
+        ADMIN_PERMISSION_RESOURCES.CHANNEL,
+        ADMIN_PERMISSION_ACTIONS.READ
+      )
+    ) {
       throw redirect({ to: '/403' })
     }
   },
-  component: lazyRouteComponent(() => import('@/features/scheduler'), 'Scheduler'),
+  component: lazyRouteComponent(
+    () => import('@/features/scheduler'),
+    'Scheduler'
+  ),
 })

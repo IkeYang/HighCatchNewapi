@@ -50,16 +50,17 @@ type ObservationSnapshot struct {
 	UnavailableReason string               `json:"unavailable_reason"`
 }
 type observationEntry struct {
-	ChannelID   int                 `json:"channel_id"`
-	Name        string              `json:"name"`
-	Model       string              `json:"model"`
-	Identity    string              `json:"identity"`
-	Anchor      int64               `json:"anchor"`
-	LastProbeAt int64               `json:"last_probe_at"`
-	Queued      bool                `json:"queued"`
-	RunID       uint64              `json:"run_id"`
-	RunExpires  int64               `json:"run_expires"`
-	Results     []quarantine.Result `json:"results"`
+	BudgetRetryAt int64               `json:"budget_retry_at,omitempty"`
+	ChannelID     int                 `json:"channel_id"`
+	Name          string              `json:"name"`
+	Model         string              `json:"model"`
+	Identity      string              `json:"identity"`
+	Anchor        int64               `json:"anchor"`
+	LastProbeAt   int64               `json:"last_probe_at"`
+	Queued        bool                `json:"queued"`
+	RunID         uint64              `json:"run_id"`
+	RunExpires    int64               `json:"run_expires"`
+	Results       []quarantine.Result `json:"results"`
 }
 type observationState struct {
 	Schema          int                          `json:"schema"`
@@ -429,7 +430,7 @@ func (s *ObservationStore) Claim() (*ObservationTask, error) {
 	for _, c := range s.candidates {
 		for _, t := range c.Targets {
 			e := s.data.Entries[observationKey(c.ChannelID, t.Model)]
-			if e == nil || !e.Queued && e.Anchor+int64(s.data.IntervalSeconds) > s.now().Unix() {
+			if e == nil || e.BudgetRetryAt > s.now().Unix() || !e.Queued && e.Anchor+int64(s.data.IntervalSeconds) > s.now().Unix() {
 				continue
 			}
 			if entry == nil || e.Queued && !entry.Queued || e.Queued == entry.Queued && e.Anchor < entry.Anchor {
@@ -474,6 +475,9 @@ func (s *ObservationStore) Complete(task ObservationTask, result quarantine.Resu
 	}
 	if !s.currentLocked(task) {
 		result = quarantine.Result{Reason: "canceled"}
+	}
+	if result.Reason == "deferred_budget" {
+		return s.changeLocked(func() { e.RunID = 0; e.RunExpires = 0; e.BudgetRetryAt = s.now().Unix() + 60 })
 	}
 	if len(result.HTML) > quarantine.MaxHTMLBytes {
 		result = quarantine.Result{Reason: "output_too_large"}

@@ -1,0 +1,485 @@
+package pools
+
+import (
+	"cmp"
+	"encoding/binary"
+	"encoding/hex"
+	"math"
+	"slices"
+	"sync"
+	"time"
+)
+
+// Lane is evidence for one credential and actual model. Missing financial and
+// performance evidence is represented by nil, never by a fabricated zero.
+type Lane struct {
+	QualitySource string `json:"quality_source,omitempty"`
+	CacheSource   string `json:"cache_source,omitempty"`
+	CacheUntil    int64  `json:"cache_until,omitempty"`
+	Member
+	Actual       string   `json:"actual_model"`
+	Share        float64  `json:"share"`
+	Cost         *int64   `json:"cost_micros"`
+	Bound        *int64   `json:"upper_micros"`
+	CostStatus   string   `json:"cost_status"`
+	Q            *float64 `json:"q_pct"`
+	Cache        *float64 `json:"cache_pct"`
+	First        *float64 `json:"first_pct"`
+	Final        *float64 `json:"final_pct"`
+	QualityN     int      `json:"quality_n"`
+	LastQuality  int64    `json:"last_quality"`
+	HoldUntil    int64    `json:"hold_until"`
+	Quality      string   `json:"quality_state"`
+	Round        string   `json:"round_id,omitempty"`
+	TestSet      string   `json:"test_set_version,omitempty"`
+	PassSets     int      `json:"pass_sets"`
+	New          bool     `json:"new"`
+	Bad          bool     `json:"bad"`
+	TechnicalN   int      `json:"delivery_n"`
+	LowSample    bool     `json:"low_sample"`
+	Tokens       float64  `json:"mean_input"`
+	Reason       string   `json:"reason"`
+	ValidUntil   int64    `json:"valid_until"`
+	CostUntil    int64    `json:"cost_until"`
+	QualityUntil int64    `json:"quality_until"`
+}
+
+type Snapshot struct {
+	PricingBasis    string   `json:"pricing_basis,omitempty"`
+	RevenueSource   string   `json:"revenue_source,omitempty"`
+	ID              string   `json:"plan_id"`
+	Pool            string   `json:"pool_id"`
+	Model           string   `json:"model"`
+	Version         int64    `json:"config_version"`
+	SettingsVersion int64    `json:"settings_version"`
+	Mapping         string   `json:"mapping_version"`
+	Tariff          string   `json:"tariff_id"`
+	Unit            string   `json:"unit_id"`
+	Currency        string   `json:"currency"`
+	Scale           int64    `json:"score_scale_micros"`
+	Digest          string   `json:"input_digest"`
+	Weights         string   `json:"weights_version"`
+	AsOf            int64    `json:"data_as_of"`
+	ValidUntil      int64    `json:"valid_until"`
+	Revenue         *int64   `json:"revenue_micros"`
+	RevenueUntil    int64    `json:"revenue_until"`
+	Rules           Rules    `json:"rules"`
+	Lanes           []Lane   `json:"lanes"`
+	Status          string   `json:"status"`
+	Scope           string   `json:"scope"`
+	Plan            *Result  `json:"plan"`
+	Warnings        []string `json:"warnings"`
+}
+
+type Exposure struct {
+	Pool    string  `json:"pool"`
+	User    string  `json:"subject"`
+	At      int64   `json:"at"`
+	Seq     uint64  `json:"seq"`
+	Shadow  bool    `json:"shadow,omitempty"`
+	Q       float64 `json:"q"`
+	Unknown bool    `json:"unknown,omitempty"`
+	New     bool    `json:"new"`
+	Bad     bool    `json:"bad"`
+}
+type Reservation struct {
+	ID                int
+	Revision, PlanID  string
+	Version           int64
+	Decision, Reason  string
+	EstimatedLoss     int64
+	Eligible          []int
+	Normal, Recompute bool
+	exposure          Exposure
+	deltas            []delta
+	active            bool
+}
+
+type delta struct {
+	bucket *deficit
+	value  float64
+}
+type deficit struct {
+	amount, weight float64
+	revision       string
+}
+type domain struct {
+	pool, model string
+	shadow      bool
+}
+type population struct {
+	pool, user string
+	shadow     bool
+}
+type sourceFailure struct {
+	channel int
+	at      int64
+	kind    string
+}
+type Book struct {
+	mu       sync.Mutex
+	seq      uint64
+	history  map[population][]Exposure
+	pending  map[*Reservation]bool
+	counters map[domain]map[int]*deficit
+	failures map[string][]sourceFailure
+}
+
+func NewBook() *Book {
+	return &Book{history: map[population][]Exposure{}, pending: map[*Reservation]bool{}, counters: map[domain]map[int]*deficit{}, failures: map[string][]sourceFailure{}}
+}
+
+// The user pseudonym is an HMAC of station + pool + customer. A contiguous
+// threshold is monotone across stages and independent of model, key and time.
+func InRollout(customer string, mode Mode) bool {
+	if mode.RolloutBP < 0 || mode.RolloutBP > 10000 {
+		return false
+	}
+	if len(mode.Allow) > 0 {
+		return slices.Contains(mode.Allow, customer)
+	}
+	if len(customer) < 8 {
+		return false
+	}
+	buf, err := hex.DecodeString(customer[:8])
+	if err != nil {
+		return false
+	}
+	return int(binary.BigEndian.Uint32(buf)%10000) < mode.RolloutBP
+}
+
+func exposureOf(p *Snapshot, id int, pool, user string, shadow bool, now time.Time) Exposure {
+	var l Lane
+	if p != nil {
+		l, _ = p.lane(id)
+	}
+	return exposureForLane(l, pool, user, shadow, now)
+}
+func exposureForLane(l Lane, pool, user string, shadow bool, now time.Time) Exposure {
+	e := Exposure{Pool: pool, User: user, Shadow: shadow, At: now.UnixMilli(), Unknown: true, New: true}
+	if l.ID > 0 {
+		e.Bad = l.Bad
+		if l.Q != nil && (l.QualityUntil == 0 || l.QualityUntil > now.Unix()) {
+			e.Unknown = false
+			e.Q = *l.Q
+			e.New = l.New
+		}
+	}
+	return e
+}
+
+func (b *Book) remember(e Exposure, s Settings) {
+	for _, key := range []population{{e.Pool, "", e.Shadow}, {e.Pool, e.User, e.Shadow}} {
+		h := append(b.history[key], e)
+		b.history[key] = h[max(0, len(h)-s.Window):]
+	}
+}
+func (b *Book) Restore(events []Exposure, s Settings, now time.Time) {
+	slices.SortStableFunc(events, func(a, b Exposure) int { return cmp.Compare(a.Seq, b.Seq) })
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// Replays merge with the in-process tail, including placements made while
+	// accounting was degraded. Duplicate sequence numbers are idempotent.
+	floor := b.seq
+	start := now.AddDate(0, 0, -s.Days).UnixMilli()
+	for _, e := range events {
+		if e.At < start || e.Seq <= floor {
+			continue
+		}
+		b.seq = max(b.seq, e.Seq)
+		b.remember(e, s)
+	}
+}
+
+type meter struct {
+	n, newN, badN int
+	weak          [4]int
+	lastWeak      bool
+}
+
+func (m *meter) count(e Exposure) {
+	if e.New {
+		m.newN++
+	}
+	if e.Bad {
+		m.badN++
+	}
+	for i, q := range cuts {
+		if e.Unknown || e.Q < q {
+			m.weak[i]++
+		}
+	}
+}
+func (b *Book) meter(key population, s Settings, now time.Time, ignore *Reservation) meter {
+	h := b.history[key]
+	start := now.AddDate(0, 0, -s.Days).UnixMilli()
+	for len(h) > 0 && h[0].At < start {
+		h = h[1:]
+	}
+	if len(h) == 0 {
+		delete(b.history, key)
+	} else {
+		b.history[key] = h
+	}
+	// Retire the entry that this dispatch will evict before checking the cap.
+	h = h[max(0, len(h)+1-s.Window):]
+	m := meter{n: len(h)}
+	for _, e := range h {
+		m.count(e)
+		m.lastWeak = e.Unknown || e.Q < 99
+	}
+	for res := range b.pending {
+		e := res.exposure
+		if res == ignore || key.pool != e.Pool || key.shadow != e.Shadow || key.user != "" && key.user != e.User {
+			continue
+		}
+		// Pending strong placements may be canceled and cannot buy capacity.
+		m.count(e)
+		if e.Unknown || e.Q < 99 {
+			m.lastWeak = true
+		}
+	}
+	return m
+}
+func (m meter) permits(e Exposure, limits Limits, personal bool) bool {
+	allowed := func(count int, cap float64) bool { return float64(count+1)*100 <= float64(m.n+1)*cap+eps }
+	if e.Unknown {
+		return false
+	}
+	if !personal && (e.New && !allowed(m.newN, limits.New) || e.Bad && !allowed(m.badN, limits.Bad)) {
+		return false
+	}
+	if e.Pool != Official {
+		return true
+	}
+	for i, q := range cuts {
+		if e.Q < q && !allowed(m.weak[i], limits.Caps[i]) {
+			return false
+		}
+	}
+	return !personal || !limits.AvoidConsecutive || e.Q >= 99 || !m.lastWeak
+}
+
+func (b *Book) counts(pool, user string, shadow bool, s Settings, now time.Time, ignore *Reservation) (meter, meter) {
+	return b.meter(population{pool, "", shadow}, s, now, ignore), b.meter(population{pool, user, shadow}, s, now, ignore)
+}
+
+func (b *Book) Cancel(r *Reservation) {
+	if r == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !r.active {
+		return
+	}
+	for _, d := range r.deltas {
+		d.bucket.amount -= d.value
+	}
+	r.active = false
+	delete(b.pending, r)
+}
+func (b *Book) Pending() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.pending) }
+
+func (b *Book) Commit(r *Reservation, p *Snapshot, id int, pool, user string, shadow bool, s Settings, now time.Time) (Exposure, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := exposureOf(p, id, pool, user, shadow, now)
+	if r != nil && r.ID != 0 {
+		if !r.active || p == nil || id != r.ID || r.Version != p.Version || r.exposure.User != user || r.exposure.Shadow != shadow || p.Pool != pool {
+			return Exposure{}, false
+		}
+		lane, found := p.lane(id)
+		if !found || lane.Revision != r.Revision {
+			return Exposure{}, false
+		}
+		if r.Normal {
+			all, personal := b.counts(pool, user, shadow, s, now, r)
+			if p.ValidUntil <= now.Unix() || lane.Share <= eps || lane.Role != "primary" || newOption(p, lane, now).finance > 1 || !all.permits(e, p.Rules.Limits, false) || !personal.permits(e, p.Rules.Limits, true) {
+				return Exposure{}, false
+			}
+		}
+		r.active = false
+		delete(b.pending, r)
+	}
+	b.seq++
+	e.Seq = b.seq
+	b.remember(e, s)
+	return e, true
+}
+
+func (p *Snapshot) lane(id int) (Lane, bool) {
+	for _, l := range p.Lanes {
+		if l.ID == id {
+			return l, true
+		}
+	}
+	return Lane{}, false
+}
+
+// Source correlation is a soft tie-breaker, never a new health circuit.
+func (b *Book) Observe(p *Snapshot, id int, health, attribution, kind string, now time.Time) {
+	lane, ok := p.lane(id)
+	if !ok || lane.Source == "" || lane.Source == "unknown" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if health == "success" || kind == "completed" {
+		delete(b.failures, lane.Source)
+		return
+	}
+	if attribution != "upstream" || health != "failure" || kind != "interrupted" && kind != "timeout" {
+		return
+	}
+	recent := b.failures[lane.Source]
+	recent = slices.DeleteFunc(recent, func(f sourceFailure) bool { return f.channel == id || f.at < now.Unix()-60 })
+	b.failures[lane.Source] = append(recent, sourceFailure{id, now.Unix(), kind})
+}
+func (b *Book) suspect(source string, now time.Time) bool {
+	var first, second int
+	for _, f := range b.failures[source] {
+		if f.at < now.Unix()-60 {
+			continue
+		}
+		if f.kind == "timeout" {
+			first++
+		} else {
+			second++
+		}
+	}
+	return first > 1 || second > 1
+}
+
+func (b *Book) buckets(k domain, normal []option, total float64) map[int]*deficit {
+	prev := b.counters[k]
+	changed := len(prev) != len(normal)
+	if !changed {
+		for _, o := range normal {
+			d := prev[o.l.ID]
+			if d == nil || d.revision != o.l.Revision || math.Abs(d.weight-o.l.Share/total) > 1e-10 {
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
+		return prev
+	}
+	out := make(map[int]*deficit, len(normal))
+	var retained []*deficit
+	var sum float64
+	for _, o := range normal {
+		d := &deficit{weight: o.l.Share / total, revision: o.l.Revision}
+		if old := prev[o.l.ID]; old != nil && old.revision == o.l.Revision {
+			d.amount = min(1., max(-1., old.amount))
+			sum += d.amount
+			retained = append(retained, d)
+		}
+		out[o.l.ID] = d
+	}
+	for _, d := range retained {
+		d.amount = min(1., max(-1., d.amount-sum/float64(len(retained))))
+	}
+	b.counters[k] = out
+	return out
+}
+
+func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Settings, now time.Time) *Reservation {
+	if p == nil || len(ids) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	all, personal := b.counts(p.Pool, user, shadow, s, now, nil)
+	res := &Reservation{Version: p.Version, PlanID: p.ID}
+	admitted := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		admitted[id] = true
+	}
+	options := make([]option, 0, len(ids))
+	tier := 4
+	for _, lane := range p.Lanes {
+		if !admitted[lane.ID] {
+			if lane.Share > eps {
+				res.Recompute = true
+			}
+			continue
+		}
+		o := newOption(p, lane, now)
+		o.suspect = b.suspect(lane.Source, now)
+		o.exposure = exposureForLane(lane, p.Pool, user, shadow, now)
+		o.safe = all.permits(o.exposure, p.Rules.Limits, false) && personal.permits(o.exposure, p.Rules.Limits, true)
+		tier = min(tier, o.tier)
+		options = append(options, o)
+	}
+	if len(options) == 0 {
+		return nil
+	}
+	best := bestEconomics(options, tier)
+	var normal []option
+	var total float64
+	if p.ValidUntil > now.Unix() && tier <= 1 && best <= 1 {
+		independent := slices.ContainsFunc(options, func(o option) bool { return o.tier == tier && o.finance <= 1 && !o.suspect && o.l.Source != "unknown" })
+		for _, o := range options {
+			l := o.l
+			if o.tier != tier || o.finance > 1 || o.suspect && independent || l.Role != "primary" || l.Share <= eps || o.exposure.Unknown || l.ValidUntil > 0 && l.ValidUntil <= now.Unix() {
+				continue
+			}
+			normal = append(normal, o)
+			total += l.Share
+		}
+	}
+	key := domain{p.Pool, p.Model, shadow}
+	counters := b.buckets(key, normal, total)
+	chosen := -1
+	if len(normal) > 0 && renormalizedAllowed(normal, total, p) {
+		maxDebt := math.Inf(-1)
+		for i, o := range normal {
+			d := counters[o.l.ID]
+			if !o.safe {
+				continue
+			}
+			debt := d.amount + d.weight
+			res.Eligible = append(res.Eligible, o.l.ID)
+			if debt > maxDebt+eps || math.Abs(debt-maxDebt) <= eps && o.l.ID < normal[chosen].l.ID {
+				chosen = i
+				maxDebt = debt
+			}
+		}
+	}
+	var winner option
+	if chosen >= 0 {
+		winner = normal[chosen]
+		res.Normal = true
+		res.Decision, res.Reason = "normal", "share_deficit"
+		if winner.finance == 1 {
+			res.Decision = "thin"
+		}
+		for i, o := range normal {
+			d := counters[o.l.ID]
+			inc := d.weight
+			if !o.safe {
+				inc = min(inc, max(0., 1-d.amount))
+			}
+			if i == chosen {
+				inc--
+			}
+			d.amount += inc
+			res.deltas = append(res.deltas, delta{d, inc})
+		}
+	} else {
+		res.Recompute = true
+		winner, res.Decision, res.Reason = chooseRescue(p, options, tier, best)
+		if winner.l.ID == 0 {
+			return res
+		}
+		if res.Decision == "loss" {
+			res.EstimatedLoss = *winner.l.Cost - *p.Revenue
+		}
+	}
+	res.ID, res.Revision, res.exposure = winner.l.ID, winner.l.Revision, winner.exposure
+	res.active = true
+	b.pending[res] = true
+	return res
+}

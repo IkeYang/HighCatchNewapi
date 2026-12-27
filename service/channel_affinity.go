@@ -606,7 +606,7 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 			delete(c.Keys, responseStateIdentityChangedKey)
 			state.SessionMode, state.SessionModeSource = "strict", "cache_preservation"
 			if _, ok := getChannelAffinityMeta(c); !ok {
-				setChannelAffinityContext(c, channelAffinityMeta{CacheKey: stateOwnerAffinityPrefix + ":cache-original:" + strconv.Itoa(lossy.preserveChannel), TTLSeconds: 3600, RuleName: "cache_original_context", SkipRetry: true, UsingGroup: lossy.preserveGroup, ModelName: modelName, RequestPath: c.Request.URL.Path})
+				setChannelAffinityContext(c, channelAffinityMeta{CacheKey: poolSyntheticKey(c, stateOwnerAffinityPrefix+":cache-original:"+strconv.Itoa(lossy.preserveChannel)), TTLSeconds: 3600, RuleName: "cache_original_context", SkipRetry: true, UsingGroup: lossy.preserveGroup, ModelName: modelName, RequestPath: c.Request.URL.Path})
 			}
 			state.AddEvent(PolicyEvent{ChannelID: lossy.preserveChannel, Group: lossy.preserveGroup, Decision: PolicyDecision{Action: "binding", Reason: "cache_original_context_preserved", Source: "conversation_recovery"}})
 			return lossy.preserveChannel, true
@@ -773,6 +773,9 @@ func MarkChannelAffinityUsed(c *gin.Context, selectedGroup string, channelID int
 	// owner, so even provider-state bindings without a rule metadata record get
 	// the bounded same-owner retry budget.
 	c.Set(ginKeyChannelAffinityBound, true)
+	if p := poolRequestFor(c); p != nil && p.owner == 0 && !ScheduledRoutingEnabled(c) {
+		p.owner = channelID
+	}
 	defer ChannelAffinityAttemptLimit(c)
 	meta, ok := getChannelAffinityMeta(c)
 	if !ok {
@@ -889,7 +892,7 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if setting == nil || !setting.Enabled {
 		return
 	}
-	if (setting.SwitchOnSuccess || ScheduledRoutingEnabled(c)) && c != nil {
+	if (setting.SwitchOnSuccess || ScheduledRoutingEnabled(c) || poolRequestFor(c) != nil) && c != nil {
 		if successChannelID := c.GetInt("channel_id"); successChannelID > 0 {
 			channelID = successChannelID
 		}

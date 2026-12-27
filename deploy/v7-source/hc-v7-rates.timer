@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the shared V7 data refresh schedule every minute
+[Timer]
+OnBootSec=95s
+OnUnitInactiveSec=1min
+RandomizedDelaySec=20s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

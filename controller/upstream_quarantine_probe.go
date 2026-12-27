@@ -93,7 +93,7 @@ func runQuarantineProbe(parent context.Context) {
 	if task.Config.Protocol == "chat_completions" {
 		endpoint = string(constant.EndpointTypeOpenAI)
 	}
-	tested := testChannel(ctx, target, 0, task.Model, endpoint, true, channelTestOptions{recoveryProbe: true, quarantineProbe: true, group: task.Config.Groups[0], configureProbe: func(request dto.Request) error {
+	tested := testChannel(ctx, target, 0, task.Model, endpoint, true, channelTestOptions{probeCategory: "quarantine", recoveryProbe: true, quarantineProbe: true, group: task.Config.Groups[0], configureProbe: func(request dto.Request) error {
 		request.SetModelName(task.Model)
 		return configureQuarantineStreamingProbeRequest(request)
 	}, probeBodyLimit: 2 << 20, beforeDispatch: func() error { _, err := service.QuarantineProbeTarget(*task); return err }})
@@ -102,6 +102,10 @@ func runQuarantineProbe(parent context.Context) {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			result.Reason = "canceled"
 		}
+		return
+	}
+	if errors.Is(tested.localErr, service.ErrProbeDeferred) {
+		result.Reason = "deferred_budget"
 		return
 	}
 	if tested.localErr != nil || tested.newAPIError != nil {

@@ -154,12 +154,12 @@ def fallback_from_name(result, name):
     return result
 
 
-def write_snapshot(rows):
+def write_snapshot(rows, source="GET /v1/sub2api/billing"):
     OUT.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": 1,
         "generated_at": int(time.time()),
-        "source": "GET /v1/sub2api/billing",
+        "source": source,
         "channels": rows,
     }
     fd, temp = tempfile.mkstemp(prefix=".upstream-billing-", dir=OUT.parent)

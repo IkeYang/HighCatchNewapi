@@ -263,7 +263,7 @@ func responseStateMarker(kind, value string) string {
 }
 
 func responseStateScopedKey(c *gin.Context, modelName, group, marker string) string {
-	data, _ := common.Marshal([]any{common.GetContextKeyInt(c, constant.ContextKeyUserId), common.GetContextKeyInt(c, constant.ContextKeyTokenId), modelName, group, marker})
+	data, _ := common.Marshal(poolScope(c, "owner", []any{common.GetContextKeyInt(c, constant.ContextKeyUserId), common.GetContextKeyInt(c, constant.ContextKeyTokenId), modelName, group, marker}))
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -359,6 +359,11 @@ func ObserveResponseStateOutput(c *gin.Context, data []byte) {
 		items = append(items, item)
 	}
 	for _, item := range items {
+		if poolRequestFor(c) != nil && len(pending.markers) < responseStateMarkerLimit {
+			if id := item.Get("id"); id.Type == gjson.String && id.String() != "" {
+				pending.markers[responseStateMarker("item", id.String())] = true
+			}
+		}
 		for _, marker := range responseOpaqueMarkers(item) {
 			if len(pending.markers) < responseStateMarkerLimit {
 				pending.markers[marker] = true
@@ -423,6 +428,10 @@ func rememberResponseStateOwners(c *gin.Context, channelID int) {
 		return
 	}
 	markers := responseInputStateMarkers(c)
+	if p := poolRequestFor(c); p != nil {
+		group, modelName = p.tenant.group, p.model
+		markers = nil
+	}
 	if lossy := lossyPrivateRequest(c); lossy != nil && !lossy.active && lossy.preserveChannel == channelID {
 		// Accepting an old item is not evidence that this account created it.
 		// Keep old producer records unchanged and record only fresh output below.
@@ -446,6 +455,9 @@ func rememberResponseStateOwners(c *gin.Context, channelID int) {
 	}
 	// Private context frequently survives a short soft-affinity TTL. Retain
 	// producer evidence for a bounded day without extending upstream validity.
+	if p := poolRequestFor(c); p != nil && p.last != nil && p.last.ChannelID == channelID {
+		identity = p.last.identity
+	}
 	currentResponseStateOwners().remember(keys, channelID, 24*time.Hour, identity)
 }
 
@@ -456,6 +468,6 @@ func bindResponseStateOwner(c *gin.Context, modelName, group string, channelID i
 	// This synthetic affinity key contains no client data and is never used
 	// as ownership evidence; only the scoped marker registry proves a match.
 	if _, exists := getChannelAffinityMeta(c); !exists {
-		setChannelAffinityContext(c, channelAffinityMeta{CacheKey: stateOwnerAffinityPrefix + ":producer:" + strconv.Itoa(channelID), TTLSeconds: 3600, RuleName: "responses_state_owner", SkipRetry: true, UsingGroup: group, ModelName: modelName, RequestPath: c.Request.URL.Path})
+		setChannelAffinityContext(c, channelAffinityMeta{CacheKey: poolSyntheticKey(c, stateOwnerAffinityPrefix+":producer:"+strconv.Itoa(channelID)), TTLSeconds: 3600, RuleName: "responses_state_owner", SkipRetry: true, UsingGroup: group, ModelName: modelName, RequestPath: c.Request.URL.Path})
 	}
 }

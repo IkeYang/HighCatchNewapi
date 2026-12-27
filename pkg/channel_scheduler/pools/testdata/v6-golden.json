@@ -1,0 +1,1238 @@
+[
+  {
+    "code": "Q1-R",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.135,
+          "cache": 90,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "C",
+          "cost": 0.2,
+          "cache": 92,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        1,
+        0,
+        0
+      ],
+      "metrics": {
+        "cost": 0.08,
+        "cache": 90,
+        "q": 95,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 25,
+        "events": 500,
+        "low": 1,
+        "lowErrors": 500,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          1,
+          1,
+          1
+        ],
+        "stdev": 0
+      },
+      "reference": null,
+      "cachePlan": 81,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q1-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.135,
+          "cache": 90,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "C",
+          "cost": 0.2,
+          "cache": 92,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.5807376263331544,
+        0.39130740796951075,
+        0.027954965697334876
+      ],
+      "metrics": {
+        "cost": 0.1048765033220033,
+        "cache": 90.05590993139467,
+        "q": 96.67704949466739,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 14.937703031995705,
+        "events": 332.29505053326136,
+        "low": 0.5807376263331544,
+        "lowErrors": 290.3688131665772,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0.5807376263331544,
+          0.5807376263331544,
+          0.5807376263331544
+        ],
+        "stdev": 1.9737535233927848
+      },
+      "reference": [
+        0.5903376263331543,
+        0.3865074079695108,
+        0.023154965697334766
+      ],
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q1-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.135,
+          "cache": 90,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "C",
+          "cost": 0.2,
+          "cache": 92,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0,
+        0.7117468539946342,
+        0.2882531460053658
+      ],
+      "metrics": {
+        "cost": 0.15373645449034878,
+        "cache": 90.57650629201073,
+        "q": 99,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 1,
+        "events": 100,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0
+      },
+      "reference": [
+        0.013093874109422091,
+        0.7051999169399229,
+        0.28170620895065435
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q2-R",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 70,
+          "q": 97,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.12,
+          "cache": 84,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.21428571428571427,
+        0.7857142857142857
+      ],
+      "metrics": {
+        "cost": 0.11142857142857142,
+        "cache": 81,
+        "q": 98.57142857142856,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 2.714285714285714,
+        "events": 142.85714285714448,
+        "low": 0.21428571428571427,
+        "lowErrors": 64.28571428571428,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0.21428571428571427,
+          0.21428571428571427
+        ],
+        "stdev": 0.8206518066482614
+      },
+      "reference": null,
+      "cachePlan": 81,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q2-buffer0",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 70,
+          "q": 97,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.12,
+          "cache": 84,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ],
+      "fastBuffer": 0
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.2857142857142857,
+        0.7142857142857143
+      ],
+      "metrics": {
+        "cost": 0.10857142857142857,
+        "cache": 80,
+        "q": 98.42857142857143,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 3.2857142857142856,
+        "events": 157.14285714285694,
+        "low": 0.2857142857142857,
+        "lowErrors": 85.71428571428571,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0.2857142857142857,
+          0.2857142857142857
+        ],
+        "stdev": 0.9035079029052547
+      },
+      "reference": null,
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "R-carry",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 84,
+          "q": 96,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "B",
+          "cost": 0.13,
+          "cache": 94,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ],
+      "carry": {
+        "cache": 76,
+        "tokens": 600,
+        "nextTokens": 400
+      }
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.55,
+        0.44999999999999996
+      ],
+      "metrics": {
+        "cost": 0.10250000000000001,
+        "cache": 88.5,
+        "q": 97.35,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 9.25,
+        "events": 265.00000000000057,
+        "low": 0.55,
+        "lowErrors": 220.00000000000003,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0.55,
+          0.55,
+          0.55
+        ],
+        "stdev": 1.4924811556599198
+      },
+      "reference": null,
+      "cachePlan": 88.5,
+      "projected": 81
+    }
+  },
+  {
+    "code": "Q3-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 90,
+          "q": 95,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.16,
+          "cache": 90,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.05,
+        0.95
+      ],
+      "metrics": {
+        "cost": 0.156,
+        "cache": 90,
+        "q": 99.55999999999999,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 1.2880000000000011,
+        "events": 44.000000000001194,
+        "low": 0.05,
+        "lowErrors": 25,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0.05,
+          0.05,
+          0.05
+        ],
+        "stdev": 1.0461357464497572
+      },
+      "reference": [
+        0.11755729358306219,
+        0.8824427064169378
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q9-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.135,
+          "cache": 95,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.135,
+          "cache": 87,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.4175837430457045,
+        0.5824162569542954
+      ],
+      "metrics": {
+        "cost": 0.135,
+        "cache": 90.34066994436563,
+        "q": 99.46593300556343,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.44088039332387696,
+        "events": 53.406699443657146,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.39452862859032695
+      },
+      "reference": [
+        0.41787174304570396,
+        0.5821282569542947
+      ],
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q14-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "new",
+          "cost": 0.09,
+          "cache": 91,
+          "q": 100,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "mature",
+          "cost": 0.14,
+          "cache": 91,
+          "q": 99.5,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.8,
+        0.19999999999999996
+      ],
+      "metrics": {
+        "cost": 0.09999999999999999,
+        "cache": 91,
+        "q": 99.89999999999999,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.04999999999999999,
+        "events": 10.000000000000853,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0.8,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.1999999999999957
+      },
+      "reference": [
+        0.8000000000000006,
+        0.2000000000000001
+      ],
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q15-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "bad",
+          "cost": 0.1,
+          "cache": 94,
+          "q": 99.6,
+          "state": "bad",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "ok",
+          "cost": 0.155,
+          "cache": 89,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.2,
+        0.8
+      ],
+      "metrics": {
+        "cost": 0.14400000000000002,
+        "cache": 90,
+        "q": 99.2,
+        "s": 99.90000000000002,
+        "full": 99.97,
+        "risk": 0.6800000000000092,
+        "events": 79.99999999999972,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0.2,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.20000000000003423
+      },
+      "reference": [
+        0.20000000000000015,
+        0.8000000000000006
+      ],
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "DEF-F",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "D",
+          "cost": 0.1,
+          "cache": 86,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "E",
+          "cost": 0.132,
+          "cache": 94,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "F",
+          "cost": 0.153,
+          "cache": 90,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.7903341249163517,
+        0.1976960019195784,
+        0.01196987316406995
+      ],
+      "metrics": {
+        "cost": 0.10696067533912222,
+        "cache": 87.62944750801292,
+        "q": 99.00957589853127,
+        "s": 99.9,
+        "full": 99.97000000000001,
+        "risk": 0.9885089217624928,
+        "events": 99.0424101468733,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.08700012064558185
+      },
+      "reference": [
+        0.7905261249163518,
+        0.1978880019195785,
+        0.011585873164069997
+      ],
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q23-F",
+    "input": {
+      "group": "F",
+      "price": 0.15,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.115,
+          "cache": 86,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.149,
+          "cache": 96,
+          "q": 99.9,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        1,
+        0
+      ],
+      "metrics": {
+        "cost": 0.115,
+        "cache": 86,
+        "q": 99.1,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.8100000000000103,
+        "events": 90.00000000000057,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0
+      },
+      "reference": [
+        1.0000000000000007,
+        0
+      ],
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q9-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.135,
+          "cache": 95,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.135,
+          "cache": 87,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.48044990397787046,
+        0.5195500960221295
+      ],
+      "metrics": {
+        "cost": 0.135,
+        "cache": 90.84359923182296,
+        "q": 99.41564007681771,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.5012319078187563,
+        "events": 58.43599231822907,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.399694118041714
+      },
+      "reference": [
+        0.4823699039778707,
+        0.5176300960221297
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q14-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "new",
+          "cost": 0.09,
+          "cache": 91,
+          "q": 100,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "mature",
+          "cost": 0.14,
+          "cache": 91,
+          "q": 99.5,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.5,
+        0.5
+      ],
+      "metrics": {
+        "cost": 0.115,
+        "cache": 91,
+        "q": 99.75,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.125,
+        "events": 25,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0.5,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.25
+      },
+      "reference": [
+        0.49999999999999917,
+        0.49999999999999917
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q15-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "bad",
+          "cost": 0.1,
+          "cache": 94,
+          "q": 99.6,
+          "state": "bad",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "ok",
+          "cost": 0.155,
+          "cache": 89,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0,
+        1
+      ],
+      "metrics": {
+        "cost": 0.155,
+        "cache": 89,
+        "q": 99.1,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.8100000000000103,
+        "events": 90.00000000000057,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0
+      },
+      "reference": [
+        0,
+        0.9999999999999983
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "DEF-K",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "D",
+          "cost": 0.1,
+          "cache": 86,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "E",
+          "cost": 0.132,
+          "cache": 94,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "F",
+          "cost": 0.153,
+          "cache": 90,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.16547264755078006,
+        0.4939532975285066,
+        0.3405740549207134
+      ],
+      "metrics": {
+        "cost": 0.13385693043171004,
+        "cache": 91.31392259991091,
+        "q": 99.27245924393657,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.6730489072761155,
+        "events": 72.75407560634335,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.3791218215069704
+      },
+      "reference": [
+        0.16675264755078023,
+        0.4952332975285067,
+        0.3380140549207138
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "Q23-K",
+    "input": {
+      "group": "K",
+      "price": 0.15,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.115,
+          "cache": 86,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.149,
+          "cache": 96,
+          "q": 99.9,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        1,
+        0
+      ],
+      "metrics": {
+        "cost": 0.115,
+        "cache": 86,
+        "q": 99.1,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.8100000000000103,
+        "events": 90.00000000000057,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0
+      },
+      "reference": [
+        0.9999999999999983,
+        0
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "R-unreachable",
+    "input": {
+      "group": "R",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "L",
+          "cost": 0.08,
+          "cache": 70,
+          "q": 97,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "R",
+          "cost": 0.12,
+          "cache": 78,
+          "q": 99,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "review",
+      "shares": [
+        0,
+        1
+      ],
+      "metrics": {
+        "cost": 0.12,
+        "cache": 78,
+        "q": 99,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 1,
+        "events": 100,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0
+      },
+      "reference": null,
+      "cachePlan": 80,
+      "projected": null
+    }
+  },
+  {
+    "code": "K-new-pair",
+    "input": {
+      "group": "K",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "new1",
+          "cost": 0.07,
+          "cache": 95,
+          "q": 100,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "new2",
+          "cost": 0.08,
+          "cache": 95,
+          "q": 99.9,
+          "state": "new",
+          "s": 99.9,
+          "final": 99.97
+        },
+        {
+          "id": "old",
+          "cost": 0.16,
+          "cache": 90,
+          "q": 99.6,
+          "state": "normal",
+          "s": 99.9,
+          "final": 99.97
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0.5,
+        0,
+        0.5
+      ],
+      "metrics": {
+        "cost": 0.115,
+        "cache": 92.5,
+        "q": 99.8,
+        "s": 99.9,
+        "full": 99.97,
+        "risk": 0.08000000000000228,
+        "events": 20.000000000000284,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0.5,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0.20000000000000284
+      },
+      "reference": [
+        0.49999999999999917,
+        0,
+        0.49999999999999917
+      ],
+      "cachePlan": 85,
+      "projected": null
+    }
+  },
+  {
+    "code": "F-degraded",
+    "input": {
+      "group": "F",
+      "price": 0.25,
+      "accounts": [
+        {
+          "id": "A",
+          "cost": 0.08,
+          "cache": 94,
+          "q": 99.8,
+          "state": "normal",
+          "s": 99.9,
+          "final": 95
+        },
+        {
+          "id": "B",
+          "cost": 0.121,
+          "cache": 90,
+          "q": 99.1,
+          "state": "normal",
+          "s": 99.3,
+          "final": 99.96
+        }
+      ]
+    },
+    "expected": {
+      "status": "advice",
+      "shares": [
+        0,
+        1
+      ],
+      "metrics": {
+        "cost": 0.121,
+        "cache": 90,
+        "q": 99.1,
+        "s": 99.3,
+        "full": 99.96,
+        "risk": 0.8100000000000103,
+        "events": 90.00000000000057,
+        "low": 0,
+        "lowErrors": 0,
+        "unknown": 0,
+        "thresholds": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stdev": 0
+      },
+      "reference": [
+        0,
+        1.0000000000000007
+      ],
+      "cachePlan": 80,
+      "projected": null
+    }
+  }
+]

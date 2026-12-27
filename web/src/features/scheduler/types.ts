@@ -72,6 +72,7 @@ export interface RecoveryState {
 }
 
 export interface SoftAdmissionState {
+  soft_recovery_successes?: number
   soft_admission_percent?: number
   soft_state?: 'normal' | 'reduced' | 'draining'
   soft_next_recovery_at?: number

@@ -1,0 +1,35 @@
+[Unit]
+Description=HighCatch V7 scheduled or queued quality score lookup
+After=network-online.target
+ConditionPathExists=/etc/new-api-v7/quality.env
+ConditionPathExists=/etc/new-api-v7/quality-token
+
+[Service]
+Type=oneshot
+User=newapi-v7
+Group=newapi-v7
+WorkingDirectory=/var/lib/new-api-v7
+Environment=NEW_API_DB=/var/lib/new-api-v7/new-api.db
+Environment=UPSTREAM_BILLING_SNAPSHOT=/var/lib/new-api-v7/quality-scores.json
+EnvironmentFile=/etc/new-api-v7/quality.env
+LoadCredential=quality-token:/etc/new-api-v7/quality-token
+Environment=HC_V7_QUALITY_STATE_PATH=/var/lib/new-api-v7/quality-refresh-state.json
+Environment=HC_V7_QUALITY_TRIGGER_PATH=/var/lib/new-api-v7/quality-refresh.request
+ExecStart=/usr/bin/python3 -I -B /opt/hc-v7-quality/v7_inputs.py quality
+PrivateTmp=true
+NoNewPrivileges=true
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/new-api-v7
+InaccessiblePaths=/var/lib/new-api-high-cache /etc/new-api-v7 /var/run/docker.sock
+MemoryMax=96M
+MemorySwapMax=0
+CPUQuota=10%
+CPUWeight=5
+IOWeight=10
+Nice=15
+TasksMax=12
+LimitCORE=0
+UMask=0077
+TimeoutStartSec=30

@@ -625,7 +625,7 @@ func GetUserModels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	groups := service.GetUserUsableGroups(user.Group)
+	groups := service.KeyUsableGroups(user.Group, user.Role)
 	group := c.Query("group")
 	var groupsToQuery []string
 	switch {

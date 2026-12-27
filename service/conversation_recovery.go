@@ -184,7 +184,7 @@ func PrepareConversationRecovery(c *gin.Context, modelName, group string) *Chann
 	if group == "auto" {
 		scopeParts = append(scopeParts, GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)))
 	}
-	scope, _ := common.Marshal(scopeParts)
+	scope, _ := common.Marshal(poolScope(c, "conversation", scopeParts))
 	prepareLossyPrivateState(c, modelName, group)
 	prepareOriginalCacheOwner(c, modelName, group)
 	prepare := runtime.store.Prepare

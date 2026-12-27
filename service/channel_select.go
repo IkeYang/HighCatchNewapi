@@ -119,7 +119,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	var err error
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
-	filters := GetChannelConstraints(param.Ctx).Filters
+	filters := poolSelectionFilters(param.Ctx, param.ModelName, GetChannelConstraints(param.Ctx).Filters)
 
 	if param.TokenGroup == "auto" {
 		autoGroups := GetRequestAutoGroups(param.Ctx, userGroup)
@@ -307,7 +307,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 			return nil, "", pinnedChannelUnavailable(pin, http.StatusBadRequest, i18n.MsgDistributorInvalidChannelId)
 		}
-		if channel.Status != common.ChannelStatusEnabled {
+		if channel.Status != common.ChannelStatusEnabled || !poolChannelAllowed(c, modelName, retry.TokenGroup, channel, false) {
 			if ScheduledRoutingEnabled(c) {
 				recordScheduledSelection(c, nil, modelName, retry.TokenGroup, "pinned_channel_disabled", nil, []channelscheduler.CandidateDecision{{ChannelID: pin.ChannelId, Name: channel.Name, Model: modelName, Group: retry.TokenGroup, Reason: "disabled"}}, "pin_"+string(pin.Source))
 			}
@@ -364,7 +364,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			valid := readErr == nil && fresh != nil && fresh.Status == common.ChannelStatusEnabled && !model.IsChannelQuarantined(channel.Id)
 			if valid {
 				ok, _ := model.ChannelSatisfiesFilters(fresh, modelName, constraints.Filters)
-				valid = ok && slices.Contains(strings.Split(fresh.Group, ","), group) && slices.Contains(fresh.GetModels(), schedulerHealthModel(fresh, modelName)) && schedulerCredentialFingerprint(fresh) == schedulerCredentialFingerprint(channel)
+				valid = ok && PoolSelectedChannelAllowed(c, modelName, fresh) && slices.Contains(strings.Split(fresh.Group, ","), group) && slices.Contains(fresh.GetModels(), schedulerHealthModel(fresh, modelName)) && schedulerCredentialFingerprint(fresh) == schedulerCredentialFingerprint(channel)
 			}
 			if valid {
 				return fresh, group, nil
@@ -394,7 +394,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		preferredChannelID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup)
 		if found {
 			preferred, err := model.CacheGetChannel(preferredChannelID)
-			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
+			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled && poolChannelAllowed(c, modelName, usingGroup, preferred, true) {
 				if ok, kind := model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters); ok {
 					if usingGroup == "auto" {
 						for _, group := range GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)) {
@@ -420,7 +420,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			affinityUsable := false
 			preferred, err := model.CacheGetChannel(preferredChannelID)
 			affinitySatisfied := false
-			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
+			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled && poolChannelAllowed(c, modelName, usingGroup, preferred, true) {
 				affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
 			}
 			if affinitySatisfied {
