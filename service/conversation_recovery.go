@@ -34,13 +34,14 @@ type conversationRecoveryRuntime struct {
 }
 
 type conversationRecoveryRequest struct {
-	store         *recovery.Store
-	attempt       *recovery.Attempt
-	started       bool
-	finished      bool
-	lastChannel   int
-	lastRetryable bool
-	observed      bool
+	storageRebuilt *dto.OpenAIResponsesRequest
+	store          *recovery.Store
+	attempt        *recovery.Attempt
+	started        bool
+	finished       bool
+	lastChannel    int
+	lastRetryable  bool
+	observed       bool
 }
 
 var conversationRecoveryCurrent atomic.Pointer[conversationRecoveryRuntime]
@@ -440,6 +441,11 @@ func FinishConversationRecoveryAttempt(c *gin.Context, info *relaycommon.RelayIn
 	if apiErr != nil && types.IsSkipRetryError(apiErr) {
 		retryable = false
 	}
+	// A later downstream retry must not bypass an explicit strict rule,
+	// delivery or ownership guard just because health attribution changed.
+	if retryable && perfmetrics.IsStorageQuotaFailure(apiErr) && storageRetryGuard(c, apiErr).Action == "stop" {
+		retryable = false
+	}
 	request.lastChannel, request.lastRetryable = c.GetInt("channel_id"), retryable
 	if err := request.store.FinishAttempt(request.attempt, request.lastChannel, success, retryable); err != nil {
 		common.SysError("conversation recovery attempt could not be saved")
@@ -478,6 +484,7 @@ const lossyPrivateStateTotalBytes int64 = 64 << 20
 var lossyPrivateReserved atomic.Int64
 
 type lossyPrivateState struct {
+	observedBindings   map[string]lossyPrivateBinding
 	spool              common.BodyStorage
 	large              bool
 	lazy               bool
@@ -606,9 +613,11 @@ func prepareLossyPrivateState(c *gin.Context, modelName, group string) {
 			state.originalOwner = id
 		}
 	}
+	state.observedBindings = make(map[string]lossyPrivateBinding, len(keys))
 	lossyPrivateBindings.Lock()
 	for _, key := range keys {
 		if entry, ok := lossyPrivateBindings.entries[key]; ok && time.Now().Before(entry.expires) {
+			state.observedBindings[key] = entry
 			if entry.channelID == 0 {
 				state.continuation = true
 				continue
@@ -795,6 +804,15 @@ func activateLossyPrivateFallback(c *gin.Context, owner int) bool {
 // with the replacement wire body; all pricing/limit fields are copied intact.
 func ApplyLossyFallbackRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	state := lossyPrivateRequest(c)
+	if recovery := conversationRecoveryRequestFor(c); recovery != nil && recovery.storageRebuilt != nil && (state == nil || !state.active) {
+		info.Request = recovery.storageRebuilt
+		for key := range info.RequestHeaders {
+			if strings.EqualFold(key, "X-Codex-Turn-State") {
+				delete(info.RequestHeaders, key)
+			}
+		}
+		return nil
+	}
 	if state == nil || !state.active {
 		return nil
 	}
@@ -854,6 +872,13 @@ func rememberLossyPrivateWinner(c *gin.Context, channelID int) {
 	for key, entry := range lossyPrivateBindings.entries {
 		if now.After(entry.expires) {
 			delete(lossyPrivateBindings.entries, key)
+		}
+	}
+	// An older turn must not undo a later completed migration. The captured
+	// identity and exact expiry distinguish two writes to the same owner.
+	for _, key := range state.keys {
+		if lossyPrivateBindings.entries[key] != state.observedBindings[key] {
+			return
 		}
 	}
 	for _, key := range state.keys {

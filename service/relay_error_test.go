@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	channelscheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -844,4 +845,115 @@ func TestRequestPolicyEventsReachLogAdminInfo(t *testing.T) {
 	other := model.NewLogOther()
 	AppendRelayLogAdminInfo(untouched, nil, other)
 	assert.NotContains(t, other.Snapshot()["admin_info"], "request_policy", "requests without decisions do not carry an empty record")
+}
+
+func TestStorageQuotaHTTPClassificationAndRetry(t *testing.T) {
+	const valid = `{"error":{"type":"invalid_request_error","code":"invalid_request","message":"  DISK   cache quota exceeded ","param":null}}`
+	for _, tc := range []struct {
+		name    string
+		body    string
+		status  int
+		trusted bool
+	}{
+		{"confirmed", valid, 400, true},
+		{"parameter", strings.Replace(valid, "null", `"input"`, 1), 400, false},
+		{"echo", strings.Replace(valid, "DISK", "user said: DISK", 1), 400, false},
+		{"quota only", strings.Replace(valid, "DISK   cache ", "", 1), 400, false},
+		{"conflicting type", strings.Replace(valid, "invalid_request_error", "content_policy_violation", 1), 400, false},
+		{"conflicting envelope", strings.Replace(valid, `"error":`, `"code":"permission_error","error":`, 1), 400, false},
+		{"duplicate field", strings.Replace(valid, `"code":`, `"code":"permission_error","code":`, 1), 400, false},
+		{"missing type", strings.Replace(valid, `"type":"invalid_request_error",`, "", 1), 400, false},
+		{"different code", strings.Replace(valid, `"invalid_request"`, `"invalid_request_error"`, 1), 400, false},
+		{"wrong status", valid, 422, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, cache := range []bool{false, true} {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"disk cache quota exceeded"}`))
+				state := &schedulerRequestState{enabled: true, supported: true, replayable: true, sameStateRetrySafe: true, channelID: 1, affinityChannelID: 1, affinityGroup: "default"}
+				c.Set(schedulerRequestContextKey, state)
+				if cache {
+					c.Set(lossyPrivateStateKey, &lossyPrivateState{})
+				}
+				failure := RelayErrorHandler(c.Request.Context(), &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, true)
+				assert.Equal(t, tc.trusted, perfmetrics.IsStorageQuotaFailure(failure))
+				assert.False(t, scheduledTransientFailure(failure))
+				assert.Equal(t, tc.trusted, providerLocalRetryFailure(failure))
+				assert.Equal(t, !tc.trusted, retryFailureIsRequestRejection(failure))
+				assert.Equal(t, "stop", DecideRelayRetry(c, failure, 0).Action)
+				decision := DecideRelayRetry(c, failure, 1)
+				assert.Equal(t, tc.trusted, decision.Action == "retry")
+				assert.Equal(t, tc.trusted, state.excluded[1])
+				result := perfmetrics.AssessRelayOutcome(c.Request.Context(), &relaycommon.RelayInfo{}, failure)
+				if tc.trusted {
+					assert.Equal(t, types.ErrorCode("invalid_request"), failure.GetErrorCode())
+					assert.Equal(t, "storage_quota_failover", decision.Reason)
+					assert.Equal(t, perfmetrics.OutcomeFailure, result.HealthOutcome)
+					assert.Equal(t, "upstream", result.Attribution)
+					RecordPolicyFailure(c, 1, failure, decision)
+					events := RequestPolicy(c).Events()
+					require.NotEmpty(t, events)
+					assert.Equal(t, perfmetrics.StorageQuotaFailure, events[0].Diagnostic.MessageClass)
+				} else {
+					assert.Equal(t, perfmetrics.OutcomeIgnored, result.HealthOutcome)
+				}
+			}
+		})
+	}
+}
+
+func TestStorageQuotaRetryGuards(t *testing.T) {
+	const body = `{"error":{"type":"upstream_error","code":"invalid_request","message":"disk cache quota exceeded"}}`
+	for _, cache := range []bool{false, true} {
+		for _, guard := range []string{"skip", "strict", "strict with owner", "pin", "committed", "canceled", "tool", "private", "SSE", "event stream header", "untrusted", "remapped"} {
+			t.Run(fmt.Sprintf("%s/cache=%v", guard, cache), func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"safe"}`))
+				state := &schedulerRequestState{enabled: true, supported: true, replayable: true, sameStateRetrySafe: true, channelID: 19}
+				c.Set(schedulerRequestContextKey, state)
+				if cache {
+					c.Set(lossyPrivateStateKey, &lossyPrivateState{})
+				}
+				failure := RelayErrorHandler(c.Request.Context(), &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(body))}, false)
+				require.True(t, perfmetrics.IsStorageQuotaFailure(failure))
+				switch guard {
+				case "skip":
+					types.ErrOptionWithSkipRetry()(failure)
+				case "strict":
+					RequestPolicy(c).SessionMode = "strict"
+				case "strict with owner":
+					RequestPolicy(c).SessionMode, RequestPolicy(c).SessionModeSource = "strict", "responses_state"
+					setChannelAffinityContext(c, channelAffinityMeta{CacheKey: "strict", ExplicitStrict: true})
+				case "event stream header":
+					failure = RelayErrorHandler(c.Request.Context(), &http.Response{
+						StatusCode: 400, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{"text/event-stream; charset=utf-8"}},
+					}, false)
+					assert.False(t, perfmetrics.IsStorageQuotaFailure(failure))
+				case "pin":
+					GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: 19, Source: dto.PinSourceToken, Rank: dto.PinRankToken})
+				case "committed":
+					c.Writer.WriteHeaderNow()
+				case "canceled":
+					ctx, cancel := context.WithCancel(c.Request.Context())
+					cancel()
+					c.Request = c.Request.WithContext(ctx)
+				case "tool":
+					state.retryUnsafeObserved = true
+				case "private":
+					state.replayable, state.ownershipReason = false, "upstream_state_file_id"
+				case "SSE":
+					stream := relaycommon.NewStreamStatus()
+					stream.MarkFailed("invalid_request", "invalid_request_error", 400)
+					common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, stream)
+					failure = types.NewOpenAIError(errors.New("disk cache quota exceeded"), SchedulerDeliveryFailureCode, http.StatusBadGateway)
+				case "untrusted":
+					failure = types.WithOpenAIError(failure.ToOpenAIError(), 400)
+				case "remapped":
+					ResetStatusCode(failure, `{"400":503}`)
+				}
+				assert.Equal(t, "stop", DecideRelayRetry(c, failure, 3).Action)
+				assert.Empty(t, state.excluded)
+			})
+		}
+	}
 }

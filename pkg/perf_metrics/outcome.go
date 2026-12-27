@@ -59,6 +59,11 @@ func AssessRelayOutcome(ctx context.Context, info *relaycommon.RelayInfo, apiErr
 		result.UserOutcome, result.Attribution, result.Reason = "rejected", "request", "business_rejection"
 		return result
 	}
+	if IsStorageQuotaFailure(apiErr) && !stream.ProtocolFailure {
+		result.HealthOutcome, result.UserOutcome = OutcomeFailure, "interrupted"
+		result.Attribution, result.Reason = "upstream", StorageQuotaFailure
+		return result
+	}
 	canceled := ctx != nil && errors.Is(ctx.Err(), context.Canceled) || apiErr != nil && errors.Is(apiErr, context.Canceled) || stream.EndCanceled
 	// A parsed failed response is independent evidence. A later client disconnect
 	// cannot erase it. Gateway cancellation wrappers are not protocol evidence.

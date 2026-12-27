@@ -36,7 +36,7 @@ import (
 // refresh loop is intentionally process-scoped. No test mutates another test's
 // database, owner registry, background refresh loop, or recovery journal.
 func TestConversationRecoveryHTTP(t *testing.T) {
-	for _, scenario := range []string{"encrypted continuation", "response id continuation", "truncated stream", "no healthy spare", "large preamble", "disk spool guard", "unknown cipher", "token isolation", "shared attempt budget", "hosted tool", "emitted function call", "websocket disabled migration"} {
+	for _, scenario := range []string{"storage quota", "storage checkpoint", "storage no spare", "encrypted continuation", "response id continuation", "truncated stream", "no healthy spare", "large preamble", "disk spool guard", "unknown cipher", "token isolation", "shared attempt budget", "hosted tool", "emitted function call", "websocket disabled migration"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
@@ -167,7 +167,13 @@ func (f *recoveryHTTPFixture) upstream(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, recoveryHTTPCall{Channel: name, Body: string(data)})
 	mode, index, delivered := f.mode, len(f.calls), f.delivered
 	f.mu.Unlock()
-	if mode == "spool_fail" && name != "a" {
+	if mode == "storage" && name == "a" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","code":"invalid_request","message":"disk cache quota exceeded","param":null}}`)
+		return
+	}
+	if mode == "storage" || mode == "spool_fail" && name != "a" {
 		mode = "winner"
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -330,6 +336,65 @@ func TestConversationRecoveryHTTPChild(t *testing.T) {
 	require.Contains(t, seed, "cipher_resp_a_1")
 	require.Contains(t, seed, `"type":"response.completed"`)
 	continuation := `{"model":"gpt-6-astra","instructions":"PRESERVE_SYSTEM_RULE","input":[{"type":"reasoning","id":"reasoning_resp_a_1","encrypted_content":"cipher_resp_a_1","summary":[]},{"role":"user","content":"SECOND_USER_QUESTION"}],"prompt_cache_key":"recovery-http-session","stream":true,"store":false,"reasoning":{"effort":"low"}}`
+	if scenario == "storage no spare" {
+		for id := 2; id <= 5; id++ {
+			_, err := service.SetChannelSchedulerPolicy(id, channelscheduler.Policy{Mode: "paused"}, "fixture_spares_paused")
+			require.NoError(t, err)
+		}
+		f.setMode("storage")
+		status, response := f.request(t, strings.Replace(plain, "FIRST_USER_QUESTION", "SECOND_USER_QUESTION", 1), f.token)
+		require.Equal(t, http.StatusServiceUnavailable, status, response)
+		require.Len(t, f.snapshot(), 2, "no second hit on the exhausted account")
+		_, err := service.SetChannelSchedulerPolicy(2, channelscheduler.Policy{Mode: "auto", ManualRate: common.GetPointer(0.01)}, "fixture_restore_spare")
+		require.NoError(t, err)
+		f.setMode("winner")
+		status, response = f.request(t, strings.Replace(plain, "FIRST_USER_QUESTION", "THIRD_USER_QUESTION", 1), f.token)
+		require.Equal(t, http.StatusOK, status, response)
+		calls := f.snapshot()
+		require.Len(t, calls, 3)
+		assert.Equal(t, "a", calls[2].Channel, "a failed replacement did not clear the original binding")
+		return
+	}
+	if scenario == "storage quota" || scenario == "storage checkpoint" {
+		var before, after model.User
+		require.NoError(t, model.DB.First(&before, f.user.Id).Error)
+		f.setMode("storage")
+		if scenario == "storage quota" {
+			continuation = strings.Replace(plain, "FIRST_USER_QUESTION", "SECOND_USER_QUESTION", 1)
+		}
+		status, response := f.request(t, continuation, f.token)
+		require.Equal(t, http.StatusOK, status, response)
+		require.Contains(t, response, "RECOVERED_COMPLETE_ANSWER")
+		require.Contains(t, response, "response.completed")
+		calls := f.snapshot()
+		require.Len(t, calls, 3)
+		assert.Equal(t, "a", calls[1].Channel)
+		assert.Equal(t, "b", calls[2].Channel)
+		assert.Contains(t, calls[2].Body, "PRESERVE_SYSTEM_RULE")
+		assert.Contains(t, calls[2].Body, "SECOND_USER_QUESTION")
+		assert.NotContains(t, calls[2].Body, "encrypted_content")
+		if scenario == "storage checkpoint" {
+			assert.Contains(t, calls[2].Body, "FIRST_USER_QUESTION")
+			assert.Contains(t, calls[2].Body, "INITIAL_ASSISTANT_ANSWER")
+		}
+		var consumed, failures []model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", "new-downstream-request-2", model.LogTypeConsume).Find(&consumed).Error)
+		require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", "new-downstream-request-2", model.LogTypeError).Find(&failures).Error)
+		require.Len(t, consumed, 1)
+		require.Len(t, failures, 1)
+		assert.Equal(t, 2, consumed[0].ChannelId)
+		assert.Equal(t, 1, failures[0].ChannelId)
+		assert.Contains(t, failures[0].Other, "upstream_storage_quota")
+		require.NoError(t, model.DB.First(&after, f.user.Id).Error)
+		assert.EqualValues(t, consumed[0].Quota, before.Quota-after.Quota)
+		f.setMode("winner")
+		status, response = f.request(t, strings.Replace(plain, "FIRST_USER_QUESTION", "THIRD_USER_QUESTION", 1), f.token)
+		require.Equal(t, http.StatusOK, status, response)
+		calls = f.snapshot()
+		require.Len(t, calls, 4)
+		assert.Equal(t, "b", calls[3].Channel)
+		return
+	}
 	token := f.token
 	switch scenario {
 	case "response id continuation":

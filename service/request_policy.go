@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	channelscheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -214,6 +215,9 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 		message = providerError.Message
 	}
 	diagnostic := NewRelayDiagnostic(string(err.GetErrorCode()), providerError.Type, message, "")
+	if perfmetrics.IsStorageQuotaFailure(err) {
+		diagnostic.MessageClass = perfmetrics.StorageQuotaFailure
+	}
 	diagnostic.Origin = source
 	diagnostic.Cancellation = RelayCancellationSource(c)
 	if err.GetErrorCode() == SchedulerFirstEventTimeoutCode {

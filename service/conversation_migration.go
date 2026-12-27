@@ -238,8 +238,12 @@ func repairMigrationFailure(c *gin.Context, apiErr *types.NewAPIError, remaining
 	}
 	lossyPrivateBindings.Lock()
 	for _, key := range lossy.keys {
-		if len(lossyPrivateBindings.entries) < lossyPrivateStateMaxEntries {
-			lossyPrivateBindings.entries[key] = lossyPrivateBinding{expires: time.Now().Add(24 * time.Hour)}
+		// A pending repair may leave a marker for an unbound key. Do not
+		// erase the last successful owner before a replacement completes.
+		if _, exists := lossyPrivateBindings.entries[key]; !exists && lossy.observedBindings != nil && len(lossyPrivateBindings.entries) < lossyPrivateStateMaxEntries {
+			marker := lossyPrivateBinding{expires: time.Now().Add(24 * time.Hour)}
+			lossyPrivateBindings.entries[key] = marker
+			lossy.observedBindings[key] = marker
 		}
 	}
 	lossyPrivateBindings.Unlock()

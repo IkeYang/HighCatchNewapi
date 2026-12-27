@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	channelscheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
@@ -153,6 +154,9 @@ func decideCacheRetry(c *gin.Context, failure *types.NewAPIError, remaining int)
 	}
 	if GetChannelConstraints(c).SuppressesRetry() {
 		return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
+	}
+	if perfmetrics.IsStorageQuotaFailure(failure) {
+		return decideStorageRetry(c, failure, remaining)
 	}
 	cause := relayRetryFailureCause(c, failure)
 	class := migrationFailureClass(cause)
