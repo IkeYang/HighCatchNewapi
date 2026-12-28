@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"slices"
@@ -14,7 +15,7 @@ import (
 )
 
 // Reads use the same immutable plans as the request selector. The four
-// projections are linear in channels; opening the desk cannot trigger a solve,
+// projections use frozen inputs. Opening the desk cannot
 // contact a supplier, reserve a lane, or change the admission/exposure book.
 type profilePreview struct {
 	Name    string                  `json:"name"`
@@ -140,6 +141,22 @@ func projectProfile(p *pools.Snapshot, name string) profilePreview {
 		return item
 	}
 	shares := p.Plan.Basis.SharesFor(name)
+	if p.ShortApplied {
+		h := make([]float64, len(p.Lanes))
+		for i, l := range p.Lanes {
+			h[i] = 100
+			if l.Short != nil && l.Short.State != nil {
+				h[i] = l.Short.State.H
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		var err error
+		shares, err = p.ProjectQuality(ctx, shares, h)
+		if err != nil {
+			return item
+		}
+	}
 	m, ok := p.MetricsFor(shares)
 	if !ok {
 		return item

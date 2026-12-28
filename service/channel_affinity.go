@@ -70,7 +70,7 @@ func rememberStateOwner(c *gin.Context, channelID int) {
 
 var (
 	channelAffinityCacheOnce sync.Once
-	channelAffinityCache     *cachex.HybridCache[int]
+	channelAffinityCache     *affinityStore
 
 	channelAffinityUsageCacheStatsOnce  sync.Once
 	channelAffinityUsageCacheStatsCache *cachex.HybridCache[ChannelAffinityUsageCacheCounters]
@@ -79,6 +79,9 @@ var (
 )
 
 type channelAffinityMeta struct {
+	observed       *affinitySnapshot
+	lookupFailed   bool
+	ExplicitStrict bool
 	CacheKey       string
 	TTLSeconds     int
 	RuleName       string
@@ -116,7 +119,7 @@ type ChannelAffinityCacheStats struct {
 	CacheAlgo     string         `json:"cache_algo"`
 }
 
-func getChannelAffinityCache() *cachex.HybridCache[int] {
+func getChannelAffinityCache() *affinityStore {
 	channelAffinityCacheOnce.Do(func() {
 		setting := operation_setting.GetChannelAffinitySetting()
 		capacity := setting.MaxEntries
@@ -128,20 +131,24 @@ func getChannelAffinityCache() *cachex.HybridCache[int] {
 			defaultTTLSeconds = 3600
 		}
 
-		channelAffinityCache = cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
-			Namespace: cachex.Namespace(channelAffinityCacheNamespace),
-			Redis:     common.RDB,
-			RedisEnabled: func() bool {
-				return common.RedisEnabled && common.RDB != nil
-			},
-			RedisCodec: cachex.IntCodec{},
-			Memory: func() *hot.HotCache[string, int] {
-				return hot.NewHotCache[string, int](hot.LRU, capacity).
-					WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
-					WithJanitor().
-					Build()
-			},
-		})
+		channelAffinityCache = &affinityStore{
+			redis:    common.RDB,
+			versions: hot.NewHotCache[string, string](hot.LRU, capacity).WithTTL(time.Duration(defaultTTLSeconds) * time.Second).WithJanitor().Build(),
+			HybridCache: cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+				Namespace: cachex.Namespace(channelAffinityCacheNamespace),
+				Redis:     common.RDB,
+				RedisEnabled: func() bool {
+					return common.RedisEnabled && common.RDB != nil
+				},
+				RedisCodec: cachex.IntCodec{},
+				Memory: func() *hot.HotCache[string, int] {
+					return hot.NewHotCache[string, int](hot.LRU, capacity).
+						WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
+						WithJanitor().
+						Build()
+				},
+			}),
+		}
 	})
 	return channelAffinityCache
 }
@@ -684,6 +691,7 @@ func preferredChannelByRule(c *gin.Context, modelName, usingGroup string) (int, 
 			TTLSeconds:     ttlSeconds,
 			RuleName:       rule.Name,
 			SkipRetry:      state.SessionMode == "strict",
+			ExplicitStrict: rule.SessionMode != "" && state.SessionMode == "strict",
 			ParamTemplate:  cloneStringAnyMap(rule.ParamOverrideTemplate),
 			KeySourceType:  strings.TrimSpace(usedSource.Type),
 			KeySourceKey:   strings.TrimSpace(usedSource.Key),
@@ -700,12 +708,18 @@ func preferredChannelByRule(c *gin.Context, modelName, usingGroup string) (int, 
 			return 0, false
 		}
 		cache := getChannelAffinityCache()
-		channelID, found, err := cache.Get(cacheKeySuffix)
+		observed, err := cache.snapshot(cacheKeySuffix)
+		meta, _ := getChannelAffinityMeta(c)
 		if err != nil {
-			common.SysError(common.LogText("channel affinity cache get failed: key=%s, err=%v", cacheKeyFull, err))
+			meta.lookupFailed = true
+			setChannelAffinityContext(c, meta)
+			common.SysError("channel affinity lookup failed")
 			return 0, false
 		}
-		if found {
+		meta.observed = &observed
+		setChannelAffinityContext(c, meta)
+		channelID := observed.channel
+		if channelID > 0 {
 			state.AddEvent(PolicyEvent{ChannelID: channelID, Decision: PolicyDecision{Action: "binding", Reason: "session_binding_found", Source: "session_rule"}})
 			return channelID, true
 		}
@@ -743,6 +757,23 @@ func ClearCurrentChannelAffinityCache(c *gin.Context) bool {
 	}
 
 	cache := getChannelAffinityCache()
+	meta, hasRule := getChannelAffinityMeta(c)
+	if hasRule && meta.lookupFailed {
+		return false
+	}
+	if hasRule && meta.observed != nil {
+		if meta.observed.channel == 0 {
+			return false
+		}
+		deleted, applied, err := cache.replace(cacheKey, *meta.observed, 0, time.Hour)
+		if err != nil || !applied {
+			return false
+		}
+		meta.observed = &deleted
+		setChannelAffinityContext(c, meta)
+		c.Set(ginKeyChannelAffinitySkipRetry, false)
+		return true
+	}
 	deleted, err := cache.DeleteMany([]string{cacheKey})
 	if err != nil {
 		common.SysError(common.LogText("channel affinity cache delete current failed: err=%v", err))
@@ -873,29 +904,32 @@ func AppendChannelAffinityAdminInfo(c *gin.Context, other *model.LogOther) {
 }
 
 func RecordChannelAffinity(c *gin.Context, channelID int) {
-	if channelID <= 0 {
+	if channelID <= 0 || c == nil || !ShouldRecordChannelAffinity(c) {
 		return
+	}
+	if raw, ok := c.Get(schedulerRequestContextKey); ok {
+		state := raw.(*schedulerRequestState)
+		if (state.qualityMigration || state.storageFailover) && !c.GetBool(ginKeyRelayAffinityOutcome) {
+			return
+		}
 	}
 	// Middleware retains the initial channel, while the relay context holds
 	// the winning retry. Response state must belong to its actual producer,
 	// even when ordinary session affinity is disabled.
 	ownerChannelID := channelID
-	if c != nil && c.GetInt("channel_id") > 0 {
+	if c.GetInt("channel_id") > 0 {
 		ownerChannelID = c.GetInt("channel_id")
 	}
-	rememberLossyPrivateWinner(c, ownerChannelID)
 	rememberStateOwner(c, ownerChannelID)
 	setting := operation_setting.GetChannelAffinitySetting()
-	if RequestPolicy(c).SessionMode == "off" {
+	meta, hasRule := getChannelAffinityMeta(c)
+	if RequestPolicy(c).SessionMode == "off" || setting == nil || !setting.Enabled || !hasRule || meta.observed == nil {
+		// Only producer markers are authoritative when there is no rule binding.
+		rememberLossyPrivateWinner(c, ownerChannelID)
 		return
 	}
-	if setting == nil || !setting.Enabled {
-		return
-	}
-	if (setting.SwitchOnSuccess || ScheduledRoutingEnabled(c) || poolRequestFor(c) != nil) && c != nil {
-		if successChannelID := c.GetInt("channel_id"); successChannelID > 0 {
-			channelID = successChannelID
-		}
+	if setting.SwitchOnSuccess || ScheduledRoutingEnabled(c) || poolRequestFor(c) != nil {
+		channelID = ownerChannelID
 	}
 	cacheKey, ttlSeconds, ok := getChannelAffinityContext(c)
 	if !ok {
@@ -908,21 +942,29 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 		ttlSeconds = 3600
 	}
 	cache := getChannelAffinityCache()
-	previousID, found, _ := cache.Get(cacheKey)
-	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
-		common.SysError(common.LogText("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
+	previousID := meta.observed.channel
+	updated, applied, err := cache.replace(cacheKey, *meta.observed, channelID, time.Duration(ttlSeconds)*time.Second)
+	if err != nil {
+		common.SysError("channel affinity update failed")
 		return
 	}
+	if !applied {
+		RequestPolicy(c).AddEvent(PolicyEvent{ChannelID: channelID, Decision: PolicyDecision{Action: "observe", Reason: "stale_binding_ignored", Source: "session_rule"}})
+		return
+	}
+	rememberLossyPrivateWinner(c, ownerChannelID)
+	meta.observed = &updated
+	setChannelAffinityContext(c, meta)
 	reason := "session_binding_created"
-	if found {
+	if previousID > 0 {
 		reason = "session_binding_refreshed"
 		if previousID != channelID {
 			reason = "session_binding_rebound"
+			recordQualityMove(c, previousID, channelID, "rebound")
 		}
 	}
 	RequestPolicy(c).AddEvent(PolicyEvent{ChannelID: channelID, Decision: PolicyDecision{Action: "bind", Reason: reason, Source: "session_rule"}})
 	if channelSchedulerEngine != nil {
-		meta, _ := getChannelAffinityMeta(c)
 		channelSchedulerEngine.RecordSessionEvent(channelID, meta.ModelName, RequestPolicy(c).SelectedGroup, reason, c.GetString(common.RequestIdKey))
 	}
 }

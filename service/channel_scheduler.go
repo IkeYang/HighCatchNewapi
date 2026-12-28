@@ -234,6 +234,10 @@ func selectPoolRoute(p *poolRequest, candidates []*model.Channel, modelName stri
 			p.runtime.book.Cancel(p.shadow)
 			p.reservation, p.shadow = nil, nil
 			choose = nil
+			if plan := p.plan(); plan != nil && plan.ShortApplied {
+				// Reselect from the remaining admitted set with its original quality guard.
+				choose = p.initialChoice()
+			}
 		}
 		skip[id] = true
 		if err == nil {

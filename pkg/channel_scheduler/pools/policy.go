@@ -163,7 +163,8 @@ type Binding struct {
 }
 
 type ModelConfig struct {
-	Profile string `json:"profile,omitempty"`
+	Short   *ShortPolicy `json:"short_quality,omitempty"`
+	Profile string       `json:"profile,omitempty"`
 	Mode
 	Current   *Policy `json:"current"`
 	Draft     *Policy `json:"draft"`
@@ -172,6 +173,8 @@ type ModelConfig struct {
 }
 
 type Config struct {
+	Short          *ShortPolicy            `json:"short_quality,omitempty"`
+	ShortDrafts    map[string]ShortPolicy  `json:"short_quality_drafts,omitempty"`
 	Profile        string                  `json:"profile,omitempty"`
 	RoutingVersion int64                   `json:"routing_version"`
 	ID             string                  `json:"pool_id"`

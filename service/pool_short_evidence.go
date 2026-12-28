@@ -1,0 +1,289 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
+)
+
+const qualityGapMS = int64(450000)
+const qualityHoldMS = int64(300000)
+
+type qualityBinding struct {
+	Pool       string `json:"pool_id"`
+	Channel    int    `json:"channel_id"`
+	Account    string `json:"account_id"`
+	Model      string `json:"model"`
+	Actual     string `json:"actual_model"`
+	Revision   string `json:"credential_revision"`
+	Generation string `json:"binding_version"`
+	From       int64  `json:"from_ms"`
+	Until      int64  `json:"until_ms"`
+}
+
+func (b qualityBinding) contains(t int64) bool { return t >= b.From && (b.Until == 0 || t < b.Until) }
+func (b qualityBinding) matches(l pools.Lane) bool {
+	return l.ID == b.Channel && l.Revision == b.Revision && l.Actual == b.Actual
+}
+
+type qualityProbe struct {
+	qualityBinding
+	ID          string `json:"probe_id"`
+	Observed    int64  `json:"observed_ms"`
+	Available   int64  `json:"available_ms"`
+	Seen        int64  `json:"seen_ms"`
+	UntilMS     int64  `json:"valid_until_ms"`
+	Status      string `json:"status"`
+	X           *int   `json:"x"`
+	Pelican     *bool  `json:"pelican"`
+	Fingerprint *bool  `json:"fingerprint"`
+	Reason      string `json:"reason"`
+	at          int64
+}
+
+func (e qualityProbe) valid() bool {
+	if e.Status != "ok" || e.X == nil || e.UntilMS <= e.at || e.UntilMS > e.Observed+86400000 {
+		return false
+	}
+	x := *e.X
+	return (x == 0 || x == 20 || x == 80 || x == 100) && (e.Pelican == nil || *e.Pelican == (x >= 80)) && (e.Fingerprint == nil || *e.Fingerprint == (x == 20 || x == 100))
+}
+func (e qualityProbe) expires() int64 { return min(e.UntilMS, e.Observed+qualityGapMS) }
+
+type qualityFile struct {
+	Schema     int              `json:"schema_version"`
+	Source     string           `json:"source"`
+	Synced     int64            `json:"synced_ms"`
+	Unmapped   int              `json:"unmapped"`
+	Duplicates int              `json:"duplicates"`
+	Bindings   []qualityBinding `json:"bindings"`
+	Events     []qualityProbe   `json:"events"`
+	streams    map[qualityBinding][]qualityProbe
+}
+
+// The collector publishes by rename. Validate one bounded snapshot, including
+// the binding intervals, before making any line eligible for the planner.
+func loadQualityHistory(now time.Time) (*qualityFile, string) {
+	path := os.Getenv("QUALITY_HISTORY_PATH")
+	if path == "" {
+		return nil, "unconfigured"
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || !qualityHistoryPathPrivate(path, info) || info.Size() > 64<<20 {
+		return nil, "unavailable"
+	}
+	fd, err := os.Open(path)
+	if err != nil {
+		return nil, "unavailable"
+	}
+	defer fd.Close()
+	var f qualityFile
+	dec := common.NewJSONStreamDecoder(io.LimitReader(fd, (64<<20)+1))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || f.Schema != 2 || f.Source != "dmit_v2" || f.Synced <= 0 || f.Synced > now.UnixMilli()+30000 || len(f.Bindings) > 2048 || len(f.Events) > 200000 {
+		return nil, "unavailable"
+	}
+	if err := f.index(now.UnixMilli()); err != nil {
+		return nil, "unavailable"
+	}
+	return &f, "dmit_v2"
+}
+
+func (f *qualityFile) index(now int64) error {
+	bad := errors.New("invalid_quality_history")
+	f.streams = make(map[qualityBinding][]qualityProbe)
+	type key struct {
+		pool, model string
+		id          int
+	}
+	periods := map[key][]qualityBinding{}
+	for _, b := range f.Bindings {
+		gen, err := strconv.ParseInt(b.Generation, 10, 64)
+		if err != nil || gen <= 0 || strconv.FormatInt(gen, 10) != b.Generation || !pools.ValidPool(b.Pool) || b.Channel < 1 || b.Model == "" || b.Actual == "" || len(b.Model) > 128 || len(b.Actual) > 128 || !pools.ValidID(b.Revision) || !pools.ValidID(b.Account) || b.From <= 0 || b.Until != 0 && b.Until <= b.From {
+			return bad
+		}
+		k := key{b.Pool, b.Model, b.Channel}
+		for _, old := range periods[k] {
+			if old.contains(b.From) || b.contains(old.From) {
+				return bad
+			}
+		}
+		periods[k] = append(periods[k], b)
+		f.streams[b] = nil
+	}
+	slices.SortFunc(f.Events, func(a, b qualityProbe) int {
+		return cmp.Or(cmp.Compare(a.Observed, b.Observed), cmp.Compare(a.ID, b.ID))
+	})
+	type identity struct {
+		b  qualityBinding
+		id string
+	}
+	seen := map[identity]int{}
+	for _, e := range f.Events {
+		b := e.qualityBinding
+		line, ok := f.streams[b]
+		if !ok || !b.contains(e.Observed) || e.Observed >= f.Synced || e.Seen < e.Observed || e.ID == "" || len(e.ID) > 256 || e.Available != 0 && e.Available < e.Observed {
+			return bad
+		}
+		if e.Seen > now || e.Available > now {
+			continue
+		}
+		k := identity{b, e.ID}
+		if i, found := seen[k]; found {
+			// First local visibility belongs to the original observation.
+			e.Seen = line[i].Seen
+			if poolHash(line[i]) != poolHash(e) {
+				return bad
+			}
+			f.Duplicates++
+			continue
+		}
+		seen[k] = len(line)
+		// For retrospective simulation we know upstream availability, but never
+		// assume a historical local read. Preserve observation order on backfill.
+		e.at = max(e.Observed, e.Available)
+		if len(line) > 0 {
+			e.at = max(e.at, line[len(line)-1].at)
+		}
+		if b.contains(e.at) {
+			f.streams[b] = append(line, e)
+		} else {
+			delete(seen, k)
+		}
+	}
+	f.Events = nil
+	return nil
+}
+
+type qualityCursor struct {
+	next   int
+	last   *qualityProbe
+	state  *pools.ShortState
+	expiry int64
+}
+
+func (c *qualityCursor) advance(policy pools.ShortPolicy, line []qualityProbe, at int64) bool {
+	changed := false
+	for c.next < len(line) && line[c.next].at <= at {
+		e := &line[c.next]
+		c.next++
+		changed = changed || e.at == at
+		prev := c.last
+		c.last = e
+		if !e.valid() || e.at >= e.expires() {
+			c.expiry = min(c.expiry, e.at)
+			continue
+		}
+		reset := prev == nil || !prev.valid() || e.Observed > c.expiry
+		if e.Observed >= c.expiry+qualityHoldMS {
+			c.state = nil
+		}
+		next, err := policy.Observe(c.state, *e.X, reset)
+		if err != nil {
+			c.state = nil
+			c.expiry = 0
+			continue
+		}
+		c.state = &next
+		c.expiry = e.expires()
+	}
+	return changed
+}
+func (c *qualityCursor) weight(at int64) (*pools.ShortState, bool, int64) {
+	if c.state == nil {
+		return nil, false, 0
+	}
+	if at < c.expiry {
+		return c.state, false, c.expiry
+	}
+	if at < c.expiry+qualityHoldMS && c.state.Mode != "live" {
+		return c.state, true, c.expiry + qualityHoldMS
+	}
+	return nil, false, 0
+}
+
+func (r *poolRuntime) usesShort(cfg pools.Config, name string) bool {
+	mc := cfg.Models[name]
+	return r.shortQuality[cfg.ID] && mc.Current != nil && mc.Current.Strategy == "auto" && (mc.Short != nil || cfg.Short != nil)
+}
+
+// Apply only once, after the selected V7 profile and Rapid joint optimization.
+// An uncertain lane keeps V7's own base; a manual grade is always authoritative.
+func protectPlan(ctx context.Context, s *pools.Snapshot, cfg pools.Config, f *qualityFile, now time.Time) error {
+	if s == nil || s.Plan == nil || s.Plan.Basis == nil || s.ShortApplied || cfg.Binding == nil || f == nil {
+		return nil
+	}
+	policy := cfg.ShortFor(s.Model)
+	if !policy.Valid() {
+		return errors.New("invalid_short_policy")
+	}
+	at := now.UnixMilli()
+	h := make([]float64, len(s.Lanes))
+	base := make([]float64, len(s.Lanes))
+	byChannel := map[int]qualityBinding{}
+	for _, b := range f.Bindings {
+		if b.Pool == cfg.ID && b.Model == s.Model && b.Generation == strconv.FormatInt(cfg.Binding.Generation, 10) && b.contains(at) {
+			byChannel[b.Channel] = b
+		}
+	}
+	weights := make([]pools.ShortWeight, len(s.Lanes))
+	anyEvidence := false
+	for i, l := range s.Lanes {
+		h[i], base[i], weights[i].Base = 100, l.Share, l.Share
+		b, ok := byChannel[l.ID]
+		if !ok || !b.matches(l) || l.QualitySource == "manual" {
+			continue
+		}
+		var c qualityCursor
+		c.advance(policy, f.streams[b], at)
+		state, held, end := c.weight(at)
+		if state == nil {
+			continue
+		}
+		if b.Until > 0 {
+			end = min(end, b.Until)
+		}
+		anyEvidence = true
+		weights[i].State, weights[i].Held, weights[i].UntilMS = state, held, end
+		h[i] = state.H
+	}
+	if !anyEvidence {
+		return nil
+	}
+	target := pools.QualityTarget(base, h)
+	shares, err := s.ProjectQuality(ctx, base, h)
+	if err != nil && !errors.Is(err, pools.ErrNoPlan) {
+		return err
+	}
+	if err != nil {
+		shares = make([]float64, len(base))
+		s.Warnings = append(s.Warnings, "paused_rescue")
+	} else if metrics, ok := s.MetricsFor(shares); ok {
+		s.Plan.Metrics = metrics
+	} else {
+		return pools.ErrNoPlan
+	}
+	s.ShortApplied = true
+	s.Plan.Shares = shares
+	for i := range s.Lanes {
+		w := &weights[i]
+		if target != nil {
+			w.Target = target[i]
+		}
+		if w.UntilMS > 0 {
+			s.ValidUntil = min(s.ValidUntil, w.UntilMS/1000)
+		}
+		s.Lanes[i].Short = w
+		s.Lanes[i].Share = shares[i]
+	}
+	s.Digest = poolHash("short-v3", s.Digest, policy, s.Lanes)
+	return nil
+}

@@ -301,6 +301,8 @@ func PoolRead(action, id string, query url.Values) (any, error) {
 		return r.poolInfo(v, id, true), nil
 	case "options":
 		return r.options(v)
+	case "short-config":
+		return r.shortConfig(cfg)
 	case "allocation":
 		return r.allocation(v, cfg, name, query.Get("window"))
 	case "inputs":

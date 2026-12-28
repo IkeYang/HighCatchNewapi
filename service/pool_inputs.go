@@ -229,7 +229,8 @@ func autoPlanReady(v *poolView, cfg pools.Config, name string, p *pools.Snapshot
 	return p != nil && p.Pool == cfg.ID && p.Model == name && p.Plan != nil && p.Version == cfg.RoutingVersion && p.SettingsVersion == v.Settings.Version && p.ValidUntil > now.Unix() &&
 		(p.Status == "ready" || p.Status == "target_shortfall") && p.Revenue != nil && slices.ContainsFunc(p.Lanes, func(l pools.Lane) bool {
 		entry := v.Catalog[l.ID]
-		return l.Share > 0 && l.Cost != nil && l.Q != nil && l.Cache != nil && l.ValidUntil > now.Unix() && l.Revision == entry.Revision && entry.Enabled && !cfg.Drained(name, l.ID)
+		rescue := p.ShortApplied && slices.Contains(p.Warnings, "paused_rescue") && l.BaseShare() > 0
+		return (l.Share > 0 || rescue) && l.Cost != nil && l.Q != nil && l.Cache != nil && l.ValidUntil > now.Unix() && l.Revision == entry.Revision && entry.Enabled && !cfg.Drained(name, l.ID)
 	})
 }
 

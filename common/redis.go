@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var RDB *redis.Client
+var RDB redis.UniversalClient
 var RedisEnabled = true
 
 func RedisKeyCacheSeconds() int {
@@ -37,7 +37,18 @@ func InitRedisClient() (err error) {
 		FatalLog(LogText("failed to parse Redis connection string: %s", err.Error()))
 	}
 	opt.PoolSize = GetEnvOrDefault("REDIS_POOL_SIZE", 10)
-	RDB = redis.NewClient(opt)
+	clusterEnabled, parseErr := strconv.ParseBool(os.Getenv("REDIS_CLUSTER"))
+	if parseErr != nil && os.Getenv("REDIS_CLUSTER") != "" {
+		return fmt.Errorf("REDIS_CLUSTER must be true or false")
+	}
+	if clusterEnabled {
+		if opt.DB != 0 {
+			return fmt.Errorf("Redis Cluster requires database 0")
+		}
+		RDB = NewRedisCluster(opt)
+	} else {
+		RDB = redis.NewClient(opt)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

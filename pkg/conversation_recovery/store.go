@@ -171,7 +171,30 @@ func (s *Store) MaxTurnBytes() int { return s.cfg.MaxTurnBytes }
 func (s *Store) Reconstruct(a *Attempt) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.live(a) || a.started || !a.PrivateHistory || !a.ownersVerified || len(a.verifiedOwners) == 0 {
+	if !s.live(a) || a.started {
+		return false, nil
+	}
+	return s.reconstruct(a)
+}
+
+// ReconstructAfterFailure shares the original turn reservation, attempt limit
+// and failed-channel list. Only a finished, retryable, pre-output failure is
+// eligible. Never switch from an in-flight or reduced-context attempt.
+func (s *Store) ReconstructAfterFailure(a *Attempt, channelID int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.live(a) || !a.started || !a.lastFinished || a.Migration || a.Recovery || a.unsafe || a.terminal || a.invalid || a.observedBytes != 0 || a.channel != channelID {
+		return false, ErrUnsafe
+	}
+	t := s.state.Turns[a.key]
+	if t.Blocked || !t.Retryable || t.Running || !slices.Contains(t.Failed, channelID) || t.Attempts >= s.cfg.MaxAttempts {
+		return false, ErrUnsafe
+	}
+	return s.reconstruct(a)
+}
+
+func (s *Store) reconstruct(a *Attempt) (bool, error) {
+	if !a.PrivateHistory || !a.ownersVerified || len(a.verifiedOwners) == 0 {
 		return false, nil
 	}
 	for id, identity := range a.verifiedOwners {

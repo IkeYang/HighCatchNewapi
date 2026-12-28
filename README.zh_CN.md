@@ -219,6 +219,7 @@ docker compose logs -f new-api
 | `SQL_DSN` | 主数据库连接串；未设置时使用 SQLite |
 | `LOG_SQL_DSN` | 可选的独立日志数据库连接串 |
 | `REDIS_CONN_STRING` | Redis 连接串 |
+| `REDIS_CLUSTER` | `REDIS_CONN_STRING` 指向 Redis Cluster 种子节点时设为 `true`；Cluster 只支持数据库 0 |
 | `SESSION_SECRET` | 持久保存的鉴权密钥，所有节点必须一致 |
 | `CRYPTO_SECRET` | 默认使用 `SESSION_SECRET`；共享 Redis 的节点必须使用相同的有效值 |
 | `SESSION_COOKIE_SECURE` | HTTPS 控制台设为 `true`，启用 Secure 刷新 Cookie 和严格的刷新／退出来源校验 |

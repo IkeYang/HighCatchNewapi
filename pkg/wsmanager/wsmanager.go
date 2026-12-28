@@ -120,7 +120,7 @@ func StartSubscriber(ctx context.Context) {
 	}
 	subscriberOnce.Do(func() {
 		go func() {
-			pubsub := rdb.Subscribe(ctx, channelCloseTopic(rdb.Options().DB))
+			pubsub := rdb.Subscribe(ctx, clientCloseTopic(rdb))
 			defer pubsub.Close()
 			receiveChannelCloseEvents(ctx, pubsub.Channel(), getOriginID())
 		}()
@@ -144,7 +144,16 @@ func PublishCloseChannels(ctx context.Context, channelIDs []int, reason string) 
 	if err != nil {
 		return err
 	}
-	return rdb.Publish(ctx, channelCloseTopic(rdb.Options().DB), payload).Err()
+	return rdb.Publish(ctx, clientCloseTopic(rdb), payload).Err()
+}
+
+// Pub/Sub spans logical databases. Namespace the topic by the client
+// actually publishing/subscribing, including after a client replacement.
+func clientCloseTopic(client redis.UniversalClient) string {
+	if standalone, ok := client.(*redis.Client); ok {
+		return channelCloseTopic(standalone.Options().DB)
+	}
+	return channelCloseTopic(0) // Redis Cluster only supports DB 0.
 }
 
 func channelCloseTopic(database int) string {

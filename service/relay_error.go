@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -31,6 +32,9 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	}
 	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
 		return PolicyDecision{Action: "stop", Reason: "request_context_done", Source: "system"}
+	}
+	if perfmetrics.IsStorageQuotaFailure(err) && lossyPrivateRequest(c) == nil {
+		return decideStorageRetry(c, err, retryTimes)
 	}
 	if lossyPrivateRequest(c) != nil {
 		return decideCacheRetry(c, err, retryTimes)
@@ -211,6 +215,9 @@ func relayRetryFailureCause(c *gin.Context, err *types.NewAPIError) *types.NewAP
 }
 
 func retryFailureIsRequestRejection(err *types.NewAPIError) bool {
+	if perfmetrics.IsStorageQuotaFailure(err) {
+		return false
+	}
 	switch err.GetErrorCode() {
 	case "invalid_request", "invalid_request_error", "missing_required_parameter", "unsupported_parameter",
 		"context_length_exceeded", "content_policy_violation", "content_filter", "safety_violation",
@@ -231,6 +238,9 @@ func retryFailureIsRequestRejection(err *types.NewAPIError) bool {
 // eligible different provider. Arbitrary 4xx/global retry ranges cannot grant
 // this permission; request validation and content policy always take priority.
 func providerLocalRetryFailure(err *types.NewAPIError) bool {
+	if perfmetrics.IsStorageQuotaFailure(err) {
+		return true
+	}
 	if err.GetErrorType() == types.ErrorTypeNewAPIError {
 		return false
 	}

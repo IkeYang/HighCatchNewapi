@@ -20,6 +20,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   ArrowUpRight,
+  ChartSpline,
   ChartPie,
   SlidersHorizontal,
   CircleAlert,
@@ -29,6 +30,7 @@ import {
   Play,
   Users,
 } from 'lucide-react'
+import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -56,9 +58,11 @@ import { InputDesk } from './InputDesk'
 import { ReplayPanel } from './ReplayPanel'
 import { selectable, type SourceSnapshot } from './types'
 
+const QualityDesk = lazy(() => import('../quality/QualityDesk'))
+
 export function SourceGroup() {
   const { pool } = Route.useParams()
-  const { tab, model } = Route.useSearch()
+  const { tab, model, channel } = Route.useSearch()
   const navigate = Route.useNavigate()
   const id = poolIds.find((item) => item === pool)
   const user = useAuthStore((state) => state.auth.user)
@@ -70,8 +74,12 @@ export function SourceGroup() {
       userId={user.id}
       tab={tab}
       model={model}
-      navigateTab={(next, selected) =>
-        void navigate({ search: { tab: next, model: selected }, replace: true })
+      channel={channel}
+      navigateTab={(next, selected, focus) =>
+        void navigate({
+          search: { tab: next, model: selected, channel: focus },
+          replace: true,
+        })
       }
       sensitive={hasPermission(
         user,
@@ -85,11 +93,13 @@ export function SourceGroup() {
 export function GroupDesk(props: {
   id: PoolId
   userId: number
-  tab?: 'inputs' | 'replay' | 'allocation'
+  tab?: 'inputs' | 'replay' | 'allocation' | 'quality'
   model?: string
+  channel?: number
   navigateTab: (
-    next?: 'inputs' | 'replay' | 'allocation',
-    model?: string
+    next?: 'inputs' | 'replay' | 'allocation' | 'quality',
+    model?: string,
+    channel?: number
   ) => void
   sensitive: boolean
 }) {
@@ -101,7 +111,7 @@ export function GroupDesk(props: {
     K: t('Official K group'),
   }
   const tab =
-    props.sensitive || props.tab === 'allocation'
+    props.sensitive || props.tab === 'allocation' || props.tab === 'quality'
       ? (props.tab ?? 'accounts')
       : 'accounts'
   const path = `/pools/${props.id}`
@@ -204,7 +214,7 @@ export function GroupDesk(props: {
             {t('Allocation and strategy')}
           </Button>
         )}
-        {props.sensitive && tab !== 'allocation' && (
+        {props.sensitive && tab !== 'allocation' && tab !== 'quality' && (
           <Button size='sm' disabled={!canFetch} onClick={() => pull('', true)}>
             {source.isPending ? (
               <LoaderCircle className='animate-spin' aria-hidden='true' />
@@ -228,7 +238,7 @@ export function GroupDesk(props: {
           )}
           {group && (
             <>
-              {tab !== 'allocation' && (
+              {tab !== 'allocation' && tab !== 'quality' && (
                 <section className='bg-card overflow-hidden rounded-xl border'>
                   <div className='flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-3 text-xs sm:px-5'>
                     <span className='flex items-center gap-1.5 font-medium'>
@@ -302,7 +312,10 @@ export function GroupDesk(props: {
                 }
                 onValueChange={(v) => {
                   props.navigateTab(
-                    v === 'inputs' || v === 'replay' || v === 'allocation'
+                    v === 'inputs' ||
+                      v === 'replay' ||
+                      v === 'allocation' ||
+                      v === 'quality'
                       ? v
                       : undefined
                   )
@@ -328,6 +341,10 @@ export function GroupDesk(props: {
                       {t('Cost and intelligence')}
                     </TabsTrigger>
                   )}
+                  <TabsTrigger value='quality'>
+                    <ChartSpline aria-hidden='true' />
+                    {t('Intelligence history and tuning')}
+                  </TabsTrigger>
                   {props.sensitive && (
                     <TabsTrigger value='replay'>
                       <Play aria-hidden='true' />
@@ -335,6 +352,23 @@ export function GroupDesk(props: {
                     </TabsTrigger>
                   )}
                 </TabsList>
+                {tab === 'quality' && (
+                  <TabsContent value='quality' className='min-w-0'>
+                    <Suspense
+                      fallback={
+                        <LoadingState message={t('Loading scheduler...')} />
+                      }
+                    >
+                      <QualityDesk
+                        pool={group}
+                        userId={props.userId}
+                        initialModel={props.model ?? preferred}
+                        channel={props.channel}
+                        disabled={!props.sensitive || detail.isError}
+                      />
+                    </Suspense>
+                  </TabsContent>
+                )}
                 <TabsContent value='allocation'>
                   {tab === 'allocation' && (
                     <AllocationDesk
@@ -343,6 +377,7 @@ export function GroupDesk(props: {
                       userId={props.userId}
                       sensitive={props.sensitive && !detail.isError}
                       onModel={(name) => props.navigateTab('allocation', name)}
+                      onQuality={(name) => props.navigateTab('quality', name)}
                       refresh={() => void detail.refetch()}
                     />
                   )}
@@ -353,6 +388,15 @@ export function GroupDesk(props: {
                     group={group}
                     data={current}
                     disabled={source.isPending || detail.isError}
+                    onQuality={(entry) =>
+                      props.navigateTab(
+                        'quality',
+                        entry.models.find((model) =>
+                          namesByUse.includes(model)
+                        ),
+                        entry.channel_id
+                      )
+                    }
                     afterImport={() => {
                       source.reset()
                       void detail.refetch()

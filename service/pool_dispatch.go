@@ -303,6 +303,7 @@ func FinishPoolRequest(c *gin.Context) {
 		ev.Outcome = "canceled"
 	}
 	ev.Phase = "final"
+	ev.Move = p.move
 	ev.Stamp = now.UnixMilli()
 	ev.Latency = now.Sub(p.began).Milliseconds()
 	ev.Exposure, ev.Simulated = nil, nil

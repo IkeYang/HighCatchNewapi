@@ -24,19 +24,32 @@ import { convertDetectedLanguage } from './languages'
 import en from './locales/en.json'
 import fr from './locales/fr.json'
 import ja from './locales/ja.json'
+import qualityEn from './locales/quality/quality-en.json'
+import qualityFr from './locales/quality/quality-fr.json'
+import qualityJa from './locales/quality/quality-ja.json'
+import qualityRu from './locales/quality/quality-ru.json'
+import qualityVi from './locales/quality/quality-vi.json'
+import qualityZhTW from './locales/quality/quality-zh-TW.json'
+import qualityZhCN from './locales/quality/quality-zh.json'
 import ru from './locales/ru.json'
 import vi from './locales/vi.json'
 import zhTW from './locales/zh-TW.json'
 import zhCN from './locales/zh.json'
 
 export const resources = {
-  en,
-  zhCN,
-  fr,
-  ru,
-  ja,
-  vi,
-  zhTW,
+  en: { ...en, translation: { ...qualityEn.translation, ...en.translation } },
+  zhCN: {
+    ...zhCN,
+    translation: { ...qualityZhCN.translation, ...zhCN.translation },
+  },
+  zhTW: {
+    ...zhTW,
+    translation: { ...qualityZhTW.translation, ...zhTW.translation },
+  },
+  fr: { ...fr, translation: { ...qualityFr.translation, ...fr.translation } },
+  ja: { ...ja, translation: { ...qualityJa.translation, ...ja.translation } },
+  ru: { ...ru, translation: { ...qualityRu.translation, ...ru.translation } },
+  vi: { ...vi, translation: { ...qualityVi.translation, ...vi.translation } },
 } as const
 
 i18n

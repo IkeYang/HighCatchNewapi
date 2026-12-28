@@ -18,12 +18,17 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/cachex"
 	channelscheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
+	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
+	"github.com/samber/hot"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1092,4 +1097,208 @@ func TestCacheAuditOwnerTemplatePreservation(t *testing.T) {
 			assert.Contains(t, string(actual), "prompt_cache_key")
 		})
 	}
+}
+
+func TestAffinityRevisionRejectsLateCompletions(t *testing.T) {
+	for _, useRedis := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%v", useRedis), func(t *testing.T) {
+			old, enabled := common.RDB, common.RedisEnabled
+			t.Cleanup(func() { common.RDB, common.RedisEnabled = old, enabled })
+			common.RedisEnabled, common.RDB = useRedis, nil
+			if useRedis {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				t.Cleanup(func() { _ = client.Close() })
+				common.RDB = client
+			}
+			cache := &affinityStore{
+				HybridCache: cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+					Namespace: cachex.Namespace("fixture"), Redis: common.RDB, RedisCodec: cachex.IntCodec{},
+				}),
+				redis: common.RDB, versions: hot.NewHotCache[string, string](hot.LRU, 8).Build(),
+			}
+			const key = "synthetic-session"
+			require.NoError(t, cache.SetWithTTL(key, 1, time.Minute))
+			first, err := cache.snapshot(key)
+			require.NoError(t, err)
+			require.Equal(t, 1, first.channel, "v1 unversioned bindings remain readable")
+			second, applied, err := cache.replace(key, first, 2, time.Minute)
+			require.NoError(t, err)
+			require.True(t, applied)
+			third, applied, err := cache.replace(key, second, 1, time.Minute)
+			require.NoError(t, err)
+			require.True(t, applied)
+			for _, stale := range []int{3, 0} {
+				_, applied, err := cache.replace(key, first, stale, time.Minute)
+				require.NoError(t, err)
+				assert.False(t, applied, "a late request cannot rebind or clear the newer A->B->A")
+			}
+			final, err := cache.snapshot(key)
+			require.NoError(t, err)
+			assert.Equal(t, third.channel, final.channel)
+			assert.Equal(t, third.version, final.version)
+			assert.Equal(t, third.remote, final.remote)
+			if useRedis {
+				empty, err := cache.snapshot("new-session")
+				require.NoError(t, err)
+				common.RedisEnabled = false
+				_, applied, err = cache.replace("new-session", empty, 1, time.Minute)
+				require.Error(t, err)
+				assert.False(t, applied, "a Redis miss cannot write a local owner after a backend switch")
+			}
+		})
+	}
+}
+
+func TestAffinityRevisionWithClusterClient(t *testing.T) {
+	firstNode := miniredis.RunT(t)
+	secondNode := miniredis.RunT(t)
+	client := redis.NewClusterClient(&redis.ClusterOptions{
+		Addrs: []string{firstNode.Addr(), secondNode.Addr()},
+		ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
+			return []redis.ClusterSlot{
+				{Start: 0, End: 8191, Nodes: []redis.ClusterNode{{Addr: firstNode.Addr()}}},
+				{Start: 8192, End: 16383, Nodes: []redis.ClusterNode{{Addr: secondNode.Addr()}}},
+			}, nil
+		},
+	})
+	require.NoError(t, client.Ping(context.Background()).Err())
+	t.Cleanup(func() { _ = client.Close() })
+	previousClient, previousEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = previousClient, previousEnabled })
+
+	cache := &affinityStore{
+		HybridCache: cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+			Namespace: cachex.Namespace("fixture"), Redis: client, RedisCodec: cachex.IntCodec{},
+		}),
+		redis: client, versions: hot.NewHotCache[string, string](hot.LRU, 8).Build(),
+	}
+	const key = "synthetic-cluster-session"
+	require.NoError(t, cache.SetWithTTL(key, 1, time.Minute))
+	first, err := cache.snapshot(key)
+	require.NoError(t, err)
+	require.Equal(t, 1, first.channel)
+	second, applied, err := cache.replace(key, first, 2, time.Minute)
+	require.NoError(t, err)
+	require.True(t, applied)
+	third, applied, err := cache.replace(key, second, 1, time.Minute)
+	require.NoError(t, err)
+	require.True(t, applied)
+	_, applied, err = cache.replace(key, first, 3, time.Minute)
+	require.NoError(t, err)
+	assert.False(t, applied, "a delayed A completion must not replace the newer A→B→A state")
+	final, err := cache.snapshot(key)
+	require.NoError(t, err)
+	assert.Equal(t, third.channel, final.channel)
+	assert.Equal(t, third.version, final.version)
+}
+
+func TestQualityUserTurnBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		path, body string
+		want       bool
+	}{
+		{"/v1/responses", `{"input":"new user question"}`, true},
+		{"/v1/responses", `{"input":"new user question","input":[{"type":"function_call_output"}]}`, false},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","ROLE":"tool","content":"answer"}]}`, false},
+		{"/v1/responses", `{"input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]}`, true},
+		{"/v1/responses", `{"input":[{"role":"user","content":"question"},{"type":"function_call_output","output":"x"}]}`, false},
+		{"/v1/responses", `{"input":[{"role":"assistant","content":"answer"}]}`, false},
+		{"/v1/messages", `{"messages":[{"role":"user","content":[{"type":"tool_result","text":"x"}]}]}`, false},
+		{"/v1/chat/completions", `{"messages":[{"role":"tool","content":"result"}]}`, false},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"question"}]}`, true},
+		{"/v1/alpha/search", `{"input":"query"}`, false},
+	} {
+		assert.Equal(t, tc.want, qualityUserTurn(tc.path, []byte(tc.body)), tc.body)
+	}
+}
+
+func TestQualityMigrationRequiresFreshStopAndDeliveredWinner(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	prior := channelSchedulerEngine
+	t.Cleanup(func() { channelSchedulerEngine = prior })
+	t.Setenv("CHANNEL_SCHEDULER_PRICE_PATH", filepath.Join(t.TempDir(), "absent.json"))
+	channelSchedulerEngine = channelscheduler.New(filepath.Join(t.TempDir(), "scheduler.json"))
+	_, err := channelSchedulerEngine.SetConfig(channelscheduler.Config{Mode: "auto", PeakRecoveryIntervalMinutes: 30})
+	require.NoError(t, err)
+	const name = "test-model"
+	cfg := pools.Empty(pools.Flagship)
+	cfg.Binding = &pools.Binding{TokenID: 7, Group: "default", Generation: 1}
+	policy := pools.Defaults(cfg.ID)
+	policy.Model = name
+	now := time.Now()
+	expiry := now.Add(time.Minute)
+	view := &poolView{Configs: map[string]pools.Config{}, Catalog: map[int]pools.CatalogEntry{}}
+	plan := &pools.Snapshot{Pool: cfg.ID, Model: name, Plan: &pools.Result{}, ValidUntil: expiry.Unix(), Status: "ready", Generation: 1, ShortApplied: true, Revenue: common.GetPointer(int64(100)), Rules: policy.Rules}
+	for _, id := range []int{1, 2} {
+		createChannelSelectAutoGroupsChannel(t, db, id, "default", name)
+		view.Catalog[id] = pools.CatalogEntry{ID: id, Enabled: true, Supported: true, Groups: []string{"default"}, Models: []string{name}, Revision: "rev"}
+		member := pools.Member{ID: id, Revision: "rev", Role: "primary"}
+		policy.Members = append(policy.Members, member)
+		short := &pools.ShortWeight{State: &pools.ShortState{Mode: "live", H: 100}, UntilMS: expiry.UnixMilli()}
+		plan.Lanes = append(plan.Lanes, pools.Lane{Member: member, Actual: name, ValidUntil: expiry.Unix(), Share: 1, Short: short, Q: common.GetPointer(100.), Cache: common.GetPointer(95.), Cost: common.GetPointer(int64(80))})
+	}
+	plan.Lanes[0].Short.State = &pools.ShortState{Mode: "stop"}
+	plan.Lanes[0].Share = 0
+	cfg.Models[name] = pools.ModelConfig{Mode: pools.Mode{Mode: pools.Active, RolloutBP: 10000}, Current: &policy}
+	view.Configs[cfg.ID] = cfg
+	model.InitChannelCache()
+	require.NoError(t, RefreshChannelScheduler())
+	r := newPoolRuntime(db)
+	r.moveQuality[cfg.ID], r.shortQuality[cfg.ID], r.operational = true, true, true
+	r.now = func() time.Time { return now }
+	r.until.Store(expiry.Unix())
+	r.ledger = &poolJournal{}
+	r.ledger.replayed.Store(true)
+	r.view.Store(view)
+	r.plans.Store(&poolPlanSet{Plans: map[poolKey]*pools.Snapshot{{cfg.ID, name}: plan}})
+	key := "quality-test/" + t.Name()
+	cache := getChannelAffinityCache()
+	require.NoError(t, cache.SetWithTTL(key, 1, time.Minute))
+	t.Cleanup(func() { _, _ = cache.DeleteMany([]string{key}) })
+	newTurn := func() *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"new question"}]}`))
+		c.Set(poolContextKey, &poolRequest{runtime: r, model: name, text: true, tenant: VerifiedSubTenant{token: 7, generation: 1, group: "default", pool: cfg.ID, namespace: "synthetic", customer: "00000000"}})
+		seen, err := cache.snapshot(key)
+		require.NoError(t, err)
+		setChannelAffinityContext(c, channelAffinityMeta{CacheKey: key, observed: &seen, TTLSeconds: 60, ModelName: name, UsingGroup: "default"})
+		RequestPolicy(c).SessionMode = "prefer"
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		return c
+	}
+	c := newTurn()
+	r.moveQuality[cfg.ID] = false
+	assert.Nil(t, acquireQualityMigration(c, 1, name, "default"))
+	r.moveQuality[cfg.ID] = true
+	plan.Lanes[0].Short.State.Mode = "ramp"
+	assert.Nil(t, acquireQualityMigration(c, 1, name, "default"), "a recovery cancels a pending switch")
+	plan.Lanes[0].Short.State.Mode = "stop"
+	plan.Lanes[0].Short.Held = true
+	assert.Nil(t, acquireQualityMigration(c, 1, name, "default"), "unknown scores never cause a hard move")
+	plan.Lanes[0].Short.Held = false
+	previous := newTurn()
+	winner := acquireQualityMigration(c, 1, name, "default")
+	require.NotNil(t, winner)
+	require.Equal(t, 2, winner.Id)
+	ReleaseScheduledRequest(c)
+	p := poolRequestFor(c)
+	require.NotNil(t, p.move)
+	assert.Zero(t, p.move.Rebound)
+	c.Set("channel_id", 2)
+	RecordRelayAffinityOutcome(c, false)
+	RecordChannelAffinity(c, 1)
+	id, _, err := cache.Get(key)
+	require.NoError(t, err)
+	assert.Equal(t, 1, id)
+	assert.Zero(t, p.move.Rebound)
+	RecordRelayAffinityOutcome(c, true)
+	RecordChannelAffinity(c, 1)
+	assert.NotZero(t, p.move.Rebound)
+	RecordRelayAffinityOutcome(previous, true)
+	RecordChannelAffinity(previous, 1)
+	id, _, err = cache.Get(key)
+	require.NoError(t, err)
+	assert.Equal(t, 2, id)
 }

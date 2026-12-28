@@ -49,6 +49,8 @@ type schedulerRequestState struct {
 	cacheExtended     bool
 	cacheLimit        int
 
+	storageFailover          bool
+	qualityMigration         bool
 	repairChannel            int
 	repairGroup              string
 	migrationSwitches        int
@@ -580,7 +582,9 @@ func FinishScheduledAttempt(c *gin.Context, info *relaycommon.RelayInfo, apiErr 
 	}
 	// Only a confirmed upstream/transport failure breaks a movable session.
 	// A cancellation alone neither punishes nor silently rebinds the channel.
-	if outcome == perfmetrics.OutcomeFailure && !IsConversationRecoveryRetry(c) && (lossyPrivateRequest(c) == nil || !lossyPrivateRequest(c).active) && state.replayable && !state.retryUnsafeObserved && state.ownershipReason == "" &&
+	preserveBinding := perfmetrics.IsStorageQuotaFailure(apiErr) || state.storageFailover || state.qualityMigration
+	if outcome == perfmetrics.OutcomeFailure && !preserveBinding && !IsConversationRecoveryRetry(c) &&
+		(lossyPrivateRequest(c) == nil || !lossyPrivateRequest(c).active) && state.replayable && !state.retryUnsafeObserved && state.ownershipReason == "" &&
 		state.affinityChannelID == 0 && RequestPolicy(c).SessionMode != "strict" {
 		if ClearCurrentChannelAffinityCache(c) {
 			state.bindingState = "binding_cleared_after_failure"
@@ -652,7 +656,7 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 			state.affinityChannelID, state.affinityGroup = 0, ""
 			state.affinityFallback, state.affinityFallbackUsed = false, false
 		}
-		if !lossy.active && retry.GetRetry() > ChannelAffinityRetryLimit(c) && state.affinityChannelID > 0 {
+		if !state.storageFailover && !lossy.active && retry.GetRetry() > ChannelAffinityRetryLimit(c) && state.affinityChannelID > 0 {
 			_ = activateLossyPrivateFallback(c, state.affinityChannelID)
 		}
 	}
@@ -878,6 +882,12 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 		}
 	}
 	if affinityID > 0 {
+		if candidate := acquireQualityMigration(c, affinityID, retry.ModelName, affinityGroup); candidate != nil {
+			if retry.TokenGroup == "auto" {
+				common.SetContextKey(c, constant.ContextKeyAutoGroup, affinityGroup)
+			}
+			return candidate, affinityGroup, nil
+		}
 		preserveProviderState := state.ownershipReason != "" || state.replayReason == "opaque_context_request" || RequestPolicy(c).SessionModeSource == "responses_state"
 		var lease *channelscheduler.Lease
 		var reason string
@@ -1040,6 +1050,10 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 			preferred = affinityID
 		}
 		channel, lease, reason, trace := selectPoolRoute(p, candidates, retry.ModelName, state.excluded, preferred, state.highCacheRoute && retry.GetRetry() == 0, group)
+		if state.storageFailover && lease != nil && (reason == "last_resort_unhealthy" || channel == nil || state.excluded[channel.Id]) {
+			lease.Release()
+			continue
+		}
 		if lossy := lossyPrivateRequest(c); lossy != nil && lossy.active && reason == "last_resort_unhealthy" && lease != nil {
 			lease.Release()
 			continue
@@ -1096,6 +1110,10 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 			state.excluded[channel.Id] = true
 			state.bindingState = "binding_fallback"
 			source = "affinity_fallback"
+		}
+		if lossy := lossyPrivateRequest(c); lossy != nil && state.storageFailover && !lossy.active {
+			// Record only a completed winner, with its actual admission identity.
+			lossy.preserveChannel, lossy.preserveGroup, lossy.preserveIdentity = channel.Id, group, lease.Identity
 		}
 		if lossy := lossyPrivateRequest(c); lossy != nil && lossy.active {
 			lossy.selected = true

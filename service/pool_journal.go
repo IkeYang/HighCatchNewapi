@@ -20,6 +20,7 @@ import (
 // Only allow-listed, sanitized fields enter the journal. Never serialize a Gin
 // context, an upstream request, a credential marker or a raw error.
 type poolEvent struct {
+	Move          *qualityMove    `json:"quality_move,omitempty"`
 	Phase         string          `json:"phase"`
 	RequestID     string          `json:"request_id"`
 	DispatchID    string          `json:"dispatch_id,omitempty"`

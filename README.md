@@ -219,6 +219,7 @@ docker compose logs -f new-api
 | `SQL_DSN` | Main database connection; unset uses SQLite |
 | `LOG_SQL_DSN` | Optional separate log database connection |
 | `REDIS_CONN_STRING` | Redis connection string |
+| `REDIS_CLUSTER` | Set to `true` when `REDIS_CONN_STRING` points to a Redis Cluster seed; Cluster requires database 0 |
 | `SESSION_SECRET` | Persistent authentication secret; all nodes must use the same value |
 | `CRYPTO_SECRET` | Defaults to `SESSION_SECRET`; nodes sharing Redis must use the same effective value |
 | `SESSION_COOKIE_SECURE` | Set to `true` for an HTTPS console; enables Secure refresh cookies and strict refresh/logout origin checks |
