@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/go-redis/redis/v8"
 )
 
 func getTokenCacheKey(key string) string {
@@ -14,6 +15,9 @@ func getTokenCacheKey(key string) string {
 }
 
 func getTokenCacheFenceKey(key string) string {
+	if _, cluster := common.RDB.(*redis.ClusterClient); cluster {
+		return "token:fence:{" + getTokenCacheKey(key) + "}"
+	}
 	return fmt.Sprintf("token:fence:%s", common.GenerateHMAC(key))
 }
 

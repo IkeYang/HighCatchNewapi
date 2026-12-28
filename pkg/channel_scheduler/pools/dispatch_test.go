@@ -142,7 +142,13 @@ func TestExposureWindowUsesPostEvictionCount(t *testing.T) {
 		e.Seq = uint64(i + 1)
 		ev = append(ev, e)
 	}
-	b.Restore(ev, s, instant)
+	// The final page may contain an earlier dispatch, and a retry can
+	// redeliver a committed page. Both windows must retain sequence order.
+	b.Restore(ev[10:], s, instant)
+	b.Restore(ev[:10], s, instant)
+	b.Restore(ev[5:15], s, instant)
+	assert.Equal(t, ev, b.history[population{pool: Official}])
+	assert.Equal(t, ev, b.history[population{pool: Official, user: "u"}])
 	weak := exposureOf(p, 1, Official, "u", false, instant)
 	all, one := b.counts(Official, "u", false, s, instant, nil)
 	assert.True(t, all.permits(weak, p.Rules.Limits, false))

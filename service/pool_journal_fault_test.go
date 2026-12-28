@@ -52,7 +52,7 @@ func TestPoolAllocationStorageInterruption(t *testing.T) {
 		return seen.Count
 	}
 	require.True(t, j.append(ev))
-	require.True(t, j.flush())
+	require.True(t, j.flush(t.Context()))
 	require.Equal(t, 1, count())
 	// Simulate failed disk append using a non-directory parent inside t.TempDir.
 	prior := j.dir
@@ -65,23 +65,109 @@ func TestPoolAllocationStorageInterruption(t *testing.T) {
 	require.Equal(t, 1, count())
 	j.dir = prior
 	require.NoError(t, os.Remove(filepath.Join(prior, "cannot-append")))
-	j.replay()
+	j.replay(t.Context())
 	require.True(t, j.ready())
 	require.True(t, j.append(ev))
 	// Interrupt the SQLite write after a successful, synced append.
 	require.NoError(t, r.db.Exec("PRAGMA query_only=ON").Error)
-	require.False(t, j.flush())
+	require.False(t, j.flush(t.Context()))
 	require.False(t, j.ready())
 	require.Equal(t, 1, count())
 	require.NoError(t, r.db.Exec("PRAGMA query_only=OFF").Error)
-	j.replay()
+	j.replay(t.Context())
 	require.True(t, j.ready())
 	require.Equal(t, 2, count())
 	// Redelivering an already persisted dispatch may not increment the tally.
 	require.True(t, j.append(ev))
-	j.replay()
+	j.replay(t.Context())
 	require.Equal(t, 2, count())
 	require.Zero(t, j.pending.Load())
+}
+
+// Exercise dispatch persistence and catch-up in the disposable database
+// matrix. Neither the synthetic records nor the allocation book escape.
+func testPoolRecoveryMatrix(t *testing.T, run *poolRuntime) {
+	t.Helper()
+	tx := run.db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	r := newPoolRuntime(tx)
+	now := run.now()
+	r.now = func() time.Time { return now }
+	r.view.Store(run.view.Load())
+	r.until.Store(now.Add(time.Minute).Unix())
+	j := &poolJournal{runtime: r, dir: t.TempDir()}
+	for i, id := range []string{"first", "catch-up"} {
+		seq := uint64(10 * (i + 1))
+		j.beginRecovery(0)
+		require.True(t, j.append(poolEvent{
+			Phase: "dispatch", RequestID: id, DispatchID: id, PoolID: "K", Model: "test-journal",
+			Stamp: now.UnixMilli(), Exposure: &pools.Exposure{Pool: "K", User: "owner", Seq: seq, At: now.UnixMilli()},
+			Simulated: &pools.Exposure{Pool: "K", User: "owner", Seq: seq + 1, Shadow: true, At: now.UnixMilli()},
+		}))
+		j.replay(t.Context())
+		require.True(t, j.ready())
+		e, ok := r.book.Commit(nil, nil, 1, "K", "owner", false, r.view.Load().Settings, now)
+		require.True(t, ok)
+		require.Equal(t, seq+2, e.Seq)
+	}
+}
+
+func TestPoolRecoveryDoesNotHoldStartupOrLease(t *testing.T) {
+	r, old := fixtureAllocationJournal(t)
+	t.Setenv("HC_V7_JOURNAL", old.dir)
+	now := r.now()
+	latest := pools.Exposure{Pool: "K", User: "owner", Seq: 38, At: now.UnixMilli()}
+	require.True(t, old.append(poolEvent{
+		Phase: "dispatch", RequestID: "restart", DispatchID: "restart-1",
+		PoolID: "K", Stamp: latest.At, Exposure: &latest,
+	}))
+
+	// Hold the first replay before it borrows a connection. Opening the
+	// journal and acquiring a new lease must both return during this wait.
+	started, release := make(chan struct{}), make(chan struct{})
+	require.NoError(t, r.db.Callback().Query().Before("gorm:query").Register("test:block_journal", func(tx *gorm.DB) {
+		if tx.Statement.Table != "pool_records" {
+			return
+		}
+		select {
+		case <-started:
+			return
+		default:
+			close(started)
+			select {
+			case <-release:
+			case <-tx.Statement.Context.Done():
+			}
+		}
+	}))
+	j, err := openPoolJournal(r)
+	require.NoError(t, err)
+	defer j.close()
+	r.ledger = j
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery did not start")
+	}
+	require.False(t, j.ready())
+	require.NoError(t, r.renew())
+	require.NoError(t, r.renew())
+	require.False(t, j.ready())
+	settings := r.view.Load().Settings
+	_, ok := r.book.Commit(nil, nil, 1, "K", "owner", false, settings, now)
+	require.False(t, ok, "cannot allocate a new sequence before recovering the previous maximum")
+
+	close(release)
+	select {
+	case <-r.wake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the new lease did not finish recovery or wake the planner")
+	}
+	require.True(t, j.ready())
+	e, ok := r.book.Commit(nil, nil, 1, "K", "owner", false, settings, now)
+	require.True(t, ok)
+	require.Equal(t, latest.Seq+1, e.Seq)
 }
 
 type allocationReadFailure struct{}
@@ -136,7 +222,7 @@ func TestPoolAllocationEarlyExit(t *testing.T) {
 			require.Zero(t, r.book.Pending())
 			cancelPoolReservation(c)
 			require.Zero(t, r.book.Pending())
-			require.True(t, j.flush())
+			require.True(t, j.flush(t.Context()))
 			var all []model.PoolRecord
 			require.NoError(t, r.db.Order("id ASC").Find(&all).Error)
 			want := 1

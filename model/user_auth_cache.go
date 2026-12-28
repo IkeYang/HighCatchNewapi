@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
-
+	"github.com/go-redis/redis/v8"
 	"gorm.io/gorm"
 )
 
@@ -24,10 +24,18 @@ var ErrUserAuthCachePending = errors.New("user authentication state update is pe
 var ErrUserAuthVersionConflict = errors.New("user authentication version update conflicted")
 
 func getUserAuthFenceKey(userId int) string {
+	// Hash-tag only the companion keys. The existing hash (including its
+	// live quota) stays in place, and standalone Redis keeps all old names.
+	if _, cluster := common.RDB.(*redis.ClusterClient); cluster {
+		return "auth:user:fence:{" + getUserCacheKey(userId) + "}"
+	}
 	return fmt.Sprintf("auth:user:fence:%d", userId)
 }
 
 func getUserAuthVersionKey(userId int) string {
+	if _, cluster := common.RDB.(*redis.ClusterClient); cluster {
+		return "auth:user:version:{" + getUserCacheKey(userId) + "}"
+	}
 	return fmt.Sprintf("auth:user:version:%d", userId)
 }
 

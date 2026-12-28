@@ -1302,3 +1302,75 @@ func TestQualityMigrationRequiresFreshStopAndDeliveredWinner(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, id)
 }
+
+func TestAffinityRedisMigrationAndAdmin(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	previous, enabled, previousCache := common.RDB, common.RedisEnabled, getChannelAffinityCache()
+	settings := operation_setting.GetChannelAffinitySetting()
+	rules := settings.Rules
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled, channelAffinityCache = previous, enabled, previousCache
+		settings.Rules = rules
+	})
+	settings.Rules = []operation_setting.ChannelAffinityRule{
+		{Name: "test", IncludeRuleName: true},
+		{Name: "test-other", IncludeRuleName: true},
+	}
+	common.RDB, common.RedisEnabled = client, true
+	cache := &affinityStore{
+		HybridCache: cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+			Namespace: cachex.Namespace(channelAffinityCacheNamespace), Redis: client, RedisCodec: cachex.IntCodec{},
+		}),
+		redis: client,
+	}
+	channelAffinityCache = cache
+	ctx := t.Context()
+
+	for _, key := range []string{"test:migrating", "test:upgrading"} {
+		require.NoError(t, cache.SetWithTTL(key, 1, time.Hour))
+		if key == "test:upgrading" {
+			require.NoError(t, client.HSet(ctx, affinityStateKey(cache.FullKey(key)), "channel", 1, "revision", "previous").Err())
+		}
+		old, err := cache.snapshot(key)
+		require.NoError(t, err)
+		require.Equal(t, 1, old.channel)
+		next, applied, err := cache.replace(key, old, 2, time.Minute)
+		require.NoError(t, err)
+		require.True(t, applied)
+		before := server.CommandCount()
+		current, err := cache.snapshot(key)
+		require.NoError(t, err)
+		require.Equal(t, next, current)
+		require.Equal(t, 1, server.CommandCount()-before, "a warm binding must not read legacy shards")
+		server.FastForward(2 * time.Minute)
+		expired, err := cache.snapshot(key)
+		require.NoError(t, err)
+		require.Zero(t, expired.channel, "a short-lived replacement must not revive the legacy owner")
+		require.True(t, server.Exists(cache.FullKey(key)), "legacy owner is still physically present")
+	}
+	require.NoError(t, cache.SetWithTTL("test:legacy", 3, time.Hour))
+	require.NoError(t, cache.SetWithTTL("test:both", 4, time.Hour))
+	_, err := cache.snapshot("test:both")
+	require.NoError(t, err)
+	for _, key := range []string{"test:new", "test-other:other"} {
+		_, applied, err := cache.replace(key, affinitySnapshot{remote: true}, 5, time.Hour)
+		require.NoError(t, err)
+		require.True(t, applied)
+	}
+	stats := GetChannelAffinityCacheStats()
+	require.Equal(t, 4, stats.Total)
+	require.Equal(t, map[string]int{"test": 3, "test-other": 1}, stats.ByRuleName)
+	deleted, err := ClearChannelAffinityCacheByRuleName("test")
+	require.NoError(t, err)
+	require.Equal(t, 3, deleted)
+	require.Equal(t, 1, GetChannelAffinityCacheStats().Total)
+	for _, key := range []string{"test:new", "test:legacy", "test:both"} {
+		missing, err := cache.snapshot(key)
+		require.NoError(t, err)
+		require.Zero(t, missing.channel)
+	}
+	require.Equal(t, 1, ClearChannelAffinityCacheAll())
+	require.Zero(t, GetChannelAffinityCacheStats().Total)
+}

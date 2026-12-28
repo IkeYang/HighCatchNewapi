@@ -423,6 +423,8 @@ func TestPoolSourceMatrix(t *testing.T) {
 				require.NoError(t, db.Create(&model.PoolToken{TokenID: token.Id, PoolID: pid}).Error)
 			}
 			require.NoError(t, run.reload())
+			testPoolRecoveryMatrix(t, run)
+			testRollingPlanTraffic(t, run)
 			expectedSecret := "local-fixture-credential"
 			base := "https://vendor.invalid"
 			fp := schedulerCredentialFingerprint(&model.Channel{BaseURL: &base, Key: expectedSecret})

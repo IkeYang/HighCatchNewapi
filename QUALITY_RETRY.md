@@ -25,7 +25,20 @@
 - 默认不迁移。仅在组已启用短时策略、实际处于 active 且在 `HC_V7_QUALITY_MIGRATION_POOLS` 中单独列出组 ID 后才会评估。切换范围为有已读软绑定的普通文本 POST。要求渠道内存缓存已开启、请求体在内存中、当前用户输入可确认且无私有归属、工具链和 pin。关闭上述迁移开关并重启对应进程可以停止后续质量迁移，不会把已迁走的用户迁回。
 - `service/pool_short_move.go` 根据同一组、请求模型、实际模型、凭据版本、计划和证据有效期选择候选。仅在原路仍处于 stop、备选满足质量及成本检查、成功取得合规的容量租约且二次检查仍通过时记录 eligible。证据处于保持期、已经重开、缺少健康备选或无法取得租约时保留原亲和。该路径不消耗新会话欠额。
 - `RecordChannelAffinity` 只在终态成功后尝试改绑。实际胜者与预计目标一致，且原绑定版本仍匹配时才记录 rebound。`FinishPoolRequest` 将两类时间写入同一条终态记录。缺少改绑证据应显示未知。
-- 普通绑定保留原整数缓存格式作为旧值读取来源。新版将 owner 与 revision 放到 `new-api:channel_affinity_state:v2:{hash}` 单个 hash-tagged 键中，Lua 原子比较与更新只触及这一键。旧 owner 和 v1 revision 分开读取后迁移，不把跨 slot 键放进 `MGET` 或脚本。读写之间切换缓存后端、版本不符或脚本执行失败均不覆盖现有绑定。Redis 需要读旧键权限及 `EVALSHA` / `EVAL`、`HGET`、`HSET`、`PEXPIRE` 权限。`REDIS_CLUSTER=true` 使用 `REDIS_CONN_STRING` 中的地址作为 Cluster 种子，Redis Cluster 仅支持 DB 0。所有可能写亲和的实例完成升级前，不能依赖新键阻止旧实例覆盖旧整数键；混合版本保护仍不完整。Windows 上使用独立的 Redis 8.12.2 三主三从实例验证了真实槽表、原子竞争写入、ABA、脚本权限拒绝、客户端关闭与手动切主后的重连。Redis 7+ 槽位地址的附加元数据由 common/redis_cluster.go 处理。集群客户端还需要 CLUSTER SLOTS、HGETALL、EXISTS、PTTL、GET 和相应脚本权限。高负载切主后的首轮并发测试出现请求错误，空载复测五轮通过，尚不能确认故障期间持续可用。
+- 渠道亲和用 `new-api:channel_affinity_state:v2:{hash}` 保存渠道、版本和可选规则名。命中新格式时只读一次。迁移旧绑定时，在同槽的 `new-api:channel_affinity_migrated:v2:{hash}` 写入迁移标记，保留到两个旧键都过期，防止短期改绑到期后恢复旧渠道。旧键永久有效时标记也保留。
+- 后台统计和清除按主节点分批扫描 V1 和 V2。旧版 V2 数据首次读取时补充规则名。没有旧键且尚未补齐规则名的 V2 绑定记为未知，可通过全部清除移除。管理操作有 5 秒预算，超时时可能仅处理部分键，需核对日志和剩余数量。Redis ACL 需允许新标记键和状态键，迁移用到 GET、PTTL、EXISTS、HGETALL、HSET、PEXPIRE、EVALSHA 和 EVAL，管理还使用 SCAN、HMGET 和 UNLINK。
+
+## Redis 部署与升级
+
+保留现有单机 Redis 时沿用默认的 `REDIS_CLUSTER=false`，无需迁移键。仅在地址指向实际集群种子时开启 `REDIS_CLUSTER=true`，使用 DB 0 并授权 CLUSTER SLOTS。用户和令牌哈希保留原名，集群模式下配套保护键的哈希标签使用对应的完整缓存键，令牌只使用 HMAC 摘要。这样多键脚本和 MGET 位于同一槽，刷新不覆盖实时余额。
+
+若旧版已接入集群，切换前先排空旧实例的请求、变更和待结算写入，核对数据库与缓存中的余额和鉴权版本。禁止混跑两套保护键，禁止直接清库或复制未核对的历史缓存。回退同样要排空并核对。首次升级后先在隔离环境检查预热、撤销、旧快照回写拒绝和绑定到期。验证范围对应 OWASP ASVS v5.0.0 第 7.4.1 项中的服务端失效要求，参考 [Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html) 与 [Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)，未对整个认证系统做合规评估。
+
+在隔离的本机六节点测试集群中，39101 是种子，`qa_denied` 是测试中用于拒绝脚本的模拟账户。仅在准备好该测试环境时运行以下命令。测试会写临时键。
+
+```sh
+HC_QA_LOCAL_CLUSTER=39101 go test ./model ./service -run 'Test(AuthCacheIsolatedRedisCluster|AffinityIsolatedRedisCluster)$' -count=1
+```
 
 ## 隔离验证
 

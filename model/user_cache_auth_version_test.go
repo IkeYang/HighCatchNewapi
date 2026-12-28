@@ -2,6 +2,8 @@ package model
 
 import (
 	"errors"
+	"os"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +15,49 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestAuthCacheIsolatedRedisCluster(t *testing.T) {
+	if os.Getenv("HC_QA_LOCAL_CLUSTER") != "39101" {
+		t.Skip("requires disposable loopback Redis Cluster")
+	}
+	client := common.NewRedisCluster(&redis.Options{Addr: "127.0.0.1:39101"})
+	old, enabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	defer func() {
+		common.RDB, common.RedisEnabled = old, enabled
+		_ = client.Close()
+	}()
+	id, err := strconv.ParseInt(common.GetUUID()[:7], 16, 32)
+	require.NoError(t, err)
+	user := &UserBase{Id: int(id) + 1, Group: "isolated", AuthVersion: 1, Quota: 40}
+	token := Token{Id: 1, UserId: user.Id, Key: common.GetUUID(), RemainQuota: 50}
+	for _, key := range []string{getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id), getTokenCacheKey(token.Key), getTokenCacheFenceKey(token.Key)} {
+		defer client.Del(t.Context(), key)
+	}
+	require.NoError(t, writeUserCache(user, true))
+	_, err = cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, SetUserAuthVersionFence(user.Id, 2))
+	_, err = cacheGetUserBase(user.Id)
+	require.ErrorIs(t, err, ErrUserAuthCachePending)
+	require.NoError(t, publishCommittedUserAuthVersion(user.Id, 2))
+	require.ErrorIs(t, writeUserCache(user, true), ErrUserAuthCachePending)
+	user.AuthVersion, user.Quota = 2, 999
+	require.NoError(t, writeUserCache(user, true))
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	require.EqualValues(t, 40, cached.Quota)
+
+	n, err := cacheInitToken(token)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	_, err = cacheGetTokenByKey(token.Key)
+	require.NoError(t, err)
+	require.NoError(t, invalidateTokenCacheForMutation(token.Key))
+	n, err = cacheInitToken(token)
+	require.NoError(t, err)
+	require.Zero(t, n)
+}
 
 func useUserCacheMiniRedis(t *testing.T) *miniredis.Miniredis {
 	t.Helper()

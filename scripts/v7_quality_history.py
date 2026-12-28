@@ -11,9 +11,11 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 from urllib.parse import urlencode
 import warnings
@@ -74,6 +76,9 @@ def validate_png(raw):
 
 
 class Reader:
+    deadline = math.inf
+    active_socket = None
+
     def __init__(self, token):
         require(re.fullmatch(r"[!-~]{1,4096}", token or ""), "missing_or_invalid_token")
         self._token = token
@@ -102,9 +107,13 @@ class Reader:
         body = None
         if operation == "batch":
             body, headers["Content-Type"] = b"{}", "application/json"
-        conn = http.client.HTTPConnection("127.0.0.1", 4186, timeout=6)
+        remaining = self.deadline - time.monotonic()
+        require(remaining > 0, "sync_timeout")
+        conn = http.client.HTTPConnection("127.0.0.1", 4186, timeout=min(6, remaining))
         try:
             conn.request("GET" if body is None else "POST", path, body=body, headers=headers)
+            self.active_socket = conn.sock
+            require(time.monotonic() < self.deadline, "sync_timeout")
             response = conn.getresponse()
             require(response.status == 200, "authorization_failed" if response.status in (401, 403)
                     else "read_failed")
@@ -112,12 +121,36 @@ class Reader:
                     and response.getheader("Content-Encoding", "identity") == "identity", "unexpected_response")
             cap = (8 if image else 4) << 20
             raw = response.read(cap + 1)
+            require(time.monotonic() < self.deadline, "sync_timeout")
             require(len(raw) <= cap, "oversize")
             if image:
                 return validate_png(raw)
             return decode(raw, require_schema=operation == "batch")
         finally:
+            self.active_socket = None
             conn.close()
+
+
+@contextlib.contextmanager
+def network_budget(reader, seconds):
+    # A socket timeout limits idle time only. Interrupt a trickling response
+    # at the round deadline too, with one timer shared by all requests.
+    def interrupt():
+        sock = getattr(reader, "active_socket", None)
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+    reader.deadline = time.monotonic() + seconds
+    timer = threading.Timer(seconds, interrupt)
+    timer.start()
+    try:
+        yield
+        require(time.monotonic() < reader.deadline, "sync_timeout")
+    finally:
+        timer.cancel()
+        timer.join()
+        reader.deadline = math.inf
 
 
 def milliseconds(value):
@@ -239,7 +272,7 @@ def observation(row, key, start, end, now):
     return dict(fact, status="ok", x=x, **components)
 
 
-def history(reader, key, start, end, account, stats):
+def history(reader, key, start, end, account, stats, db, stream, observed_end):
     while start < end:
         stop = min(start + DAY, end)
         query = dict(channel_id=key[0], actual_model=key[1], credential_revision=key[2],
@@ -254,8 +287,8 @@ def history(reader, key, start, end, account, stats):
         if len(rows) == 1500:
             require(stop - start > 1, "partial_page")
             mid = (start + stop) // 2
-            yield from history(reader, key, start, mid, account, stats)
-            yield from history(reader, key, mid, stop, account, stats)
+            history(reader, key, start, mid, account, stats, db, stream, observed_end)
+            history(reader, key, mid, stop, account, stats, db, stream, observed_end)
             start = stop
             continue
         for row in rows:
@@ -267,11 +300,20 @@ def history(reader, key, start, end, account, stats):
                 require(start <= created < stop and row.get("score") is None, "invalid_job")
                 if row["state"] == "skipped":
                     stats["skipped"] += 1
-                else:
-                    stats["pending"] += 1
-                    stats["pending_from"] = min(stats.get("pending_from", created), created)
-                continue
-            yield observation(row, key, start, stop, time.time_ns() // 10**6)
+                    db.execute("DELETE FROM jobs WHERE stream=? AND probe=? AND checked IS NOT NULL",
+                               (stream, row["probe_id"]))
+                    continue
+            else:
+                fact = observation(row, key, start, stop, time.time_ns() // 10**6)
+                detail = row.get("detail") or {}
+                created = milliseconds(detail["created"]) if "created" in detail else None
+                if fact["observed_ms"] < observed_end:
+                    store(db, stream, fact, stats, created)
+                    continue
+                # The job completed during this read, after the snapshot boundary.
+                created = created or fact["observed_ms"]
+            stats["pending"] += 1
+            db.execute("INSERT OR IGNORE INTO jobs VALUES (?,?,?,0)", (stream, row["probe_id"], created))
         start = stop
 
 
@@ -316,7 +358,7 @@ def verify(reader, latest):
     return dict(stats, completed=trial["completed"], total=trial["total"], trial_costs_checked=True)
 
 
-def repair_gap(db, stream, start, end):
+def repair_gap(db, stream, cutoff, start, end):
     # Revisit old holes beyond normal overlap. Rotate through gaps to bound
     # traffic even when the upstream genuinely skipped several rounds.
     last = db.execute("SELECT edge,checked FROM repair WHERE stream=?", (stream,)).fetchone()
@@ -324,10 +366,14 @@ def repair_gap(db, stream, start, end):
         return None
     through = last[0] if last else 0
     prev, gap = None, None
-    for (t,) in db.execute("SELECT observed FROM evidence WHERE stream=? AND observed<? ORDER BY observed",
-                           (stream, start)):
+    # DMIT filters by creation. Older caches and batch-only results may have
+    # just the observation time, so overlap the left edge by one normal scan.
+    for (t,) in db.execute("""SELECT coalesce(created,observed) AS stamp FROM evidence
+                              LEFT JOIN jobs USING(stream,probe)
+                              WHERE evidence.stream=? AND coalesce(created,observed)>=?
+                              AND coalesce(created,observed)<? ORDER BY stamp""", (stream, cutoff, start)):
         if prev is not None and t - prev > 450_000 and t > through:
-            left = max(prev + 1, through)
+            left = max(cutoff, prev - OVERLAP, through)
             gap = left, min(t, left + DAY)
             break
         prev = t
@@ -372,6 +418,7 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
     db.execute("DELETE FROM evidence WHERE observed < ?", (cutoff,))
     db.execute("DELETE FROM coverage WHERE stop < ?", (cutoff,))
     db.execute("DELETE FROM repair WHERE checked < ?", (cutoff,))
+    db.execute("DELETE FROM jobs WHERE created < ?", (cutoff,))
     stats = dict(unmapped=len(keys - mapping.keys()), duplicates=0, inserted=0, skipped=0, pending=0)
     local, events, latest = [], [], {}
     for key in sorted(keys | mapping.keys()):
@@ -385,20 +432,27 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
         if key not in keys and closed and backfill:
             lower = max(cutoff, min(b["from_ms"] for b in closed))
             upper = max(b["until_ms"] for b in closed)
-            for fact in history(reader, key, lower, upper, account, stats):
-                if fact["observed_ms"] < upper:
-                    store(db, stream, fact, stats)
+            history(reader, key, lower, upper, account, stats, db, stream, upper)
             water = (lower, upper)
             db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?)", (stream, *water))
         if key in keys:
             start = cutoff if backfill or water is None or water[0] > cutoff else max(cutoff, water[1] - OVERLAP)
-            gap = repair_gap(db, stream, start, end) if start > cutoff else None
+            # Recent jobs are already covered by the incremental overlap. For
+            # older ones rotate one small window per stream, never rewind the
+            # whole cursor. Empty replies do not discard unfinished probes.
+            pending = db.execute("""SELECT created FROM jobs WHERE stream=? AND created<?
+                                    AND checked<=? ORDER BY checked,created LIMIT 1""",
+                                 (stream, start, end - OVERLAP)).fetchone()
+            if pending:
+                lower, upper = pending[0], min(start, pending[0] + 300_000)
+                db.execute("""UPDATE jobs SET checked=? WHERE stream=? AND checked IS NOT NULL
+                              AND created>=? AND created<?""",
+                           (end, stream, lower, upper))
+                history(reader, key, lower, upper, account, stats, db, stream, end)
+            gap = repair_gap(db, stream, cutoff, start, end) if start > cutoff else None
             if gap:
-                for fact in history(reader, key, *gap, account, stats):
-                    store(db, stream, fact, stats)
-            for fact in history(reader, key, start, end, account, stats):
-                if fact["observed_ms"] < end:
-                    store(db, stream, fact, stats)
+                history(reader, key, *gap, account, stats, db, stream, end)
+            history(reader, key, start, end, account, stats, db, stream, end)
             if key in current:
                 row = current[key]
                 if "account_id" in row:
@@ -424,8 +478,7 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
                             require(dict(fact, available_ms=job["available_ms"]) == job, "conflicting_probe")
                             fact = job
                         store(db, stream, fact, stats)
-            water_end = min(end, stats.pop("pending_from", end))
-            db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?)", (stream, cutoff, water_end))
+            db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?)", (stream, cutoff, end))
         for binding in mapping.get(key, ()):
             entry = binding
             if key not in keys:
@@ -456,9 +509,12 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
                 events=events, duplicates=stats["duplicates"], unmapped=stats["unmapped"]), stats
 
 
-def store(db, stream, fact, stats):
+def store(db, stream, fact, stats, created=None):
     body = json.dumps(fact, sort_keys=True, separators=(",", ":"))
     key = stream, fact["probe_id"]
+    if created is not None:
+        db.execute("INSERT OR IGNORE INTO jobs VALUES (?,?,?,NULL)", (*key, created))
+    db.execute("UPDATE jobs SET checked=NULL WHERE stream=? AND probe=? AND checked IS NOT NULL", key)
     saved = db.execute("SELECT body FROM evidence WHERE stream=? AND probe=?", key).fetchone()
     if saved:
         require(saved[0] == body, "conflicting_probe")
@@ -484,10 +540,15 @@ def sync(directory, reader, days=7, backfill=False, check=False):
     mapping = bindings(mapping_raw)
     with contextlib.closing(sqlite3.connect(cache, timeout=0)) as db:
         os.chmod(cache, 0o600)
+        # Keep the original evidence layout usable on rollback. In the
+        # auxiliary table, NULL checked means complete and 0 means untried.
         db.executescript("""
             CREATE TABLE IF NOT EXISTS evidence (stream TEXT, probe TEXT, observed INTEGER, seen INTEGER,
                 body TEXT, PRIMARY KEY(stream,probe));
             CREATE INDEX IF NOT EXISTS by_time ON evidence(stream,observed,probe);
+            CREATE TABLE IF NOT EXISTS jobs (stream TEXT, probe TEXT, created INTEGER, checked INTEGER,
+                PRIMARY KEY(stream,probe));
+            CREATE INDEX IF NOT EXISTS retry_order ON jobs(stream,checked,created) WHERE checked IS NOT NULL;
             CREATE TABLE IF NOT EXISTS coverage (stream TEXT PRIMARY KEY, start INTEGER, stop INTEGER);
             CREATE TABLE IF NOT EXISTS repair (stream TEXT PRIMARY KEY, edge INTEGER, checked INTEGER);
             CREATE TABLE IF NOT EXISTS publication (id INTEGER PRIMARY KEY, synced INTEGER, generation INTEGER);
@@ -497,7 +558,8 @@ def sync(directory, reader, days=7, backfill=False, check=False):
         end = time.time_ns() // 10**6
         previous, generation = db.execute("SELECT synced,generation FROM publication WHERE id=1").fetchone()
         require(end >= previous, "clock_moved_backwards")
-        data, stats = collect(reader, db, mapping, end, days, backfill, check)
+        with network_budget(reader, 180 if backfill or check else 45):
+            data, stats = collect(reader, db, mapping, end, days, backfill, check)
         fd, temp = tempfile.mkstemp(dir=directory, prefix=".history-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:

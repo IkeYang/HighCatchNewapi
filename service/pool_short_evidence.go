@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -67,11 +68,31 @@ type qualityFile struct {
 	Bindings   []qualityBinding `json:"bindings"`
 	Events     []qualityProbe   `json:"events"`
 	streams    map[qualityBinding][]qualityProbe
+	file       os.FileInfo
+	readAt     int64
+	recheck    int64
+}
+
+type historyReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r historyReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+func loadQualityHistory(now time.Time) (*qualityFile, string) {
+	var cache atomic.Pointer[qualityFile]
+	return readQualityHistory(context.Background(), now, &cache)
 }
 
 // The collector publishes by rename. Validate one bounded snapshot, including
 // the binding intervals, before making any line eligible for the planner.
-func loadQualityHistory(now time.Time) (*qualityFile, string) {
+func readQualityHistory(ctx context.Context, now time.Time, cache *atomic.Pointer[qualityFile]) (*qualityFile, string) {
 	path := os.Getenv("QUALITY_HISTORY_PATH")
 	if path == "" {
 		return nil, "unconfigured"
@@ -80,20 +101,32 @@ func loadQualityHistory(now time.Time) (*qualityFile, string) {
 	if err != nil || !info.Mode().IsRegular() || !qualityHistoryPathPrivate(path, info) || info.Size() > 64<<20 {
 		return nil, "unavailable"
 	}
+	// Always validate permissions before reusing the immutable index. A
+	// future observation excluded on the last read must become visible on time.
+	ms := now.UnixMilli()
+	if old := cache.Load(); old != nil && old.file != nil && ms >= old.readAt && (old.recheck == 0 || ms < old.recheck) &&
+		os.SameFile(info, old.file) && info.Size() == old.file.Size() && info.ModTime().Equal(old.file.ModTime()) {
+		return old, "dmit_v2"
+	}
 	fd, err := os.Open(path)
 	if err != nil {
 		return nil, "unavailable"
 	}
 	defer fd.Close()
-	var f qualityFile
-	dec := common.NewJSONStreamDecoder(io.LimitReader(fd, (64<<20)+1))
+	opened, err := fd.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, "unavailable"
+	}
+	f := qualityFile{file: opened, readAt: ms}
+	dec := common.NewJSONStreamDecoder(historyReader{ctx, io.LimitReader(fd, (64<<20)+1)})
 	dec.DisallowUnknownFields()
 	if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || f.Schema != 2 || f.Source != "dmit_v2" || f.Synced <= 0 || f.Synced > now.UnixMilli()+30000 || len(f.Bindings) > 2048 || len(f.Events) > 200000 {
 		return nil, "unavailable"
 	}
-	if err := f.index(now.UnixMilli()); err != nil {
+	if ctx.Err() != nil || f.index(ms) != nil || ctx.Err() != nil {
 		return nil, "unavailable"
 	}
+	cache.Store(&f)
 	return &f, "dmit_v2"
 }
 
@@ -133,7 +166,10 @@ func (f *qualityFile) index(now int64) error {
 		if !ok || !b.contains(e.Observed) || e.Observed >= f.Synced || e.Seen < e.Observed || e.ID == "" || len(e.ID) > 256 || e.Available != 0 && e.Available < e.Observed {
 			return bad
 		}
-		if e.Seen > now || e.Available > now {
+		if visible := max(e.Seen, e.Available); visible > now {
+			if f.recheck == 0 || visible < f.recheck {
+				f.recheck = visible
+			}
 			continue
 		}
 		k := identity{b, e.ID}

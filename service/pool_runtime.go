@@ -33,6 +33,7 @@ type poolView struct {
 
 type poolRuntime struct {
 	replays                   qualityCache
+	planningTraffic           planTrafficCache
 	qualityEvidence           atomic.Pointer[qualityFile]
 	moveQuality, shortQuality map[string]bool
 
@@ -119,8 +120,17 @@ func (r *poolRuntime) renew() error {
 		r.until.Store(0)
 		return err
 	}
+	// Notify only an attached journal worker. The first renewal precedes
+	// opening the journal and uses its startup recovery instead.
+	changed := r.ledger != nil && r.ledger.done != nil && lease.Epoch != r.epoch.Load()
+	if changed {
+		r.ledger.beginRecovery(lease.Epoch)
+	}
 	r.epoch.Store(lease.Epoch)
 	r.until.Store(lease.Until)
+	if changed {
+		r.ledger.notify()
+	}
 	return nil
 }
 
@@ -306,11 +316,8 @@ func (r *poolRuntime) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			wasLeader := r.leader()
-			err := r.renew()
-			if err == nil && !wasLeader {
-				r.ledger.replay()
-			}
+			// Lease renewal must never wait for journal I/O or a history scan.
+			_ = r.renew()
 			if err := r.reload(); err != nil {
 				r.storageFault.Store(true)
 				common.SysError("Scheduler pool controls unavailable")

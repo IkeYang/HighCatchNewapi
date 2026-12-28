@@ -246,7 +246,7 @@ func (r *poolRuntime) checkStart(ctx context.Context, cfg pools.Config, cmd Pool
 		return nil
 	}
 	now := r.now()
-	d, err := r.dataset(r.db.WithContext(ctx), cfg.ID, "", now.Add(-15*time.Minute), now, false)
+	d, err := r.dataset(r.db.WithContext(ctx), cfg.ID, "", now.Add(-15*time.Minute), now, freezeDataset)
 	if err != nil {
 		return err
 	}

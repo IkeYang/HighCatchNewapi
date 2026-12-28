@@ -2,10 +2,13 @@ package controller
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,4 +98,29 @@ func TestSchedulerRateStatsDatabaseMatrix(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestPoolReportAdmission(t *testing.T) {
+	slot := make(chan struct{}, 1)
+	call := func(work func(context.Context) (any, error)) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/summary", nil)
+		runPoolReport(c, slot, work)
+		return w
+	}
+	first := call(func(ctx context.Context) (any, error) {
+		_, ok := ctx.Deadline()
+		require.True(t, ok)
+		busy := call(func(context.Context) (any, error) {
+			t.Fatal("a busy report must never queue or enter the loader")
+			return nil, nil
+		})
+		require.Equal(t, http.StatusTooManyRequests, busy.Code)
+		require.Equal(t, "1", busy.Header().Get("Retry-After"))
+		return nil, context.Canceled
+	})
+	require.NotEqual(t, http.StatusOK, first.Code)
+	next := call(func(context.Context) (any, error) { return "ready", nil })
+	require.Equal(t, http.StatusOK, next.Code)
 }

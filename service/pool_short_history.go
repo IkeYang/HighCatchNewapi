@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -66,8 +67,9 @@ type frozenQuality struct {
 	bytes       int
 }
 type qualityCache struct {
-	mu    sync.Mutex
-	items map[string]*frozenQuality
+	snapshot atomic.Pointer[qualityFile]
+	mu       sync.Mutex
+	items    map[string]*frozenQuality
 }
 
 // A bounded, instance-local cache. A restart, reassignment, config change or
@@ -353,7 +355,10 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 			return meta, err
 		}
 	} else {
-		f, source := loadQualityHistory(now)
+		f, source := readQualityHistory(ctx, now, &r.replays.snapshot)
+		if err := ctx.Err(); err != nil {
+			return meta, err
+		}
 		d.meta.Source = source
 		if f != nil {
 			d.meta.Synced, d.meta.Duplicates, d.meta.Unmapped = f.Synced, f.Duplicates, f.Unmapped
@@ -386,6 +391,9 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 		}
 	}
 	if err := d.timeline(); err != nil {
+		return meta, err
+	}
+	if err := ctx.Err(); err != nil {
 		return meta, err
 	}
 	if err := r.replays.put(d, now); err != nil {

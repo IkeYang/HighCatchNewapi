@@ -142,7 +142,7 @@ func (r *poolRuntime) prepareChange(ctx context.Context, v *poolView, cfg pools.
 		}
 		if cmd.Mode == pools.Active && cmd.BP > mc.RolloutBP {
 			now := r.now()
-			d, err := r.dataset(r.db, cfg.ID, cmd.Model, now.Add(-15*time.Minute), now, false)
+			d, err := r.dataset(r.db, cfg.ID, cmd.Model, now.Add(-15*time.Minute), now, freezeDataset)
 			if err != nil {
 				return nil, nil, err
 			}

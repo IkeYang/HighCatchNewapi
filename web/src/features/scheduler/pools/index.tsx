@@ -109,7 +109,8 @@ export function PoolPage(props: Desk) {
     props,
     `/pools/${id}/summary?model=${encodeURIComponent(model)}&window=${window}`,
     Boolean(data?.binding && model && !missing),
-    data?.version
+    data?.version,
+    window === '60m'
   )
   const modelSettings = data?.models[model]
   const summary = stats.data

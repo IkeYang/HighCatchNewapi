@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"hash/fnv"
 	"maps"
 	"regexp"
@@ -168,68 +169,37 @@ func GetChannelAffinityCacheStats() ChannelAffinityCacheStats {
 	mainCap, _ := cache.Capacity()
 	mainAlgo, _ := cache.Algorithm()
 
-	rules := setting.Rules
-	ruleByName := make(map[string]operation_setting.ChannelAffinityRule, len(rules))
-	for _, r := range rules {
-		name := strings.TrimSpace(r.Name)
-		if name == "" {
-			continue
+	byRuleName := make(map[string]int, len(setting.Rules))
+	for _, rule := range setting.Rules {
+		if name := strings.TrimSpace(rule.Name); rule.IncludeRuleName && name != "" {
+			byRuleName[name] = 0
 		}
-		if !r.IncludeRuleName {
-			continue
-		}
-		ruleByName[name] = r
 	}
 
-	byRuleName := make(map[string]int, len(ruleByName))
-	for name := range ruleByName {
-		byRuleName[name] = 0
+	total, unknown := 0, 0
+	var counts map[string]int
+	var err error
+	if common.RedisEnabled && cache.redis != nil {
+		counts, total, err = cache.redisBindings(false, "")
+	} else {
+		var keys []string
+		keys, err = cache.Keys()
+		counts = map[string]int{}
+		for _, key := range keys {
+			counts[affinityRuleForKey(key)]++
+		}
+		total = len(keys)
 	}
-
-	keys, err := cache.Keys()
 	if err != nil {
 		common.SysError(common.LogText("channel affinity cache list keys failed: err=%v", err))
-		keys = nil
 	}
-	total := len(keys)
-	unknown := 0
-	for _, k := range keys {
-		prefix := channelAffinityCacheNamespace + ":"
-		if !strings.HasPrefix(k, prefix) {
-			unknown++
-			continue
+	for name, count := range counts {
+		if _, ok := byRuleName[name]; ok {
+			byRuleName[name] += count
+		} else {
+			unknown += count
 		}
-		rest := strings.TrimPrefix(k, prefix)
-		parts := strings.Split(rest, ":")
-		if len(parts) < 2 {
-			unknown++
-			continue
-		}
-		ruleName := parts[0]
-		rule, ok := ruleByName[ruleName]
-		if !ok {
-			unknown++
-			continue
-		}
-		if rule.IncludeModelName {
-			if len(parts) < 3 {
-				unknown++
-				continue
-			}
-		}
-		if rule.IncludeUsingGroup {
-			minParts := 3
-			if rule.IncludeModelName {
-				minParts = 4
-			}
-			if len(parts) < minParts {
-				unknown++
-				continue
-			}
-		}
-		byRuleName[ruleName]++
 	}
-
 	return ChannelAffinityCacheStats{
 		Enabled:       setting.Enabled,
 		Total:         total,
@@ -242,6 +212,13 @@ func GetChannelAffinityCacheStats() ChannelAffinityCacheStats {
 
 func ClearChannelAffinityCacheAll() int {
 	cache := getChannelAffinityCache()
+	if common.RedisEnabled && cache.redis != nil {
+		_, deleted, err := cache.redisBindings(true, "")
+		if err != nil {
+			common.SysError(common.LogText("channel affinity cache delete many failed: err=%v", err))
+		}
+		return deleted
+	}
 	keys, err := cache.Keys()
 	if err != nil {
 		common.SysError(common.LogText("channel affinity cache list keys failed: err=%v", err))
@@ -283,6 +260,10 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 	}
 
 	cache := getChannelAffinityCache()
+	if common.RedisEnabled && cache.redis != nil {
+		_, deleted, err := cache.redisBindings(true, ruleName)
+		return deleted, err
+	}
 	deleted, err := cache.DeleteByPrefix(ruleName)
 	if err != nil {
 		return 0, err
@@ -708,7 +689,7 @@ func preferredChannelByRule(c *gin.Context, modelName, usingGroup string) (int, 
 			return 0, false
 		}
 		cache := getChannelAffinityCache()
-		observed, err := cache.snapshot(cacheKeySuffix)
+		observed, err := cache.snapshotContext(affinityRequestContext(c), cacheKeySuffix)
 		meta, _ := getChannelAffinityMeta(c)
 		if err != nil {
 			meta.lookupFailed = true
@@ -747,6 +728,13 @@ func ShouldSkipRetryAfterChannelAffinityFailure(c *gin.Context) bool {
 	return meta.SkipRetry
 }
 
+func affinityRequestContext(c *gin.Context) context.Context {
+	if c.Request != nil {
+		return c.Request.Context()
+	}
+	return context.Background()
+}
+
 func ClearCurrentChannelAffinityCache(c *gin.Context) bool {
 	if c == nil {
 		return false
@@ -761,11 +749,19 @@ func ClearCurrentChannelAffinityCache(c *gin.Context) bool {
 	if hasRule && meta.lookupFailed {
 		return false
 	}
-	if hasRule && meta.observed != nil {
+	if meta.observed == nil && common.RedisEnabled && cache.redis != nil {
+		observed, err := cache.snapshotContext(affinityRequestContext(c), cacheKey)
+		if err != nil {
+			return false
+		}
+		meta.CacheKey = cacheKey
+		meta.observed = &observed
+	}
+	if meta.observed != nil {
 		if meta.observed.channel == 0 {
 			return false
 		}
-		deleted, applied, err := cache.replace(cacheKey, *meta.observed, 0, time.Hour)
+		deleted, applied, err := cache.replaceContext(affinityRequestContext(c), cacheKey, *meta.observed, 0, time.Hour)
 		if err != nil || !applied {
 			return false
 		}
@@ -943,7 +939,7 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	}
 	cache := getChannelAffinityCache()
 	previousID := meta.observed.channel
-	updated, applied, err := cache.replace(cacheKey, *meta.observed, channelID, time.Duration(ttlSeconds)*time.Second)
+	updated, applied, err := cache.replaceContext(affinityRequestContext(c), cacheKey, *meta.observed, channelID, time.Duration(ttlSeconds)*time.Second)
 	if err != nil {
 		common.SysError("channel affinity update failed")
 		return

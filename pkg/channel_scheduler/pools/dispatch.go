@@ -121,12 +121,13 @@ type sourceFailure struct {
 	kind    string
 }
 type Book struct {
-	mu       sync.Mutex
-	seq      uint64
-	history  map[population][]Exposure
-	pending  map[*Reservation]bool
-	counters map[domain]map[int]*deficit
-	failures map[string][]sourceFailure
+	mu         sync.Mutex
+	recovering bool
+	seq        uint64
+	history    map[population][]Exposure
+	pending    map[*Reservation]bool
+	counters   map[domain]map[int]*deficit
+	failures   map[string][]sourceFailure
 }
 
 func NewBook() *Book {
@@ -178,20 +179,40 @@ func (b *Book) remember(e Exposure, s Settings) {
 		b.history[key] = h[max(0, len(h)-s.Window):]
 	}
 }
+
+// SetRecovering pauses only new placements that would allocate a sequence
+// number. Native first placements also pass through Commit without a reservation.
+func (b *Book) SetRecovering(active bool) {
+	b.mu.Lock()
+	b.recovering = active
+	b.mu.Unlock()
+}
+
+// Restore accepts bounded pages in database ID order. A slower dispatch may
+// persist after a higher sequence number, even across two different pages.
+// Keep only the latest window for each population, deduplicated by sequence.
 func (b *Book) Restore(events []Exposure, s Settings, now time.Time) {
-	slices.SortStableFunc(events, func(a, b Exposure) int { return cmp.Compare(a.Seq, b.Seq) })
+	start := now.AddDate(0, 0, -s.Days).UnixMilli()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Replays merge with the in-process tail, including placements made while
-	// accounting was degraded. Duplicate sequence numbers are idempotent.
-	floor := b.seq
-	start := now.AddDate(0, 0, -s.Days).UnixMilli()
 	for _, e := range events {
-		if e.At < start || e.Seq <= floor {
+		if e.At < start || e.Seq == 0 {
 			continue
 		}
-		b.seq = max(b.seq, e.Seq)
-		b.remember(e, s)
+		if e.Seq > b.seq {
+			b.seq = e.Seq
+			b.remember(e, s)
+			continue
+		}
+		for _, key := range []population{{e.Pool, "", e.Shadow}, {e.Pool, e.User, e.Shadow}} {
+			h := b.history[key]
+			i, found := slices.BinarySearchFunc(h, e.Seq, func(a Exposure, seq uint64) int { return cmp.Compare(a.Seq, seq) })
+			if found || i == 0 && len(h) >= s.Window {
+				continue
+			}
+			h = slices.Insert(h, i, e)
+			b.history[key] = h[max(0, len(h)-s.Window):]
+		}
 	}
 }
 
@@ -288,6 +309,9 @@ func (b *Book) Pending() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.pe
 func (b *Book) Commit(r *Reservation, p *Snapshot, id int, pool, user string, shadow bool, s Settings, now time.Time) (Exposure, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.recovering {
+		return Exposure{}, false
+	}
 	e := exposureOf(p, id, pool, user, shadow, now)
 	if r != nil && r.ID != 0 {
 		if !r.active || p == nil || id != r.ID || r.Version != p.Version || r.exposure.User != user || r.exposure.Shadow != shadow || p.Pool != pool {

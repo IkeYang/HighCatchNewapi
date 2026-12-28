@@ -121,6 +121,8 @@ class ReaderTests(unittest.TestCase):
     def test_late_gap_repair_and_day_window_split(self):
         first, middle, last = [dict(ROW, probe_id=PROBE_IDS[3 + i], observed_at=NOW - 3_600_000 + i * 300_000)
                                for i in range(3)]
+        # A slow job was created before the previous result was observed.
+        middle["detail"] = dict(created=first["observed_at"] - 1000)
         self.sync(encode(channels=[CATALOG]), encode(scores=[first]),
                   encode(items=[]), encode(items=[last, first]), days=2)
         self.now.return_value = (NOW + 60_000) * 10**6
@@ -131,6 +133,54 @@ class ReaderTests(unittest.TestCase):
         self.now.return_value = (NOW + 120_000) * 10**6
         again = self.sync(encode(channels=[CATALOG]), encode(scores=[first]), encode(items=[]), days=2)
         self.assertEqual(again["inserted"], 0)
+
+    def test_gap_uses_creation_time_even_when_observations_are_close(self):
+        rows = [dict(ROW, probe_id=PROBE_IDS[i], observed_at=NOW - 2_400_000 + i * 120_000,
+                     detail=dict(created=NOW - 4_000_000 + i * 300_000)) for i in range(3)]
+        batch = encode(scores=[dict(ROW, status="unknown", score=None)])
+        self.sync(encode(channels=[CATALOG]), batch, encode(items=[rows[0], rows[2]]), days=1)
+        self.now.return_value = (NOW + 60_000) * 10**6
+        stats = self.sync(encode(channels=[CATALOG]), batch, encode(items=[rows[1]]), encode(items=[]), days=1)
+        self.assertEqual((1, 3), (stats["inserted"], stats["events"]))
+        self.assertEqual(PROBE_IDS[:3], [e["probe_id"] for e in json.loads(self.snapshot.read_bytes())["events"]])
+
+    def test_existing_cache_keeps_first_seen_on_upgrade_and_restart(self):
+        stream = json.dumps([*q.identity(REMOTE), None], separators=(",", ":"))
+        fact = q.observation(ROW, q.identity(REMOTE), NOW - q.DAY, NOW, NOW)
+        seen = NOW - 10_000
+        with contextlib.closing(sqlite3.connect(self.directory / "history.sqlite")) as db:
+            db.execute("""CREATE TABLE evidence (stream TEXT, probe TEXT, observed INTEGER, seen INTEGER,
+                          body TEXT, PRIMARY KEY(stream,probe))""")
+            db.execute("INSERT INTO evidence VALUES(?,?,?,?,?)",
+                       (stream, ROW["probe_id"], ROW["observed_at"], seen,
+                        json.dumps(fact, sort_keys=True, separators=(",", ":"))))
+            db.commit()
+        job = dict(ROW, detail=dict(created=NOW - 120_000))
+        for _ in range(2):
+            stats = self.sync(encode(channels=[CATALOG]), encode(scores=[ROW]), encode(items=[job]), days=1)
+            self.assertEqual(stats["inserted"], 0)
+            event, = json.loads(self.snapshot.read_bytes())["events"]
+            self.assertEqual(event["seen_ms"], seen)
+            self.assertNotIn("created", event)
+
+    def test_network_budget_aborts_without_advancing_snapshot_or_watermark(self):
+        pages = [encode(channels=[CATALOG]), encode(scores=[ROW]), encode(items=[ROW])]
+        self.sync(*pages, days=1)
+        old = self.snapshot.read_bytes()
+        self.now.return_value = (NOW + 60_000) * 10**6
+        self.conn.reset_mock()
+        with patch.object(q.time, "monotonic", return_value=0) as clock:
+            def advance_clock(*args, **kwargs):
+                clock.return_value += 25
+                return pages[self.conn.request.call_count - 1]
+            self.http.read.side_effect = advance_clock
+            with self.assertRaisesRegex(q.Invalid, "sync_timeout"):
+                q.sync(self.directory, self.reader, days=1)
+        self.assertEqual(self.conn.request.call_count, 2)
+        self.assertEqual(self.snapshot.read_bytes(), old)
+        with contextlib.closing(sqlite3.connect(self.directory / "history.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT stop FROM coverage").fetchone()[0], NOW)
+        self.assertEqual(self.sync(*pages, days=1)["events"], 1)
 
     def test_reject_ambiguous_identity_invalid_scope_and_unsafe_paths_before_requests(self):
         for row in [BINDING, dict(BINDING, channel_id=44), dict(BINDING, binding_version="0"),
@@ -262,11 +312,32 @@ class ReaderTests(unittest.TestCase):
         trial = encode(planned=1, uncompleted=0, scheduled={"rounds": 1},
                        all={"measured": 0, "estimated": 0, "judge": 0})
         stats = self.sync(encode(channels=[CATALOG]), encode(scores=[unknown]), encode(items=[job]),
-                          encode(**job), trial, days=1, check=True)
+                          encode(items=[]), encode(**job), trial, days=1, check=True)
         self.assertEqual(stats["missing_reason_known"], 1)
         self.assertNotIn("private-upstream-error", self.snapshot.read_text())
         self.assertEqual(json.loads(self.snapshot.read_bytes())["events"][0]["status"], "unknown")
 
+    def test_old_pending_does_not_pin_coverage_or_disappear_on_empty_retry(self):
+        created = NOW - 7 * q.DAY + 3_600_000
+        job = dict(REMOTE, probe_id=PROBE_IDS[1], state="queued", detail=dict(created=created))
+        pages = [encode(channels=[CATALOG]), encode(scores=[dict(ROW, status="unknown", score=None)])]
+        empty = encode(items=[])
+        self.sync(*pages, encode(items=[job]), *([empty] * 6))
+        self.now.return_value = (NOW + 60_000) * 10**6
+        self.conn.reset_mock()
+        self.sync(*pages, empty, empty)
+        windows = [parse_qs(urlsplit(call.args[1]).query) for call in self.conn.request.call_args_list[2:]]
+        self.assertEqual([(q.milliseconds(w["from"][0]), q.milliseconds(w["to"][0])) for w in windows],
+                         [(created, created + 300_000), (NOW - 900_000, NOW + 60_000)])
+        self.now.return_value = (NOW + 120_000) * 10**6
+        self.sync(*pages, empty)
+        self.now.return_value = (NOW + 960_000) * 10**6
+        job.update(state="done", observed_at=NOW + 120_000, valid_until=NOW + 600_000,
+                   score=0, pelican=False, fingerprint=False)
+        result = self.sync(*pages, encode(items=[job]), empty)
+        self.assertEqual((result["inserted"], result["events"]), (1, 1))
+        self.now.return_value = (NOW + 1_920_000) * 10**6
+        self.assertEqual(self.sync(*pages, empty)["events"], 1)
 
     def test_trial_detail_and_png_remain_outside_snapshot(self):
         self.mime = "image/png"

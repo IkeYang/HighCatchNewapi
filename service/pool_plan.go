@@ -28,41 +28,16 @@ type preparedPlan struct {
 	policy pools.Policy
 }
 
-func (d *poolData) delivery(l *pools.Lane, pool string, s pools.Settings, metric *scheduler.Metrics) {
-	for _, period := range []time.Duration{time.Hour, 24 * time.Hour} {
-		start := d.now.Add(-period).UnixMilli()
-		var count, completed, first, firstOK, input, cached, trusted int64
-		for _, e := range d.traffic {
-			if e.PoolID != pool || e.ChannelID != l.ID || e.Actual != l.Actual || e.Revision != l.Revision || e.Stamp < start || !judged(e.Outcome) {
-				continue
-			}
-			if e.Phase == "outcome" && e.Attempt == 1 && e.Attribution != "undetermined" && e.Attribution != "client_or_network" {
-				first++
-				if e.Outcome == "completed" {
-					firstOK++
-				}
-			}
-			if e.Phase != "final" {
-				continue
-			}
-			count++
-			if e.Outcome == "completed" {
-				completed++
-				if e.Input > 0 {
-					input += e.Input
-					cached += e.Cached
-					trusted++
-				}
-			}
+func (d *poolData) delivery(l *pools.Lane, s pools.Settings, metric *scheduler.Metrics) {
+	for _, c := range d.planned.lanes[inputIdentity{l.ID, l.Revision, l.Actual}] {
+		l.TechnicalN = int(c.count)
+		l.Final = pct(c.completed, c.count)
+		l.First = pct(c.firstOK, c.first)
+		l.Cache = pct(c.cached, c.input)
+		if c.trusted > 0 {
+			l.Tokens = float64(c.input) / float64(c.trusted)
 		}
-		l.TechnicalN = int(count)
-		l.Final = pct(completed, count)
-		l.First = pct(firstOK, first)
-		l.Cache = pct(cached, input)
-		if trusted > 0 {
-			l.Tokens = float64(input) / float64(trusted)
-		}
-		if l.TechnicalN >= s.MinDelivery || period == 24*time.Hour {
+		if l.TechnicalN >= s.MinDelivery {
 			break
 		}
 	}
@@ -105,7 +80,7 @@ func (d *poolData) evidence(v *poolView, cfg pools.Config, policy pools.Policy, 
 		group = cfg.Binding.Group
 	}
 	metric, mode := exactPoolMetric(native, m.ID, l.Actual, policy.Model, group)
-	d.delivery(&l, cfg.ID, v.Settings, metric)
+	d.delivery(&l, v.Settings, metric)
 	var rounds []pools.Event
 	for _, e := range d.facts[pools.QualityEvents] {
 		if e.Channel != l.ID || e.Revision != l.Revision || e.Actual != l.Actual || e.Pool != "" && e.Pool != cfg.ID {
@@ -252,12 +227,7 @@ func (d *poolData) prepare(v *poolView, cfg pools.Config, policy pools.Policy, n
 		}
 		in.Accounts = append(in.Accounts, a)
 	}
-	starts := 0.
-	for _, e := range d.traffic {
-		if e.Phase == "final" && e.PoolID == cfg.ID && e.Model == policy.Model && e.Fresh && e.Stamp >= d.now.Add(-time.Hour).UnixMilli() {
-			starts++
-		}
-	}
+	starts := float64(d.planned.starts[policy.Model])
 	if starts == 0 && d.ops != nil && d.ops.group.AsOf+900 > d.now.Unix() {
 		for _, l := range s.Lanes {
 			if x, ok := d.ops.group.ByChannel[inputIdentity{l.ID, l.Revision, l.Actual}][policy.Model]; ok {
@@ -279,13 +249,7 @@ func (d *poolData) rapidCarry(cfg pools.Config) (float64, float64, *float64, str
 	}
 	// Forecast only the part still in the next rolling window. Use measured
 	// unassignable deliveries including retries and the residual outer volume.
-	var fixed, hits int64
-	for _, e := range d.traffic {
-		if e.PoolID == cfg.ID && e.Stamp >= d.now.Add(-55*time.Minute).UnixMilli() && e.Phase == "final" && !e.Fresh && e.Outcome == "completed" {
-			fixed += e.Input
-			hits += e.Cached
-		}
-	}
+	fixed, hits := d.planned.fixed, d.planned.hits
 	if hour.Scope == "whole_group" {
 		fixed += max(0, hour.Input-hour.HC.Input)
 		hits += max(0, hour.Cached-hour.HC.Cached)
@@ -392,7 +356,7 @@ func poolNativeState() scheduler.Snapshot {
 }
 func (r *poolRuntime) preview(ctx context.Context, v *poolView, cfg pools.Config, p pools.Policy) (*pools.Snapshot, error) {
 	now := r.now()
-	d, err := r.dataset(r.db, cfg.ID, "", now.Add(-24*time.Hour), now, true)
+	d, err := r.dataset(r.db.WithContext(ctx), cfg.ID, "", now.Add(-24*time.Hour), now, planDataset)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +366,7 @@ func (r *poolRuntime) preview(ctx context.Context, v *poolView, cfg pools.Config
 	}
 	plan := plans[poolKey{cfg.ID, p.Model}]
 	if r.usesShort(cfg, p.Model) && p.Strategy == "auto" {
-		f, _ := loadQualityHistory(now)
+		f, _ := readQualityHistory(ctx, now, &r.replays.snapshot)
 		if err := protectPlan(ctx, plan, cfg, f, now); err != nil {
 			return nil, err
 		}
@@ -418,14 +382,14 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 	previous := r.plans.Load()
 	next := &poolPlanSet{Plans: map[poolKey]*pools.Snapshot{}, Updated: now}
 	native := poolNativeState()
-	evidence, _ := loadQualityHistory(now)
+	evidence, _ := readQualityHistory(ctx, now, &r.replays.snapshot)
 	r.qualityEvidence.Store(evidence)
 	for _, id := range pools.IDs {
 		cfg := v.Configs[id]
 		if len(cfg.Models) == 0 {
 			continue
 		}
-		d, err := r.dataset(r.db, id, "", now.Add(-24*time.Hour), now, true)
+		d, err := r.dataset(r.db.WithContext(ctx), id, "", now.Add(-24*time.Hour), now, planDataset)
 		if err != nil {
 			return err
 		}

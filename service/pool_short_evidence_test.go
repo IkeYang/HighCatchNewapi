@@ -68,7 +68,14 @@ func TestQualityEvidenceSnapshot(t *testing.T) {
 	raw, err := common.Marshal(f)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, raw, 0600))
-	out, source := loadQualityHistory(now)
+	var cache qualityCache
+	out, source := readQualityHistory(t.Context(), now, &cache.snapshot)
+	again, _ := readQualityHistory(t.Context(), now, &cache.snapshot)
+	require.Same(t, out, again)
+	later, _ := readQualityHistory(t.Context(), now.Add(time.Millisecond), &cache.snapshot)
+	require.NotNil(t, later)
+	require.Len(t, later.streams[first.qualityBinding], 4)
+	require.Len(t, out.streams[first.qualityBinding], 3)
 	require.Equal(t, "dmit_v2", source)
 	require.NotNil(t, out)
 	assert.Equal(t, 1, out.Duplicates)
@@ -89,7 +96,7 @@ func TestQualityEvidenceSnapshot(t *testing.T) {
 
 	if runtime.GOOS != "windows" {
 		require.NoError(t, os.Chmod(path, 0644))
-		_, source = loadQualityHistory(now)
+		_, source = readQualityHistory(t.Context(), now.Add(time.Millisecond), &cache.snapshot)
 		assert.Equal(t, "unavailable", source)
 		require.NoError(t, os.Chmod(path, 0600))
 	}

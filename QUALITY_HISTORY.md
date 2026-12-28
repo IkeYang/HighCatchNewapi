@@ -70,8 +70,9 @@ python3 scripts/v7_quality_history.py --state-dir "$state"
 | `GET /v2/quality/images/{id}` | 仅对明确有图的探测检查 `image/png`、文件头、块长度、CRC、图像数据及结束块。 |
 | `GET /v2/quality/trial` | `planned - uncompleted` 对照 `scheduled.rounds`。额外任务单列。费用来自 `all.measured`、`all.estimated`、`all.judge`，只验证非负和有限性，绝不混入客户账单。 |
 
-- 历史任务以 `state=done`、非空合法分数、有效期限和分项一致为有效条件。分项为 pass / alert / unknown。0、0.2、0.8、1 仅转换一次。以 observed_at 计相邻检测间隔，以 detail.finished 为最早可使用时刻，单独保留 seen_ms。无观测时间的 skipped 不制造零分，queued/running 回退补采水位。batch 过期后 score 变为 null，不能覆盖旧 probe。首次遇到仅在 batch 存在的有效分数会核对探测详情。
-- 首次按 `--days` 采集，默认 7 天，可选 1 至 8 天。增量重读最近 15 分钟，轮流复查更早的断档。仅对有明确结束时间且获授权的归档绑定使用 `--backfill` 补采，归档组合不会成为当前可用渠道。实测上游有效期可长于 450 秒，调度仍采用 450 秒相邻间隔和至多 300 秒保护期，禁止为失效结果续期。
+- 历史任务以 `state=done`、非空合法分数、有效期限和分项一致为有效条件。分项为 pass / alert / unknown。0、0.2、0.8、1 仅转换一次。以 observed_at 计相邻检测间隔，以 detail.finished 为最早可使用时刻，单独保留 seen_ms。无观测时间的 skipped 不制造零分。batch 过期后 score 变为 null，不能覆盖旧 probe。首次遇到仅在 batch 存在的有效分数会核对探测详情。
+- 首次按 `--days` 采集，默认 7 天，可选 1 至 8 天。增量从上次截止时间往前重叠 15 分钟。采集器在私有 SQLite 的 `jobs` 表记录创建时间，按 `detail.created` 轮流复查旧断档，旧缓存缺少创建时间时用观测时间并向前重叠 15 分钟。queued/running 不拖慢正常进度。超过增量窗口的待完成任务，每个身份每轮最多额外复查一个 5 分钟小窗口，仍未完成或返回空页时，至少间隔 15 分钟再轮转复查，超过保留期后移除。
+- 普通采集共用 45 秒预算，手动 `--backfill` 或 `--verify` 共用 180 秒。超时后结束本轮，保留上次成功快照和进度。请勿将手动选项加入每分钟的定时任务。`--backfill` 会重读当前授权范围内的保留窗口。归档绑定还须有明确结束时间且获授权，归档组合不会成为当前可用渠道。实测上游有效期可长于 450 秒，调度仍采用 450 秒相邻间隔和至多 300 秒保护期，禁止为失效结果续期。
 - `history.sqlite` 是采集器专用缓存，按远端身份与探测 ID 保证唯一，保存采集水位和时间索引。冲突的同 ID 内容、分页循环、未完成的响应、隧道异常、未授权等均不覆盖旧快照。两次运行不得并发写同一目录。数据库提交后若快照发布中断，下次同步会重建快照。快照最多 64 MiB 或 20 万条映射后事件，超限应按授权缩短保留窗口。
 - `synced_ms` 是本次采集的右侧截止时间，不能证明窗口内每轮都有数据。脚本打印本次新增、去重及未映射数量。遇到 `account_mismatch`、`ambiguous_mapping` 或 `conflicting_probe` 时暂停相关策略，核对真实映射及版本，不删除原始缓存强行通过。凭据撤销或授权改变后及时撤销本地文件访问并按保留规则清理。
 - 此实现参考 OWASP 的[鉴别](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[密钥保管](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)和[请求目的地限制](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)建议。正式服务器身份已按包内指纹核对，生产端需另行确认令牌有效期及轮换策略。

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -60,16 +61,19 @@ type poolEvent struct {
 }
 
 type poolJournal struct {
-	runtime  *poolRuntime
-	dir      string
-	wake     chan struct{}
-	stop     chan struct{}
-	done     chan struct{}
-	mu       sync.Mutex
-	failed   atomic.Bool
-	pending  atomic.Int64
-	oldest   atomic.Int64
-	replayed atomic.Bool
+	runtime      *poolRuntime
+	dir          string
+	wake         chan struct{}
+	cancel       context.CancelFunc
+	done         chan struct{}
+	mu           sync.Mutex // only guards epoch transitions, never held over I/O
+	target       int64
+	cursor       int64 // only the journal worker advances this in-process checkpoint
+	window, days int
+	failed       atomic.Bool
+	pending      atomic.Int64
+	oldest       atomic.Int64
+	replayed     atomic.Bool
 }
 
 func openPoolJournal(r *poolRuntime) (*poolJournal, error) {
@@ -81,11 +85,13 @@ func openPoolJournal(r *poolRuntime) (*poolJournal, error) {
 		}
 		dir = state + ".v7-spool"
 	}
-	j := &poolJournal{runtime: r, dir: dir, wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
-	if r.leader() {
-		j.replay()
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &poolJournal{runtime: r, dir: dir, wake: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{})}
+	if r.epoch.Load() != 0 || r.leader() {
+		j.beginRecovery(r.epoch.Load())
+		j.notify()
 	}
-	go j.loop()
+	go j.loop(ctx)
 	return j, nil
 }
 
@@ -93,29 +99,59 @@ func (j *poolJournal) ready() bool {
 	return j.replayed.Load() && !j.failed.Load() && j.pending.Load() < 4096
 }
 
-func (j *poolJournal) replay() {
+func (j *poolJournal) notify() {
+	select {
+	case j.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (j *poolJournal) beginRecovery(epoch int64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.target = epoch
 	j.replayed.Store(false)
+	j.runtime.book.SetRecovering(true)
+}
+
+func (j *poolJournal) replay(ctx context.Context) {
+	r := j.runtime
+	epoch := r.epoch.Load()
 	if err := os.MkdirAll(j.dir, 0700); err != nil {
 		j.failed.Store(true)
 		return
 	}
-	if !j.flush() {
+	if !j.flush(ctx) {
 		return
 	}
-	// Reconstruct committed exposures in dispatch order, never from current Q.
-	// An orphaned intent is kept for reconciliation, never resubmitted.
-	start := j.runtime.now().AddDate(0, 0, -j.runtime.view.Load().Settings.Days).Unix()
-	cursor := int64(0)
-	var history []pools.Exposure
-	for {
-		var rows []model.PoolRecord
-		if err := j.runtime.db.Where("kind = ? AND stamp >= ? AND id > ?", "dispatch", start, cursor).Order("id ASC").Limit(500).Find(&rows).Error; err != nil {
+	// Only durable dispatches count. Orphan intents remain for reconciliation.
+	// A wider policy needs earlier rows, otherwise a retry or reacquisition
+	// continues from the last complete page already present in this book.
+	settings := r.view.Load().Settings
+	if settings.Window > j.window || settings.Days > j.days {
+		j.cursor = 0
+	}
+	j.window, j.days = settings.Window, settings.Days
+	start := r.now().AddDate(0, 0, -settings.Days).Unix()
+	const batch = 500
+	var rows []model.PoolRecord
+	history := make([]pools.Exposure, 0, batch*2)
+	for r.leader() && epoch == r.epoch.Load() && ctx.Err() == nil {
+		page, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := r.db.WithContext(page).Select("id", "document").
+			Where("kind = ? AND stamp >= ? AND id > ?", "dispatch", start, j.cursor).
+			Order("id ASC").Limit(batch).Find(&rows).Error
+		cancel()
+		if err != nil {
 			j.failed.Store(true)
 			return
 		}
+		history = history[:0]
 		for _, row := range rows {
-			cursor = row.ID
-			var event poolEvent
+			var event struct {
+				Exposure  *pools.Exposure `json:"exposure"`
+				Simulated *pools.Exposure `json:"simulated"`
+			}
 			if common.UnmarshalJsonStr(row.Document, &event) != nil {
 				j.failed.Store(true)
 				return
@@ -127,12 +163,27 @@ func (j *poolJournal) replay() {
 				history = append(history, *event.Simulated)
 			}
 		}
-		if len(rows) < 500 {
-			break
+		if len(rows) > 0 {
+			r.book.Restore(history, settings, r.now())
+			j.cursor = rows[len(rows)-1].ID
+		}
+		if len(rows) < batch {
+			j.mu.Lock()
+			if j.target == epoch && r.leader() && ctx.Err() == nil {
+				r.book.SetRecovering(false)
+				j.replayed.Store(true)
+				r.signal()
+			}
+			j.mu.Unlock()
+			return
+		}
+		// Yield the database connection to foreground requests between pages.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	j.runtime.book.Restore(history, j.runtime.view.Load().Settings, j.runtime.now())
-	j.replayed.Store(true)
 }
 
 // Atomic spool files bound the request path to local append/rename. The writer
@@ -168,48 +219,53 @@ func (j *poolJournal) append(e poolEvent) bool {
 	}
 	j.pending.Add(1)
 	j.oldest.CompareAndSwap(0, e.Stamp)
-	select {
-	case j.wake <- struct{}{}:
-	default:
-	}
+	j.notify()
 	return true
 }
 
-func (j *poolJournal) loop() {
+// One worker owns flush and recovery. A spool write failure only needs a
+// flush retry: commitments in this lease are already in the in-process book.
+func (j *poolJournal) loop(ctx context.Context) {
 	defer close(j.done)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
-		case <-j.stop:
-			j.flush()
+		case <-ctx.Done():
+			if j.pending.Load() > 0 {
+				final, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				j.flush(final)
+				cancel()
+			}
 			return
 		case <-tick.C:
-			if !j.runtime.leader() {
-				continue
-			}
-			if !j.replayed.Load() || j.failed.Load() {
-				j.replay()
-				continue
-			}
-			if j.pending.Load() == 0 {
+			if j.replayed.Load() && !j.failed.Load() && j.pending.Load() == 0 {
 				continue
 			}
 		case <-j.wake:
+			if j.failed.Load() {
+				continue // use the ticker for retries, never spin on incoming traffic
+			}
 		}
-		if j.runtime.leader() {
-			j.flush()
+		if !j.runtime.leader() {
+			continue
+		}
+		if !j.replayed.Load() {
+			j.replay(ctx)
+		} else {
+			j.flush(ctx)
 		}
 	}
 }
-func (j *poolJournal) close() { close(j.stop); <-j.done }
 
-func (j *poolJournal) flush() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
+func (j *poolJournal) close() { j.cancel(); <-j.done }
+
+func (j *poolJournal) flush(ctx context.Context) bool {
 	if !j.runtime.leader() {
 		return false
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	files, err := os.ReadDir(j.dir)
 	if err != nil {
 		j.failed.Store(true)
@@ -217,6 +273,9 @@ func (j *poolJournal) flush() bool {
 	}
 	j.pending.Store(int64(len(files)))
 	for _, f := range files {
+		if ctx.Err() != nil || !j.runtime.leader() {
+			return false
+		}
 		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
 			continue
 		}
@@ -227,7 +286,7 @@ func (j *poolJournal) flush() bool {
 			j.failed.Store(true)
 			return false
 		}
-		if err := j.runtime.db.Transaction(func(tx *gorm.DB) error { return persistPoolEvent(tx, e, string(raw)) }); err != nil {
+		if err := j.runtime.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return persistPoolEvent(tx, e, string(raw)) }); err != nil {
 			j.failed.Store(true)
 			return false
 		}

@@ -201,7 +201,7 @@ func (r *poolRuntime) history(id, action string, query url.Values) (any, error) 
 	return map[string]any{"items": items, "next_cursor": cursor, "complete": r.ledger.ready() && r.ledger.pending.Load() == 0}, nil
 }
 
-func (r *poolRuntime) summary(id, name, window string) (any, error) {
+func (r *poolRuntime) summary(ctx context.Context, id, name, window string) (any, error) {
 	v, now := r.view.Load(), r.now()
 	cfg := v.Configs[id]
 	start := now.Add(-time.Hour)
@@ -220,7 +220,7 @@ func (r *poolRuntime) summary(id, name, window string) (any, error) {
 	if now.Add(-time.Hour).Before(from) {
 		from = now.Add(-time.Hour)
 	}
-	d, err := r.dataset(r.db, id, "", from, now, false)
+	d, err := r.dataset(r.db.WithContext(ctx), id, "", from, now, reportDataset)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +235,7 @@ func (r *poolRuntime) summary(id, name, window string) (any, error) {
 	}
 	stats.Rolling, stats.RollingScope, stats.Window = roll.Cache, roll.Scope, window
 	stats.Alert = d.freeze(cfg, name, v.Settings)
-	prior, err := r.dataset(r.db, id, name, start.Add(-now.Sub(start)), start, false)
+	prior, err := r.dataset(r.db.WithContext(ctx), id, name, start.Add(-now.Sub(start)), start, reportDataset)
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +280,10 @@ func (r *poolRuntime) integrations() (any, error) {
 }
 
 func PoolRead(action, id string, query url.Values) (any, error) {
+	return PoolReadContext(context.Background(), action, id, query)
+}
+
+func PoolReadContext(ctx context.Context, action, id string, query url.Values) (any, error) {
 	r := schedulerPools.Load()
 	if r == nil {
 		return nil, model.ErrPoolStandby
@@ -316,7 +320,7 @@ func PoolRead(action, id string, query url.Values) (any, error) {
 	case "examples":
 		return pools.Examples(id), nil
 	case "summary":
-		return r.summary(id, name, query.Get("window"))
+		return r.summary(ctx, id, name, query.Get("window"))
 	case "audit", "decisions", "plans", "versions":
 		return r.history(id, action, query)
 	case "settings":

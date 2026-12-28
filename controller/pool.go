@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
@@ -13,6 +15,29 @@ import (
 )
 
 var poolOrigin = http.NewCrossOriginProtection()
+
+// Hold admission through JSON encoding. Never queue a report behind another
+// one or consume a relay/lease slot. A slow summary cannot block a replay.
+var poolReportSlot = make(chan struct{}, 1)
+var poolReplaySlot = make(chan struct{}, 1)
+
+func runPoolReport(c *gin.Context, slot chan struct{}, run func(context.Context) (any, error)) {
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	default:
+		c.Header("Retry-After", "1")
+		poolResponse(c, nil, &service.PoolAPIError{Status: http.StatusTooManyRequests, Code: "report_busy"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	data, err := run(ctx)
+	if ctx.Err() != nil {
+		data, err = nil, &service.PoolAPIError{Status: http.StatusGatewayTimeout, Code: "report_timeout"}
+	}
+	poolResponse(c, data, err)
+}
 
 func poolResponse(c *gin.Context, data any, err error) {
 	c.Header("Cache-Control", "private, no-store")
@@ -51,7 +76,13 @@ func PoolAdmin(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("pool")
 		if c.Request.Method == http.MethodGet {
-			data, err := service.PoolRead(action, id, c.Request.URL.Query())
+			if action == "summary" {
+				runPoolReport(c, poolReportSlot, func(ctx context.Context) (any, error) {
+					return service.PoolReadContext(ctx, action, id, c.Request.URL.Query())
+				})
+				return
+			}
+			data, err := service.PoolReadContext(c.Request.Context(), action, id, c.Request.URL.Query())
 			poolResponse(c, data, err)
 			return
 		}
@@ -83,7 +114,13 @@ func PoolAdmin(action string) gin.HandlerFunc {
 			poolResponse(c, data, err)
 			return
 		}
-		if action == "short-history" || action == "short-replay" || action == "short-preview" {
+		if action == "short-history" || action == "short-replay" {
+			runPoolReport(c, poolReplaySlot, func(ctx context.Context) (any, error) {
+				return service.PoolShortAction(ctx, c.GetInt("id"), id, action, body)
+			})
+			return
+		}
+		if action == "short-preview" {
 			data, err := service.PoolShortAction(c.Request.Context(), c.GetInt("id"), id, action, body)
 			poolResponse(c, data, err)
 			return

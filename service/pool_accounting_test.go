@@ -108,3 +108,61 @@ func TestPoolAllocationQualityRecovery(t *testing.T) {
 	require.Nil(t, stale.Percent)
 	require.Equal(t, "unknown", stale.State)
 }
+
+// Run inside the existing isolated SQLite/MySQL/Postgres fixture. The same
+// events feed the detailed report and the planner, including a late outcome.
+func testRollingPlanTraffic(t *testing.T, run *poolRuntime) {
+	t.Helper()
+	tx := run.db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	r := newPoolRuntime(tx)
+	r.operational = false
+	r.view.Store(run.view.Load())
+	cfg := pools.Empty(pools.Rapid)
+	now := run.now().Truncate(time.Minute).Add(13*time.Second + 17*time.Millisecond)
+	key := inputIdentity{7, "rev", "actual"}
+	add := func(id, phase, outcome string, age time.Duration, fresh bool) {
+		t.Helper()
+		e := poolEvent{Model: "alias", PoolID: cfg.ID, ChannelID: key.Channel, Revision: key.Revision, Actual: key.Actual, Stamp: now.Add(-age).UnixMilli(), Phase: phase, Attempt: 1, RequestID: id, Fresh: fresh, Outcome: outcome, Input: 100, Cached: 70}
+		raw, err := common.Marshal(e)
+		require.NoError(t, err)
+		require.NoError(t, persistPoolEvent(tx, e, string(raw)))
+	}
+	add("outside", "final", "completed", 24*time.Hour+time.Millisecond, true)
+	add("day", "final", "failed", 24*time.Hour, true)
+	add("first", "outcome", "completed", time.Hour, true)
+	add("first", "final", "completed", time.Hour, true)
+	add("bound", "final", "completed", 55*time.Minute, false)
+	add("open", "final", "completed", time.Millisecond, true)
+	add("future", "final", "failed", 0, true)
+	check := func(at time.Time, day, hour, started, attempts, fixed int64) {
+		t.Helper()
+		start := at.Add(-24 * time.Hour)
+		d, err := r.dataset(tx, cfg.ID, "", start, at, planDataset)
+		require.NoError(t, err)
+		require.Empty(t, d.traffic)
+		c := d.planned.lanes[key]
+		require.Equal(t, day, c[1].count)
+		require.Equal(t, hour, c[0].count)
+		require.Equal(t, attempts, c[0].first)
+		require.Equal(t, started, d.planned.starts["alias"])
+		require.Equal(t, fixed, d.planned.fixed)
+		raw, err := r.dataset(tx, cfg.ID, "", start, at, reportDataset)
+		require.NoError(t, err)
+		want, err := raw.stats(cfg, "", at.Add(-time.Hour), at, nil)
+		require.NoError(t, err)
+		got, err := d.stats(cfg, "", at.Add(-time.Hour), at, nil)
+		require.NoError(t, err)
+		require.Equal(t, want.HC, got.HC)
+		require.Equal(t, want.Cache, got.Cache)
+		require.Equal(t, want.Scope, got.Scope)
+	}
+	check(now, 4, 3, 2, 1, 100)
+	add("late", "outcome", "failed", 15*time.Minute, true)
+	check(now, 4, 3, 2, 2, 100)
+	check(now.Add(time.Millisecond), 4, 3, 2, 1, 0)
+	check(now.Add(time.Minute).Truncate(time.Minute), 4, 3, 2, 1, 0)
+	r.epoch.Add(1)
+	check(now, 4, 3, 2, 2, 100)
+}

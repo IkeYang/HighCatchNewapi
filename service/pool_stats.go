@@ -18,6 +18,7 @@ type poolData struct {
 	ops     *operatingInputs
 	facts   map[string][]pools.Event
 	traffic []poolEvent
+	planned *planTraffic
 	now     time.Time
 }
 type poolVolume struct {
@@ -87,41 +88,69 @@ type poolStats struct {
 	RollingScope   string              `json:"rolling_scope"`
 }
 
-func (r *poolRuntime) dataset(tx *gorm.DB, id, name string, start, now time.Time, planning bool) (*poolData, error) {
+type datasetMode uint8
+
+const (
+	planDataset datasetMode = iota
+	freezeDataset
+	reportDataset
+)
+
+func (r *poolRuntime) dataset(tx *gorm.DB, id, name string, start, now time.Time, mode datasetMode) (*poolData, error) {
 	d := &poolData{facts: map[string][]pools.Event{}, now: now}
-	if planning && r.operational && id != "" {
+	if mode == planDataset && r.operational && id != "" {
 		op, err := r.loadInputs(tx, r.view.Load().Configs[id])
 		if err != nil {
 			return nil, err
 		}
 		d.ops = op
 	}
-	var rows []model.PoolFact
-	// Quality follows credentials across pools. Use event-time windows for
-	// usage and fees; never round the start of the rolling hour outwards.
 	from := start.Unix()
-	qFrom := now.AddDate(0, 0, -max(31, r.view.Load().Settings.QualityDays)).Unix()
-	query := tx.Where("(kind IN ? AND stamp >= ?) OR (kind = ? AND stamp >= ?) OR kind IN ?", []string{pools.Rollups, pools.Settlements}, from, pools.QualityEvents, qFrom, []string{pools.Costs, pools.Revenue})
+	// A dashboard report needs rollups and settlement lines, never the
+	// month of cross-pool probes used to choose an eligible lane.
+	query := tx.Model(&model.PoolFact{})
+	if mode == planDataset {
+		qFrom := now.AddDate(0, 0, -max(31, r.view.Load().Settings.QualityDays)).Unix()
+		query = query.Where("(kind = ? AND stamp >= ?) OR kind IN ? OR (kind IN ? AND stamp >= ?)",
+			pools.QualityEvents, qFrom, []string{pools.Costs, pools.Revenue}, []string{pools.Rollups, pools.Settlements}, now.Add(-time.Hour).Unix())
+	} else {
+		query = query.Where("kind IN ? AND stamp >= ? AND stamp <= ?", []string{pools.Rollups, pools.Settlements}, from, now.Unix())
+	}
 	if id != "" {
 		query = query.Where("(pool_id = ? OR pool_id = ? OR kind IN ?)", id, "", []string{pools.QualityEvents, pools.Costs})
 	}
-	if err := query.Find(&rows).Error; err != nil {
+	// Limit only interactive detail, never silently truncate a comparison.
+	// Use a conservative estimate for decoded fields in addition to JSON.
+	reportBytes := 0
+	const reportBudget = 64 << 20
+	var rows []model.PoolFact
+	if err := query.FindInBatches(&rows, 500, func(tx *gorm.DB, _ int) error {
+		for _, row := range rows {
+			reportBytes += len(row.Document) + 1024
+			if mode == reportDataset && reportBytes > reportBudget {
+				return errors.New("report_window_too_large")
+			}
+			var e pools.Event
+			if err := common.UnmarshalJsonStr(row.Document, &e); err != nil {
+				return err
+			}
+			if !e.Observed.After(now) {
+				d.facts[row.Kind] = append(d.facts[row.Kind], e)
+			}
+		}
+		return tx.Statement.Context.Err()
+	}).Error; err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		var e pools.Event
-		if err := common.UnmarshalJsonStr(row.Document, &e); err != nil {
+	if mode == planDataset {
+		traffic, err := r.planningTraffic.read(tx, id, now, r.epoch.Load())
+		if err != nil {
 			return nil, err
 		}
-		if e.Observed.After(now) {
-			continue
-		}
-		d.facts[row.Kind] = append(d.facts[row.Kind], e)
+		d.planned = traffic
+		return d, nil
 	}
 	kinds := []string{"final", "outcome", "dispatch"}
-	if planning {
-		kinds = []string{"final", "outcome"}
-	}
 	q := tx.Model(&model.PoolRecord{}).Select("id", "document").Where("kind IN ? AND stamp >= ? AND stamp <= ?", kinds, from, now.Unix())
 	if id != "" {
 		q = q.Where("pool_id = ?", id)
@@ -132,6 +161,10 @@ func (r *poolRuntime) dataset(tx *gorm.DB, id, name string, start, now time.Time
 	var batch []model.PoolRecord
 	err := q.FindInBatches(&batch, 500, func(tx *gorm.DB, _ int) error {
 		for _, row := range batch {
+			reportBytes += len(row.Document) + 768
+			if mode == reportDataset && reportBytes > reportBudget {
+				return errors.New("report_window_too_large")
+			}
 			var e poolEvent
 			if err := common.UnmarshalJsonStr(row.Document, &e); err != nil {
 				return err
@@ -270,6 +303,19 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 		}
 		if e.Direction == "debit" && e.Dispatch != "" {
 			paid[e.Dispatch] = true
+		}
+	}
+	// The planner only asks for Rapid's rolling hour. Preserve the exact
+	// whole-group vs local coverage rules without retaining per-request data.
+	if d.planned != nil {
+		for key, volume := range d.planned.volumes {
+			out.HC.merge(volume)
+			if row, ok := outer[key]; !ok || row.Scope != "final_all" {
+				out.poolVolume.merge(volume)
+				if !ok {
+					complete = false
+				}
+			}
 		}
 	}
 	var times, ttft []int64
