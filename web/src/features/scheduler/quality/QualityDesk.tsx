@@ -19,13 +19,19 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useBlocker } from '@tanstack/react-router'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from '@/components/ui/accordion'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,7 +53,36 @@ type Props = {
   disabled: boolean
 }
 
+const Monitor = lazy(() => import('./Monitor'))
+
 export default function QualityDesk(props: Props) {
+  const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <div className='min-w-0 space-y-3'>
+      <Accordion
+        className='bg-card rounded-xl border px-4'
+        onValueChange={(values) => setExpanded(values.length > 0)}
+      >
+        <AccordionItem value='monitor'>
+          <AccordionTrigger>
+            {t('DMIT 1 · Read-only upstream monitoring')}
+          </AccordionTrigger>
+          <AccordionContent>
+            {expanded && (
+              <Suspense fallback={<LoadingState inline />}>
+                <Monitor userId={props.userId} />
+              </Suspense>
+            )}
+          </AccordionContent>
+        </AccordionItem>
+      </Accordion>
+      <ReplayDesk {...props} />
+    </div>
+  )
+}
+
+function ReplayDesk(props: Props) {
   const { t } = useTranslation()
   const path = `/pools/${props.pool.pool_id}/quality`
   const config = useQuery({

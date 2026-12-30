@@ -1,4 +1,47 @@
-# V7 只读检测历史接入
+# DMIT 1 只读监测与 V7 历史接入
+
+## 2026-12-30 版实时看板
+
+在「调度工作台 → 智力历史回放与调参」顶部展开 **DMIT 1 · 上游智力监测（只读）**，例如 `/pools/F?tab=quality`。需要后台渠道读取权限。面板显示读取身份获权的全部监测线路。DMIT 编号独立于当前组的账号，切换组不会将两者自动绑定。展开时约每 60 秒读取一次名单和批量结果，收起后停止轮询。看板不读写历史采集器的数据库、绑定文件或 `history.json`，也不设置任何调度开关。
+
+- 页面先列线路数、有效组合数、未解除告警和在测数，待人工复核与异常排在前面。北京时间 09:00 至次日 02:00 常规每 10 分钟检查指纹、每 30 分钟双测。异常组合可能提前补测或约每 5 分钟复测。计划和在测状态均按上游返回展示。夜间保留历史和未解除告警。
+- 指纹独立预警，不能据此判定底层模型身份。鹈鹕与指纹各自按检测编号加载详情。图片只读取双测标明存在的 PNG，原图过期不改变历史结论。单次通过也可能仍有告警，解除或转人工复核由上游决定。
+- 只有 `status=ok`、分数为有效数字且 `valid_until` 严格晚于当前时刻才计为有效。0 分计入有效组合。`pelican-final-v2` 取鹈鹕的 0 或 1，旧策略保留原分。Key 倍率按独立的有效期和直读值校验，未知不反推。近 24 小时的变动是独立的历史事件。
+- 费用仅在打开「今日监测费用」时汇总北京时间今天的固定线路历史，包含已移除线路。每轮优先已核金额，缺少时才采用估算，另加判图折算。显示不完整和进行中的轮数。上游 1 额度暂按 ¥1 估算，实际以核账为准。满 1500 条会拆分时间段，无法证明完整时整次查询失败。首日 `trial` 归档不参与。前端没有付费检测入口。
+- [新周期下的算法与回放建议](QUALITY_REPLAY.md#双周期回放建议)提供 F 组案例。原历史回放与生产使用同一套旧保护规则，本次没有更改它们。请勿将本看板输出写入旧历史输入。
+
+### 先离线验收
+
+在解压后的读取包目录运行 `python3 -B test_offline.py`。在仓库根目录运行以下命令。临时目录应位于仓库外，脚本使用 Python 3.9+，后台套接字使用 Unix。
+
+```bash
+python3 -B scripts/v7_quality_monitor.py --demo
+python3 -B -m unittest discover -s scripts -p 'test_v7*.py'
+go test ./router -run '^TestMonitor' -count=1
+(cd web && bun run test src/features/scheduler/quality/__tests__/monitor.test.tsx)
+```
+
+演示命令无网络读取。随包 `sample.json` 的副本位于 `scripts/testdata/dmit_quality_sample.json`，冻结在北京时间 2026-12-30 10:22。应看到 1 条虚构线路、1/1 有效、0 个未解除告警、0 个在测，鹈鹕 10:01、指纹 10:21，倍率由 0.15× 降至 0.12×。演示模式明确标记 `demo=true`、`connected=false`，禁用详情、图和费用。正式模式读取失败不会自动切换到演示或返回旧缓存。
+
+### 在获授权的主机启用
+
+1. 复用已确认的专用 SSH 转发。若 4186 已占用且用途不明，先核对进程，不重复启动、不发送凭据。新机器按包内 README 在交互终端运行 `python3 quality.py init`，仅将公钥交管理员授权。管理员另行安全提供只读凭据，私钥与口令留在本机。确认端口空闲后才用 `python3 quality.py tunnel` 建立专用转发，保留服务器公钥校验。读取进程须与转发处于同一网络命名空间。
+2. 在包目录使用已有授权运行 `python3 quality.py check`、`python3 quality.py summary`，按需运行 `python3 quality.py costs`。确认连接成功与质量异常分开报告。不要将站长口令、Cloudflare 网页地址或其他上游密钥用于接口读取。
+3. 将 `QUALITY_READ_TOKEN` 仅安全注入独立的 Python 读取进程。不要写入命令、配置仓库、日志或浏览器。以下为该进程的启动命令，路径归专用服务用户所有，和 Go 后台共享同一路径及 UID。容器部署只需将私有目录同时挂给二者。使用现有服务管理器运行即可。
+
+```bash
+state="$HOME/.local/state/hc-monitor"
+install -d -m 700 "$state"
+python3 -B scripts/v7_quality_monitor.py --socket "$state/quality.sock"
+```
+
+4. 仅向测试实例的 Go 后台设置 `QUALITY_MONITOR_SOCKET` 为上一步展开后的套接字绝对路径。按仓库方式构建前后端后打开看板。需要离线试用页面时，单独使用 `--demo --socket "$state/quality.sock"` 启动同一脚本，无需隧道或只读凭据。两个模式不能共用已占用的套接字。切换前停止旧进程，若异常退出遗留路径，先核实没有活跃进程再清理。撤销接入时取消该变量并停止读取进程。
+5. Go 仅提供 `/api/channel/scheduler/v7/quality/monitor/` 下的 GET `summary`、`probes/:probe`、`images/:probe`、`costs`，复用后台认证和 `ChannelRead`，不转发浏览器请求头或查询参数。Python 通过权限 0600 的本机套接字响应，未新增 TCP 监听。`scripts/dmit_quality.py` 取自随包客户端的只读部分，保留 `summary` 与按日费用口径，限定响应体积、图片格式和请求范围。固定访问 `http://127.0.0.1:4186/v2/quality/`，不跟随跳转。除全量只读 `POST batch` 的空对象正文，其他调用均为 GET。
+6. 校验名单与结果中每个 `(channel_id, actual_model, credential_revision)` 恰好对应一次。换版或 409 重新拉取一次，持续冲突停止展示。详情和图片再校验当前编号及身份，过时弹窗关闭并更新名单。未配置、授权被拒、连接异常、版本变化和缺图分开处理。超时或单次查询过大时请检查读取器和隧道，费用也可在包目录按需查询。不要因连接失败发起补测。
+
+## 旧版 V7 只读检测历史接入
+
+下文记录早期五分钟采样、旧评分和已验证绑定下的原有采集器。它仍供原先的回放和保护逻辑使用。新看板独立运行，**无需执行下文的绑定、定时采集或调度配置步骤**。
 
 `scripts/v7_quality_history.py` 在调度后台进程外运行。它读取已产生的检测，把去重事实保存在私有 SQLite 缓存，再原子发布 `history.json`。Go 的 `service/pool_short_evidence.go` 读取这份文件。运营台调参复用冻结的回放数据，模拟与调度均无需向甲发起检测。
 
@@ -47,7 +90,7 @@ state="$HOME/.local/state/hc-quality"
 python3 scripts/v7_quality_history.py --state-dir "$state" --prompt-token --verify
 ```
 
-首次核验通过后，按需在本机现有的定时机制中约每 60 秒执行一次以下命令。令牌由专用进程环境注入。甲每约 5 分钟做一次检测，同步频率不改变检测频率。
+首次核验通过后，按需在本机现有的定时机制中约每 60 秒执行一次以下命令。令牌由专用进程环境注入。原版本按约 5 分钟一次设计，当前双周期请参阅上方说明。同步频率不改变检测频率。
 
 ```bash
 python3 scripts/v7_quality_history.py --state-dir "$state"

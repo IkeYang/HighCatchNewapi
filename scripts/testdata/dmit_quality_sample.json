@@ -1,0 +1,72 @@
+{
+  "note": "虚构数据，仅用于离线测试。时间冻结在 2026-12-30 10:22 北京时间。",
+  "as_of": "2026-12-30T10:22:00+08:00",
+  "channels_response": {
+    "channels": [
+      {
+        "channel_id": 42,
+        "name": "演示线路",
+        "credential_revision": "demo-v2",
+        "actual_models": ["gpt-6.2-sol"],
+        "rate": 0.12,
+        "billing": {
+          "status": "ok",
+          "source": "sub2api.key_billing",
+          "observed_at": "2026-12-30T02:20:00Z",
+          "valid_until": "2026-12-30T02:30:00Z",
+          "effective_rate_multiplier": 0.12,
+          "group_rate_multiplier": 0.15,
+          "user_rate_multiplier": 0.12,
+          "peak_rate_enabled": false,
+          "applied_peak_multiplier": null
+        },
+        "rate_change": {
+          "from": 0.15, "to": 0.12, "direction": "down", "observed_at": "2026-12-30T01:40:00Z"
+        }
+      }
+    ]
+  },
+  "batch_response": {
+    "schema_version": 2,
+    "scores": [
+      {
+        "channel_id": 42,
+        "actual_model": "gpt-6.2-sol",
+        "credential_revision": "demo-v2",
+        "policy_version": "pelican-final-v2",
+        "status": "ok",
+        "score": 1,
+        "pelican": "pass",
+        "fingerprint": "pass",
+        "reason": "passed",
+        "probe_id": "00000000-0000-4000-8000-000000000001",
+        "observed_at": "2026-12-30T02:01:00Z",
+        "pelican_at": "2026-12-30T02:01:00Z",
+        "valid_until": "2026-12-30T02:46:00Z",
+        "fingerprint_probe_id": "00000000-0000-4000-8000-000000000002",
+        "fingerprint_at": "2026-12-30T02:21:00Z",
+        "mode": "normal",
+        "alert": false,
+        "active": null,
+        "in_monitoring_window": true,
+        "next_fingerprint_at": "2026-12-30T02:30:00Z",
+        "next_pelican_at": "2026-12-30T02:30:00Z",
+        "rate": 0.12,
+        "billing": {
+          "status": "ok",
+          "source": "sub2api.key_billing",
+          "observed_at": "2026-12-30T02:20:00Z",
+          "valid_until": "2026-12-30T02:30:00Z",
+          "effective_rate_multiplier": 0.12,
+          "group_rate_multiplier": 0.15,
+          "user_rate_multiplier": 0.12,
+          "peak_rate_enabled": false,
+          "applied_peak_multiplier": null
+        },
+        "rate_change": {
+          "from": 0.15, "to": 0.12, "direction": "down", "observed_at": "2026-12-30T01:40:00Z"
+        }
+      }
+    ]
+  }
+}

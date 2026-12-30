@@ -1,0 +1,261 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { api } from '@/lib/api'
+import {
+  getServerErrorSources,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
+
+import { usePoolText } from '../pools/labels'
+import {
+  monitorRoot,
+  useMonitorData,
+  type Outcome,
+  type ProbeKind,
+} from './monitor-data'
+import { useText } from './use-text'
+
+type ProbeDetail = {
+  probe_id: string
+  state: string
+  source: string
+  scope: string | null
+  created: string | null
+  finished: string | null
+  pelican: Outcome
+  fingerprint: Outcome
+  image: boolean
+  policy_version: string | null
+}
+
+type DailyCosts = {
+  date: string
+  until_exclusive: string
+  total: {
+    upstream_verified: number
+    upstream_estimate_only: number
+    judge_estimate_cny: number
+    incomplete_rounds: number
+    pending: number
+    known_estimate_cny: number | null
+  }
+}
+
+function monitorCode(error: unknown) {
+  if (getServerErrorStatus(error) === 409) return 'monitor_revision'
+  for (const source of getServerErrorSources(error)) {
+    const data = source.data as { code?: string } | undefined
+    const code = data?.code ?? source.code
+    if (typeof code === 'string' && code.startsWith('monitor_')) return code
+  }
+}
+
+// Only a detail or image conflict can trigger an automatic summary refresh.
+// A conflict in that summary remains visible until the next regular poll.
+function useRevisionRefresh(error: unknown, onRevision: () => void) {
+  const handled = useRef(false)
+  const conflict = monitorCode(error) === 'monitor_revision'
+  useEffect(() => {
+    if (!conflict || handled.current) return
+    handled.current = true
+    onRevision()
+  }, [conflict, onRevision])
+  return conflict
+}
+
+export function MonitorError(props: { error: unknown; retry: () => void }) {
+  const { t } = useTranslation()
+  const code = monitorCode(props.error)
+  let title = t('Monitoring source unavailable')
+  if (code === 'monitor_unconfigured') {
+    title = t('Monitoring reader not configured')
+  }
+  if (code === 'monitor_denied') title = t('Monitoring access denied')
+  if (code === 'monitor_revision') {
+    title = t('Channel list changed. Refresh to check the new revision.')
+  }
+  if (code === 'monitor_not_found') title = t('Probe unavailable')
+  return <ErrorState className='min-h-32' title={title} onRetry={props.retry} />
+}
+
+export function OutcomeText(props: { value: Outcome }) {
+  const { t } = useTranslation()
+  if (props.value === 'pass') return t('Passed')
+  if (props.value === 'alert') {
+    return <span className='text-destructive'>{t('Failed')}</span>
+  }
+  return t('Unknown')
+}
+
+type ProbeProps = { id: string; userId: number; onRevision: () => void }
+
+function OriginalImage(props: ProbeProps) {
+  const { t } = useTranslation()
+  const path = `${monitorRoot}/images/${props.id}`
+  const query = useQuery({
+    queryKey: ['scheduler', props.userId, 'v7', path],
+    queryFn: async ({ signal }) => {
+      const response = await api.get<Blob>(`/api/channel/scheduler/v7${path}`, {
+        signal,
+        responseType: 'blob',
+        disableDuplicate: true,
+        timeout: 15000,
+      })
+      if (response.data.type !== 'image/png') throw new Error('invalid_image')
+      return response.data
+    },
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+    gcTime: 0,
+    meta: { errorToast: false },
+  })
+  const [src, setSrc] = useState<string>()
+  const conflict = useRevisionRefresh(query.error, props.onRevision)
+  useEffect(() => {
+    if (!query.data) return
+    const url = URL.createObjectURL(query.data)
+    setSrc(url)
+    return () => URL.revokeObjectURL(url)
+  }, [query.data])
+  if (conflict) return null
+  if (getServerErrorStatus(query.error) === 404) {
+    return <p>{t('Image missing or expired')}</p>
+  }
+  if (query.isError) {
+    return (
+      <MonitorError error={query.error} retry={() => void query.refetch()} />
+    )
+  }
+  if (!src) return <LoadingState inline />
+  return (
+    <img
+      src={src}
+      className='max-w-full rounded-lg'
+      alt={t('Original Pelican image')}
+    />
+  )
+}
+
+export function Probe(props: ProbeProps & { kind: ProbeKind }) {
+  const { t } = useTranslation()
+  const { clock } = useText()
+  const query = useMonitorData<ProbeDetail>(props.userId, `/probes/${props.id}`)
+  const conflict = useRevisionRefresh(query.error, props.onRevision)
+  if (conflict) return null
+  if (query.isPending) return <LoadingState />
+  if (query.isError) {
+    return (
+      <MonitorError error={query.error} retry={() => void query.refetch()} />
+    )
+  }
+  const probe = query.data
+  if (probe.probe_id !== props.id) {
+    return <ErrorState title={t('Probe unavailable')} />
+  }
+  const single = probe.scope === 'fp'
+  return (
+    <div className='space-y-3 text-sm break-all'>
+      <div className='text-muted-foreground text-xs'>{probe.probe_id}</div>
+      <div>
+        {probe.state} · {probe.source} · {probe.policy_version}
+        <div>
+          {clock(Date.parse(probe.created ?? ''))} →{' '}
+          {clock(Date.parse(probe.finished ?? ''))} · {t('Beijing time')}
+        </div>
+      </div>
+      <div>
+        {t('Fingerprint')} · <OutcomeText value={probe.fingerprint} />
+      </div>
+      {single ? (
+        <div>{t('Fingerprint only')}</div>
+      ) : (
+        <div>
+          {t('Pelican')} · <OutcomeText value={probe.pelican} />
+        </div>
+      )}
+      {!single &&
+        props.kind === 'pelican' &&
+        (probe.image ? (
+          <OriginalImage
+            userId={props.userId}
+            id={props.id}
+            onRevision={props.onRevision}
+          />
+        ) : (
+          <p>{t('Image missing or expired')}</p>
+        ))}
+    </div>
+  )
+}
+
+export function Costs(props: { userId: number }) {
+  const { t } = useTranslation()
+  const { number, clock } = useText()
+  const { money } = usePoolText()
+  const query = useMonitorData<DailyCosts>(props.userId, '/costs')
+  if (query.isPending) return <LoadingState />
+  if (query.isError) {
+    return (
+      <MonitorError error={query.error} retry={() => void query.refetch()} />
+    )
+  }
+  const data = query.data
+  const total = data.total
+  const cny = (amount: number | null) =>
+    amount == null ? t('Unknown') : money(amount * 1e6, 'CNY')
+  const rows = [
+    [t('Verified upstream'), cny(total.upstream_verified)],
+    [t('Estimated upstream only'), cny(total.upstream_estimate_only)],
+    [t('Image review estimate'), cny(total.judge_estimate_cny)],
+    [t('Incomplete rounds'), number(total.incomplete_rounds)],
+    [t('Pending'), number(total.pending)],
+    [t('Estimated total'), cny(total.known_estimate_cny)],
+  ]
+  return (
+    <div className='space-y-3 text-sm'>
+      <div className='text-muted-foreground text-xs'>
+        {data.date} · {t('As of')} {clock(Date.parse(data.until_exclusive))} ·{' '}
+        {t('Beijing time')}
+      </div>
+      <dl className='divide-y'>
+        {rows.map(([label, value]) => (
+          <div key={label} className='flex flex-wrap justify-between gap-2 py-2'>
+            <dt>{label}</dt>
+            <dd className='font-medium tabular-nums'>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {total.incomplete_rounds > 0 && (
+        <Alert>
+          <AlertDescription>
+            {t('Some usage or cost data is missing.')}
+          </AlertDescription>
+        </Alert>
+      )}
+    </div>
+  )
+}
