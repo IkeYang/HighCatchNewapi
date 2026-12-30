@@ -1,0 +1,36 @@
+[Unit]
+Description=HighCatch V7 dedicated read-only quality forward
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=hcv7link
+Group=hcv7link
+Slice=hcv7.slice
+UMask=0077
+ExecStart=/usr/bin/ssh -F /etc/highcatch-v7/ssh_config -NT quality-reader
+Restart=always
+RestartSec=35s
+TimeoutStopSec=8s
+MemoryMax=48M
+TasksMax=6
+Nice=10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=10
+
+[Install]
+WantedBy=multi-user.target

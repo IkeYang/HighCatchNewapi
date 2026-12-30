@@ -1,0 +1,170 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it } from 'vitest'
+
+import { Timeline } from '../Timeline'
+import type { Lane, Snapshot, Replay } from '../types'
+
+const stamp = Date.UTC(2026, 0, 1, 2)
+const data: Snapshot = {
+  data_id: 'locked',
+  source: 'monitor',
+  version: 1,
+  synced_ms: stamp,
+  from_ms: stamp,
+  to_ms: stamp + 3600000,
+  dual_cadence: true,
+  duplicates: 0,
+  unmapped: 1,
+  valid: 2,
+  unknown: 0,
+  gaps: ['missing_session'],
+  accounts: [
+    {
+      id: 'A',
+      channel_id: 1,
+      account_id: 'A',
+      actual_model: 'Model',
+      historical: false,
+    },
+  ],
+}
+
+function draw(
+  estimate = false,
+  interval = 600000,
+  location?: Snapshot['location']
+) {
+  const user = userEvent.setup()
+  const result: Replay = {
+    seq: 1,
+    data_id: 'locked',
+    digest: 'sample',
+    gaps: ['missing_session'],
+    rows: [100, 100, 0].map((x, i) => {
+      const point = {
+        x,
+        h: x,
+        mode: x === 0 ? 'stop' : 'live',
+        why: 'normal',
+        fast: 0,
+        bad: 0,
+        good: 0,
+        entered: x === 0,
+      }
+      const lane: Lane = {
+        id: 'A',
+        in_monitoring_window: true,
+        sent: 0,
+        total: -1,
+        observed: i !== 1,
+        fp_observed: true,
+        fingerprint: i === 0,
+        current: estimate ? { ...point, p: 100 } : point,
+        adjusted: estimate ? { ...point, p: 100 } : point,
+      }
+      return { at: stamp + i * interval, lanes: [lane] }
+    }),
+  }
+  render(
+    <Timeline
+      data={
+        estimate
+          ? { ...data, source: 'lab_estimate', synced_ms: stamp + 1800000 }
+          : { ...data, location }
+      }
+      result={result}
+      focus='A'
+      zone='Asia/Shanghai'
+      example={false}
+    />
+  )
+  return user
+}
+it('jumps to fingerprint warnings and then to a dual score without implying that a session was switched', async () => {
+  const user = draw()
+  const jump = screen.getByRole('button', { name: 'Next anomaly' })
+  await user.click(jump)
+  expect(screen.getByText(/#2 ·/)).toHaveTextContent('10:10:00')
+  await user.click(screen.getByRole('button', { name: 'Next Pelican probe' }))
+  expect(screen.getByText(/#3 ·/)).toHaveTextContent('10:20:00')
+  expect(jump).toBeDisabled()
+  expect(screen.getByText(/Confirmed rebindings/)).toHaveTextContent('Unknown')
+})
+it('explains why the share chart is empty without pretending an unknown share is zero', async () => {
+  const user = draw()
+  await user.click(screen.getByRole('combobox', { name: 'Chart metric' }))
+  await user.click(await screen.findByRole('option', { name: 'Target share' }))
+  expect(
+    await screen.findByText(
+      'Missing plan. Historical shares cannot be reconstructed.'
+    )
+  ).toBeVisible()
+})
+
+it('seeks to the end and returns to the first row without reloading the data', async () => {
+  const user = draw()
+  const last = screen.getByRole('button', { name: 'Last round' })
+  await user.click(last)
+  expect(last).toBeDisabled()
+  expect(screen.getByText(/#3 ·/)).toHaveTextContent('10:20:00')
+  await user.click(screen.getByRole('button', { name: 'First round' }))
+  expect(screen.getByRole('button', { name: 'Previous round' })).toBeDisabled()
+  expect(screen.getByText(/#1 ·/)).toHaveTextContent('10:00:00')
+})
+
+it('displays the equal-baseline time coverage and separates modeled exposure from session evidence', async () => {
+  draw(true)
+  expect(screen.getByText('Comparable time')).toBeVisible()
+  expect(
+    screen.getByText('Average target share during low scores')
+  ).toBeVisible()
+  expect(screen.getByText('Largest target shift (pp)')).toBeVisible()
+  expect(screen.getByText(/Confirmed rebindings/)).toHaveTextContent('Unknown')
+})
+
+it('can inspect one hour around a moving cursor and return to the entire frozen trace', async () => {
+  const user = draw(false, 3600000)
+  await user.click(screen.getByRole('button', { name: 'Zoom to one hour' }))
+  expect(screen.getByText(/10:00:00 — .*11:00:00/)).toHaveTextContent(
+    '2 / 3 Timeline points'
+  )
+  await user.click(screen.getByRole('button', { name: 'Last round' }))
+  expect(screen.getByText(/11:00:00 — .*12:00:00/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Full timeline' }))
+  expect(screen.getByText(/10:00:00 — .*12:00:00/)).toBeVisible()
+  expect(screen.getByText(/#3 ·/)).toHaveTextContent('12:00:00')
+})
+
+it('does not imply a real migration was scheduled in an unbound monitor simulation', () => {
+  draw()
+  expect(screen.getByText(/Pending migration/)).toHaveTextContent(
+    'Pending migration Unknown'
+  )
+  expect(screen.queryByText(/Paused · pending migration/)).toBeNull()
+  expect(screen.getByText(/Simulated pause/)).toBeVisible()
+})
+
+it('starts at the verified Pelican row when opened from monitoring', () => {
+  draw(false, 600000, { id: 'A', at: stamp + 1200000 })
+  expect(screen.getByText(/#3 ·/)).toHaveTextContent('10:20:00')
+  expect(screen.getByRole('button', { name: 'Last round' })).toBeDisabled()
+})

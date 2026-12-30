@@ -22,17 +22,27 @@ import { SkipToMain } from '@/components/skip-to-main'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
+import { useStatus } from '@/hooks/use-status'
 import { getCookie } from '@/lib/cookies'
 import { cn } from '@/lib/utils'
 
 import { AppHeader } from './app-header'
 import { AppSidebar } from './app-sidebar'
+import { QualityLabLayout } from './quality-lab-layout'
 
 type AuthenticatedLayoutProps = {
   children?: React.ReactNode
 }
 
 export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
+  const { status } = useStatus()
+  if (status?.quality_lab) {
+    return (
+      <QualityLabLayout version={status.version}>
+        {props.children}
+      </QualityLabLayout>
+    )
+  }
   const defaultOpen = getCookie('sidebar_state') !== 'false'
 
   return (

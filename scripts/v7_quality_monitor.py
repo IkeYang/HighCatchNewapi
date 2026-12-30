@@ -9,12 +9,14 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import socketserver
 import stat
 import threading
+import time
 
 import dmit_quality as quality
-from v7_quality_history import PROBE, require
+from v7_quality_history import PROBE, read_credential, require
 
 SAMPLE = Path(__file__).with_name("testdata") / "dmit_quality_sample.json"
 POLICIES = ("pelican-final-v2", "pelican80-fp20-v1", "continuous")
@@ -56,7 +58,7 @@ def public_row(row, now):
     out.update(status=choice(row.get("status"), ("ok", "missing", "stale"), "unknown"),
                mode=choice(row.get("mode"), ("normal", "alert", "review", "watch"), "unknown"),
                policy_version=choice(row.get("policy_version"), POLICIES),
-               active=bool(row.get("active")), alert=row.get("alert") is True,
+               active=bool(row.get("active")), alert=row.get("alert") is True or row.get("mode") == "alert",
                in_monitoring_window=window if type(window) is bool else None,
                rate_change=rate_change(row.get("rate_change"), now),
                rate_valid_until=iso(row["billing"]["valid_until"]) if row["rate"] is not None else None)
@@ -94,7 +96,8 @@ def monitor_summary(token, sample=None):
 def current_probe(token, probe, image):
     # Re-check current membership before exposing any detail or PNG. A browser
     # cannot use a guessed UUID to query old or unrelated credentials.
-    _, rows = quality.snapshot(token)
+    deadline = time.monotonic() + 12
+    _, rows = quality.snapshot(token, deadline=deadline)
     matches = [row for row in rows if probe in (row.get("probe_id"), row.get("fingerprint_probe_id"))]
     if len(matches) != 1:
         raise quality.SourceError(409)
@@ -102,7 +105,7 @@ def current_probe(token, probe, image):
     dual = probe == row.get("probe_id")
     if image and not dual:
         raise quality.SourceError(404)
-    job = quality.fetch(token, "probes/" + probe)
+    job = quality.fetch(token, "probes/" + probe, deadline=deadline)
     detail = job["detail"]
     fields = ("probe_id", "channel_id", "actual_model", "credential_revision")
     for key, alias, expected in zip(fields, ("id", "cid", "model", "rev"), (probe, *quality.row_key(row))):
@@ -115,7 +118,7 @@ def current_probe(token, probe, image):
     if image:
         if not has_image:
             raise quality.SourceError(404)
-        return quality.fetch(token, "images/" + probe)
+        return quality.fetch(token, "images/" + probe, deadline=deadline)
     # A later standalone fingerprint must not be shown as the fingerprint of an
     # older dual test. Only use fallbacks belonging to this exact probe.
     fp = row.get("fingerprint") if probe == row.get("fingerprint_probe_id") else None
@@ -176,14 +179,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-class MonitorServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+class MonitorServer(socketserver.ThreadingMixIn, getattr(socketserver, "UnixStreamServer", socketserver.TCPServer)):
     daemon_threads = True
 
     def __init__(self, path, credential, sample):
         self.credential = credential
         self.sample = sample
         self.slots = threading.BoundedSemaphore(4)
-        super().__init__(str(path), Handler)
+        if not hasattr(socketserver, "UnixStreamServer"):
+            raise RuntimeError("Unix sockets required")
+        super().__init__(str(path), Handler, bind_and_activate=path is not None)
+        if path is None:
+            self.socket.close()
+            self.socket = socket.socket(fileno=3)
+            require(self.socket.family == socket.AF_UNIX and self.socket.type == socket.SOCK_STREAM
+                    and self.socket.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN), "invalid_listener")
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -206,6 +216,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true", help="仅使用随包冻结样例，禁用外部读取")
     parser.add_argument("--socket", type=Path, help="私有目录内的绝对路径")
+    parser.add_argument("--systemd", action="store_true", help="Receive a single private Unix listener from systemd")
     args = parser.parse_args()
     sample, credential = None, None
     if args.demo:
@@ -215,10 +226,17 @@ def main():
             print(json.dumps(monitor_summary(None, sample), ensure_ascii=False, indent=2))
             return
     else:
-        credential = os.getenv("QUALITY_READ_TOKEN")
+        credential = read_credential()
         if not re.fullmatch(r"[!-~]{1,4096}", credential or ""):
             parser.error("请单独向读取进程安全注入只读凭据。")
     path = args.socket
+    if args.systemd:
+        if (path or args.demo or os.getenv("LISTEN_FDS") != "1"
+                or os.getenv("LISTEN_PID") != str(os.getpid())):
+            parser.error("需要唯一的 systemd 私有套接字")
+        with MonitorServer(None, credential, None) as server:
+            server.serve_forever()
+        return
     if not path or not path.is_absolute() or not path.parent.is_dir():
         parser.error("请指定已创建的私有目录内的套接字绝对路径。")
     directory = path.parent.stat()

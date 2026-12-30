@@ -40,6 +40,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useStatus } from '@/hooks/use-status'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -61,6 +62,7 @@ import { selectable, type SourceSnapshot } from './types'
 const QualityDesk = lazy(() => import('../quality/QualityDesk'))
 
 export function SourceGroup() {
+  const { status } = useStatus()
   const { pool } = Route.useParams()
   const { tab, model, channel } = Route.useSearch()
   const navigate = Route.useNavigate()
@@ -69,6 +71,7 @@ export function SourceGroup() {
   if (!id || !user) return null
   return (
     <GroupDesk
+      lab={status?.quality_lab}
       key={`${id}-${user.id}`}
       id={id}
       userId={user.id}
@@ -91,6 +94,7 @@ export function SourceGroup() {
 }
 
 export function GroupDesk(props: {
+  lab?: boolean
   id: PoolId
   userId: number
   tab?: 'inputs' | 'replay' | 'allocation' | 'quality'
@@ -118,7 +122,8 @@ export function GroupDesk(props: {
   const detail = useQuery({
     queryKey: ['scheduler', props.userId, 'v7', props.id, 'group-desk'],
     queryFn: ({ signal }) => read<Pool>(path, signal),
-    refetchInterval: tab === 'inputs' || tab === 'allocation' ? 15000 : false,
+    refetchInterval:
+      !props.lab && (tab === 'inputs' || tab === 'allocation') ? 15000 : false,
     refetchIntervalInBackground: false,
     retry: false,
     meta: { errorToast: false },
@@ -144,6 +149,31 @@ export function GroupDesk(props: {
     !source.isPending &&
     !detail.isError
   )
+  if (props.lab) {
+    if (detail.isPending) {
+      return <LoadingState message={t('Loading scheduler...')} />
+    }
+    if (!group) {
+      return (
+        <ErrorState
+          title={t('Failed to load scheduler')}
+          onRetry={() => void detail.refetch()}
+        />
+      )
+    }
+    return (
+      <Suspense fallback={<LoadingState message={t('Loading scheduler...')} />}>
+        <QualityDesk
+          lab
+          pool={group}
+          userId={props.userId}
+          initialModel={props.model}
+          channel={props.channel}
+          disabled={!props.sensitive || detail.isError}
+        />
+      </Suspense>
+    )
+  }
   const entries = group?.catalog ?? []
   const pending = current?.accounts.filter(selectable).length
   const liveModels = Object.values(group?.effective_modes ?? {}).filter(

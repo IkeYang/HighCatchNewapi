@@ -47,6 +47,11 @@ export type Reading = {
   rate_change: { from: number; to: number; observed_at: string } | null
 }
 
+export type MonitorReplay = {
+  models: string[]
+  jump: (model: string, probe: string) => void
+}
+
 export type MonitorSummary = {
   demo: boolean
   as_of: string
@@ -96,6 +101,23 @@ export function validScore(row: Reading, now: number) {
     return null
   }
   return score
+}
+
+export function priority(row: Reading, now: number) {
+  if (row.mode === 'review') return 0
+  if (row.mode === 'alert' || row.alert) return 1
+  if (
+    row.mode === 'watch' ||
+    row.fingerprint === 'alert' ||
+    row.pelican === 'alert' ||
+    validScore(row, now) === 0
+  ) {
+    return 2
+  }
+  if (row.in_monitoring_window !== false && validScore(row, now) == null) {
+    return 3
+  }
+  return 4
 }
 
 export function effectiveRate(row: Reading, now: number) {

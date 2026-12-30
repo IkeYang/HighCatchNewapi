@@ -44,6 +44,9 @@ export function useText(zone = 'Asia/Shanghai') {
   const pct = (n?: number) => (n == null ? '—' : `${decimal(n)}%`)
   const labels: Record<string, string> = {
     synthetic: t('Synthetic exercise'),
+    lab_estimate: t('Equal baseline estimate'),
+    monitor: t('DMIT monitoring history'),
+    archive: t('Five-minute archive'),
     dmit_v2: t('DMIT v2 history'),
     estimate: t('Real probes with the current V7 baseline estimate'),
     unconfigured: t('History reader not configured'),

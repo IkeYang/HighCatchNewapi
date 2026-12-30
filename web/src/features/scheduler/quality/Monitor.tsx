@@ -16,36 +16,54 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  Activity,
+  BellRing,
+  Boxes,
+  CircleCheckBig,
+  CircleDollarSign,
+  ListFilter,
+  History as HistoryIcon,
+  Network,
+  RefreshCw,
+  ScanEye,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  StaticDataTable,
-  type StaticDataTableColumn,
-} from '@/components/data-table'
+import type { StaticDataTableColumn } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 
-import { Pager } from '../pools/Fields'
+import { Pager, Pick } from '../pools/Fields'
 import { usePoolText } from '../pools/labels'
 import {
   effectiveRate,
+  priority,
   probeId,
   useMonitorData,
   validScore,
   type MonitorSummary,
+  type MonitorReplay,
   type ProbeKind,
   type Reading,
 } from './monitor-data'
 import { Costs, MonitorError, OutcomeText, Probe } from './MonitorDetails'
+import { QualityTable } from './QualityTable'
 import { useText } from './use-text'
+
+type StatusFilter = 'valid' | 'alerts' | 'review' | 'running' | 'attention'
 
 type Selection = 'costs' | { id: string; kind: ProbeKind }
 
-export default function Monitor(props: { userId: number }) {
+export default function Monitor(props: {
+  userId: number
+  replay?: MonitorReplay
+}) {
   const query = useMonitorData<MonitorSummary>(props.userId, '/summary')
   const [reloading, setReloading] = useState(false)
   if (query.isPending || reloading) return <LoadingState />
@@ -57,6 +75,7 @@ export default function Monitor(props: { userId: number }) {
   return (
     <Snapshot
       userId={props.userId}
+      replay={props.replay}
       data={query.data}
       busy={query.isFetching}
       refresh={() => void query.refetch()}
@@ -96,7 +115,11 @@ function useSnapshotTime(data: MonitorSummary) {
   return now
 }
 
-function Conclusion(props: { row: Reading; score: number | null }) {
+function Conclusion(props: {
+  row: Reading
+  score: number | null
+  now: number
+}) {
   const { t } = useTranslation()
   const { number } = useText()
   const row = props.row
@@ -106,6 +129,15 @@ function Conclusion(props: { row: Reading; score: number | null }) {
   const watch = row.mode === 'watch' || row.fingerprint === 'alert'
   const legacy = row.policy_version === 'pelican80-fp20-v1'
   const final = row.policy_version === 'pelican-final-v2'
+  let missing = t('Missing')
+  if (
+    row.status === 'stale' ||
+    Date.parse(row.valid_until ?? '') <= props.now
+  ) {
+    missing = t('Expired')
+  } else if (row.score != null || !['ok', 'missing'].includes(row.status)) {
+    missing = t('Invalid')
+  }
   let label = t('Check result')
   if (legacy) label = t('Historical score')
   if (final && score === 1 && row.pelican === 'pass') {
@@ -122,7 +154,9 @@ function Conclusion(props: { row: Reading; score: number | null }) {
         <Badge variant='warning'>{t('Under observation')}</Badge>
       )}
       {score == null ? (
-        <span className='text-muted-foreground'>{t('No valid score')}</span>
+        <div className='text-muted-foreground'>
+          <span>{t('No valid score')}</span> · <span>{missing}</span>
+        </div>
       ) : (
         <span className={score === 0 ? 'text-destructive font-medium' : ''}>
           {label} · {number(score)}
@@ -140,6 +174,7 @@ function Conclusion(props: { row: Reading; score: number | null }) {
 
 function Snapshot(props: {
   userId: number
+  replay?: MonitorReplay
   data: MonitorSummary
   busy: boolean
   refresh: () => void
@@ -152,17 +187,99 @@ function Snapshot(props: {
   const now = useSnapshotTime(data)
   const [selected, select] = useState<Selection>()
   const [page, setPage] = useState(0)
-  const lastPage = Math.max(0, Math.ceil(data.scores.length / 12) - 1)
+  const [upstream, setUpstream] = useState('*')
+  const [model, setModel] = useState('*')
+  const [filter, setFilter] = useState<StatusFilter>()
+  function toggle(next: StatusFilter) {
+    setFilter(filter === next ? undefined : next)
+    setPage(0)
+  }
+  function matches(row: Reading) {
+    switch (filter) {
+      case 'alerts':
+        return row.alert || row.mode === 'alert'
+      case 'review':
+        return row.mode === 'review'
+      case 'valid':
+        return validScore(row, now) != null
+      case 'running':
+        return row.active
+      case 'attention':
+        return priority(row, now) < 4
+      default:
+        return true
+    }
+  }
+  const channels = new Map(
+    data.scores.map((r) => [String(r.channel_id), r.name])
+  )
+  const models = new Set(data.scores.map((r) => r.actual_model))
+  const visible = data.scores
+    .filter(
+      (r) =>
+        (upstream === '*' || String(r.channel_id) === upstream) &&
+        (model === '*' || r.actual_model === model) &&
+        matches(r)
+    )
+    .sort((a, b) => priority(a, now) - priority(b, now))
+  const lastPage = Math.max(0, Math.ceil(visible.length / 12) - 1)
+  function clearFilters() {
+    setModel('*')
+    setUpstream('*')
+    setFilter(undefined)
+    setPage(0)
+  }
   const currentPage = Math.min(page, lastPage)
   const valid = data.scores.filter((row) => validScore(row, now) != null).length
   const costs = t('Today’s monitoring costs')
   const labels = { fingerprint: t('Fingerprint'), pelican: t('Pelican') }
+  const reviews = data.scores.filter((r) => r.mode === 'review').length
   const stats = [
-    [t('All monitored channels'), number(data.channels)],
-    [t('Valid combinations'), `${number(valid)} / ${number(data.combinations)}`],
-    [t('Open alerts'), number(data.open_alerts)],
-    [t('Tests in progress'), number(data.in_progress)],
-  ]
+    {
+      label: t('All monitored channels'),
+      value: number(data.channels),
+      icon: Network,
+      color: 'text-primary',
+    },
+    {
+      label: t('Models'),
+      value: number(models.size),
+      icon: Boxes,
+      color: 'text-primary',
+    },
+    {
+      label: t('Valid combinations'),
+      value: `${number(valid)} / ${number(data.combinations)}`,
+      icon: CircleCheckBig,
+      color: valid
+        ? 'text-teal-700 dark:text-teal-400'
+        : 'text-muted-foreground',
+      key: 'valid',
+    },
+    {
+      label: t('Open alerts'),
+      value: number(data.open_alerts),
+      icon: BellRing,
+      color: data.open_alerts ? 'text-destructive' : 'text-muted-foreground',
+      key: 'alerts',
+    },
+    {
+      label: t('Pending reviews'),
+      value: number(reviews),
+      icon: ScanEye,
+      color: reviews
+        ? 'text-amber-700 dark:text-amber-400'
+        : 'text-muted-foreground',
+      key: 'review',
+    },
+    {
+      label: t('Tests in progress'),
+      value: number(data.in_progress),
+      icon: Activity,
+      color: data.in_progress ? 'text-primary' : 'text-muted-foreground',
+      key: 'running',
+    },
+  ] as const
 
   function testColumn(kind: ProbeKind): StaticDataTableColumn<Reading> {
     return {
@@ -189,8 +306,11 @@ function Snapshot(props: {
               <OutcomeText value={row[kind]} />
             </Button>
             <div>{clock(Date.parse(time ?? ''))}</div>
-            <div className='text-muted-foreground'>
-              {t('Next check')} · {clock(Date.parse(next ?? ''))}
+            <div className='text-muted-foreground' data-table-text='secondary'>
+              {t('Next check')} ·{' '}
+              <span className='inline-block'>
+                {clock(Date.parse(next ?? ''))}
+              </span>
             </div>
           </div>
         )
@@ -202,7 +322,7 @@ function Snapshot(props: {
       id: 'upstream',
       header: t('Upstream and actual model'),
       cell: (row) => (
-        <div className='max-w-56 min-w-32 break-all whitespace-normal'>
+        <div className='max-w-56 break-words whitespace-normal'>
           <strong>{row.name}</strong> #{row.channel_id}
           <div className='text-muted-foreground text-xs'>
             {row.actual_model}
@@ -213,7 +333,9 @@ function Snapshot(props: {
     {
       id: 'result',
       header: t('Result'),
-      cell: (row) => <Conclusion row={row} score={validScore(row, now)} />,
+      cell: (row) => (
+        <Conclusion row={row} score={validScore(row, now)} now={now} />
+      ),
     },
     testColumn('fingerprint'),
     testColumn('pelican'),
@@ -223,6 +345,7 @@ function Snapshot(props: {
       cell: (row) => {
         const current = effectiveRate(row, now)
         const change = row.rate_change
+        const dual = probeId(row, 'pelican')
         return (
           <div className='space-y-1'>
             <div>{current == null ? t('Unknown') : rate(current)}</div>
@@ -231,6 +354,26 @@ function Snapshot(props: {
                 {rate(change.from)} → {rate(change.to)}
                 <div>{clock(Date.parse(change.observed_at))}</div>
               </div>
+            )}
+            {props.replay && !data.demo && (
+              <Button
+                size='xs'
+                variant='link'
+                className='text-primary w-fit gap-1 px-0'
+                disabled={
+                  !dual || !props.replay.models.includes(row.actual_model)
+                }
+                onClick={() => {
+                  if (dual) props.replay?.jump(row.actual_model, dual)
+                }}
+              >
+                <HistoryIcon aria-hidden='true' className='size-3.5' />
+                {t('Replay this round')}
+                <span className='sr-only'>
+                  {' '}
+                  · {row.name} · {row.actual_model}
+                </span>
+              </Button>
             )}
           </div>
         )
@@ -243,14 +386,57 @@ function Snapshot(props: {
     data.scores.find((row) => probeId(row, selected.kind) === selected.id)
   return (
     <div className='space-y-3 py-1 tabular-nums'>
-      <dl className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
-        {stats.map(([label, value]) => (
-          <div key={label} className='bg-muted/50 rounded-lg p-3'>
-            <dt className='text-muted-foreground text-xs'>{label}</dt>
-            <dd className='text-lg font-semibold'>{value}</dd>
-          </div>
-        ))}
-      </dl>
+      <div className='grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6'>
+        {stats.map((stat) => {
+          const Icon = stat.icon
+          const key = 'key' in stat ? stat.key : undefined
+          const inner = (
+            <>
+              <span className='text-muted-foreground flex w-full items-center gap-1.5 text-xs leading-4'>
+                <Icon
+                  aria-hidden='true'
+                  className={cn('size-4 shrink-0', stat.color)}
+                />
+                {stat.label}
+                {key && (
+                  <ListFilter
+                    aria-hidden='true'
+                    className='ms-auto hidden size-3 opacity-65 sm:block'
+                  />
+                )}
+              </span>
+              <span
+                className={cn(
+                  'text-xl font-semibold tracking-tight',
+                  key && stat.color !== 'text-muted-foreground' && stat.color
+                )}
+              >
+                {stat.value}
+              </span>
+            </>
+          )
+          const base =
+            'bg-muted/40 flex h-auto min-w-0 flex-col items-start justify-between gap-1.5 rounded-lg border border-transparent p-3 text-start font-medium whitespace-normal sm:p-4'
+          return key ? (
+            <Button
+              key={key}
+              variant='ghost'
+              className={cn(
+                base,
+                'hover:border-border aria-pressed:border-primary/60 aria-pressed:bg-primary/5'
+              )}
+              aria-pressed={filter === key}
+              onClick={() => toggle(key)}
+            >
+              {inner}
+            </Button>
+          ) : (
+            <div key={stat.label} className={base}>
+              {inner}
+            </div>
+          )
+        })}
+      </div>
       <div className='flex flex-wrap items-center gap-2 text-xs'>
         {data.demo && <Badge variant='warning'>{t('Offline demo')}</Badge>}
         {data.in_monitoring_window === false && (
@@ -265,7 +451,7 @@ function Snapshot(props: {
           disabled={data.demo}
           onClick={() => select('costs')}
         >
-          {costs}
+          <CircleDollarSign aria-hidden='true' /> {costs}
         </Button>
         <Button
           variant='outline'
@@ -273,6 +459,10 @@ function Snapshot(props: {
           disabled={props.busy}
           onClick={props.refresh}
         >
+          <RefreshCw
+            aria-hidden='true'
+            className={props.busy ? 'animate-spin' : undefined}
+          />{' '}
           {t('Refresh')}
         </Button>
       </div>
@@ -282,16 +472,68 @@ function Snapshot(props: {
           'Fingerprints every 10 min, Pelican every 30 min. Fingerprints alone cannot identify the model.'
         )}
       </p>
-      <StaticDataTable
+      <div className='grid min-w-0 grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]'>
+        <Pick
+          compact
+          label={t('Upstream')}
+          value={upstream}
+          onChange={(v) => {
+            setUpstream(v)
+            setPage(0)
+          }}
+          items={[
+            { value: '*', label: t('All upstreams') },
+            ...Array.from(channels, ([value, name]) => ({
+              value,
+              label: `${name} · #${value}`,
+            })),
+          ]}
+        />
+        <Pick
+          compact
+          label={t('Actual Model')}
+          value={model}
+          onChange={(v) => {
+            setModel(v)
+            setPage(0)
+          }}
+          items={[
+            { value: '*', label: t('All models') },
+            ...Array.from(models, (value) => ({ value, label: value })),
+          ]}
+        />
+        <Button
+          variant={filter === 'attention' ? 'default' : 'outline'}
+          aria-pressed={filter === 'attention'}
+          onClick={() => toggle('attention')}
+        >
+          <BellRing aria-hidden='true' />
+          {t('Needs attention')}
+        </Button>
+        <Button
+          variant='ghost'
+          disabled={!filter && upstream === '*' && model === '*'}
+          onClick={clearFilters}
+        >
+          {t('Clear filters')}
+        </Button>
+      </div>
+      <QualityTable
+        layout='monitor'
         columns={columns}
-        data={data.scores.slice(currentPage * 12, (currentPage + 1) * 12)}
+        data={visible.slice(currentPage * 12, (currentPage + 1) * 12)}
         getRowKey={(row) => `${row.channel_id}:${row.actual_model}`}
-        emptyContent={<EmptyState className='min-h-24' />}
+        emptyContent={
+          <EmptyState
+            title={data.scores.length ? t('No matches') : undefined}
+            className='min-h-24'
+          />
+        }
       />
       <Pager
         page={currentPage}
         size={12}
-        total={data.scores.length}
+        total={visible.length}
         onChange={setPage}
       />
       {!data.demo && selected && (selected === 'costs' || active) && (

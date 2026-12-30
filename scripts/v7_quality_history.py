@@ -5,6 +5,7 @@ import contextlib
 import datetime as dt
 import decimal
 import getpass
+import heapq
 import http.client
 import json
 import math
@@ -17,6 +18,7 @@ import stat
 import tempfile
 import threading
 import time
+import uuid
 from urllib.parse import urlencode
 import warnings
 import zlib
@@ -31,6 +33,37 @@ SCORES = {0: 0, decimal.Decimal("0.2"): 20, decimal.Decimal("0.8"): 80, 1: 100}
 
 class Invalid(ValueError):
     """Only constant, safe-to-log reasons are passed to this exception."""
+
+
+def read_credential():
+    # systemd mounts a private, read-only credential only in reader services.
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    if directory:
+        return (Path(directory) / "quality.read").read_text(encoding="ascii").strip()
+    return os.environ.pop("QUALITY_READ_TOKEN", "")
+
+
+def check_tunnel(conn):
+    """Check the connected peer, not an earlier listener that may have gone away."""
+    user = os.environ.get("QUALITY_TUNNEL_USER")
+    if not user:
+        return
+    import pwd
+    uid = pwd.getpwnam(user).pw_uid
+    conn.connect()
+    client = "0100007F:%04X" % conn.sock.getsockname()[1]
+    # connect() can complete while the peer is still in the accept queue.
+    # Wait only on that same socket and never send a header before ownership
+    # is confirmed. A different listener cannot inherit this connection.
+    for delay in (0, .01, .04, .12):
+        if delay:
+            time.sleep(delay)
+        with open("/proc/net/tcp", encoding="ascii") as table:
+            for line in table:
+                parts = line.split()
+                if parts[1:4] == ["0100007F:105A", client, "01"] and int(parts[7]) == uid:
+                    return
+    raise Invalid("unverified_forward")
 
 
 def require(ok, reason):
@@ -111,6 +144,7 @@ class Reader:
         require(remaining > 0, "sync_timeout")
         conn = http.client.HTTPConnection("127.0.0.1", 4186, timeout=min(6, remaining))
         try:
+            check_tunnel(conn)
             conn.request("GET" if body is None else "POST", path, body=body, headers=headers)
             self.active_socket = conn.sock
             require(time.monotonic() < self.deadline, "sync_timeout")
@@ -235,8 +269,12 @@ def job_detail(row, key):
 def replay_flags(row):
     # Lack of a historic flag must not be interpreted as an all-clear.
     flags = {k: row[k] for k in ("alert", "in_monitoring_window") if type(row.get(k)) is bool}
+    if row.get("mode") == "alert":
+        # An explicit warning wins over an absent or inconsistent boolean.
+        flags["alert"] = True
     if row.get("mode") in ("normal", "watch", "alert", "review"):
         flags["review"] = row["mode"] == "review"
+        flags["watch"] = row["mode"] == "watch"
     return flags
 
 
@@ -255,7 +293,7 @@ def replay_state(db, stream, row, stamp, stats):
                               ORDER BY observed DESC LIMIT 1""", (stream,)).fetchone()
     if previous:
         old = json.loads(previous[0])
-        if all(old.get(k) == flags.get(k) for k in ("alert", "review", "in_monitoring_window", "for_probe_id")):
+        if all(old.get(k) == flags.get(k) for k in ("alert", "review", "watch", "in_monitoring_window", "for_probe_id")):
             return
     store(db, stream, dict(flags, probe_id=f"state-{stamp}", scope="state", status="unknown",
                            observed_ms=stamp, available_ms=stamp, valid_until_ms=0), stats)
@@ -332,8 +370,11 @@ def observation(row, key, start, end, now, replay=False):
     fact = dict(probe_id=probe, observed_ms=observed, available_ms=available,
                 valid_until_ms=until, status="unknown")
     if replay:
-        if row.get("fingerprint_probe_id") in (None, probe) and row.get("fingerprint_at") is not None:
-            fp_at = milliseconds(row["fingerprint_at"])
+        fp_stamp = row.get("fingerprint_at")
+        if fp_stamp is None and isinstance(detail.get("fp"), dict):
+            fp_stamp = detail["fp"].get("observed")
+        if row.get("fingerprint_probe_id") in (None, probe) and fp_stamp is not None:
+            fp_at = milliseconds(fp_stamp)
             require(fp_at <= now, "invalid_time")
             if fp_at != observed:
                 fact["fp_ms"] = fp_at
@@ -482,10 +523,61 @@ def repair_gap(db, stream, cutoff, start, end):
     return gap
 
 
+def monitor_bindings(db, keys, accounts, cutoff, end):
+    """One lab alias per exact DMIT identity. Never infer a production account or pool."""
+    db.execute("DELETE FROM cohort WHERE stop>0 AND stop<=?", (cutoff,))
+    active = set()
+    for stream, start in db.execute("SELECT stream,start FROM cohort WHERE stop=0").fetchall():
+        channel, model, revision, account = json.loads(stream)
+        key = channel, model, revision
+        if key in keys:
+            require(accounts.get(key) == account, "account_mismatch")
+            active.add(key)
+            continue
+        # Last verified coverage is a conservative boundary, not a claim
+        # about when the upstream actually switched credentials.
+        last = db.execute("SELECT stop FROM coverage WHERE stream=?", (stream,)).fetchone()
+        stop = last[0] if last else end
+        require(start < stop <= end, "invalid_interval")
+        db.execute("UPDATE cohort SET stop=? WHERE stream=? AND stop=0", (stop, stream))
+    for key in sorted(keys - active):
+        channel, model, revision = key
+        prior = db.execute("SELECT max(stop) FROM cohort WHERE remote=? AND model=?", (channel, model)).fetchone()[0]
+        stream = json.dumps((*key, accounts.get(key)), separators=(",", ":"))
+        alias = uuid.uuid4().hex
+        db.execute("INSERT INTO cohort VALUES(?,?,?,?,?,?)",
+                   (stream, channel, model, prior or end-8*DAY, 0, alias))
+    mapping, expected = {}, {}
+    for rowid, stream, start, stop, alias in db.execute("SELECT rowid,stream,start,stop,alias FROM cohort"):
+        channel, model, revision, account = json.loads(stream)
+        key = channel, model, revision
+        require(expected.setdefault(key, account) == account, "account_mismatch")
+        # One copy of the real stream is shared by all three simulations.
+        # 'monitor' is never a dispatch pool.
+        mapping.setdefault(key, []).append(dict(pool_id="monitor", model=model, actual_model=model,
+            channel_id=1_000_000_000+rowid, account_id=f"DMIT-{channel}-{alias[:6]}", credential_revision=alias,
+            binding_version="1", from_ms=start, until_ms=stop))
+    require(sum(map(len, mapping.values())) <= 2048, "invalid_bindings")
+    return mapping, expected
+
+
+def event_stream(db, entry, stream, start, stop):
+    # The body is canonical JSON produced by store(). Stream from the covering
+    # index instead of allocating and re-encoding every fact on every poll.
+    prefix = json.dumps(entry, separators=(",", ":"), ensure_ascii=False)[:-1] + ',"seen_ms":'
+    rows = db.execute("""SELECT observed,probe,seen,body FROM evidence
+                         WHERE stream=? AND observed>=? AND observed<? ORDER BY observed,probe""",
+                      (stream, start, stop))
+    for observed, probe, seen, raw in rows:
+        require(raw.startswith("{") and raw.endswith("}"), "invalid_evidence")
+        yield (observed, probe, entry["channel_id"], entry["model"]), prefix + str(seen) + "," + raw[1:]
+
+
 def collect(reader, db, bindings_and_accounts, end, days, backfill, check, replay=False):
     # The SQLite sidecar contains no application tables. One writer owns the entire sync.
     catalog = reader.request("channels")
-    mapping, expected_accounts = bindings_and_accounts
+    cohort = bindings_and_accounts is None
+    mapping, expected_accounts = bindings_and_accounts or ({}, {})
     rows = catalog["channels"]
     require(isinstance(rows, list) and len(rows) <= 2048 and not catalog.get("next_cursor")
             and not any(catalog.get(field) for field in ("partial", "has_more", "truncated")), "invalid_catalog")
@@ -519,11 +611,16 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check, repla
         batch_ms = time.time_ns() // 10**6
         end = batch_ms + 1  # Half-open snapshot including this batch read.
     cutoff = end - days * DAY
-    db.execute("DELETE FROM evidence WHERE observed < ?", (cutoff,))
+    if cohort:
+        require(len(rows) == len({row["channel_id"] for row in rows}), "ambiguous_catalog")
+        mapping, expected_accounts = monitor_bindings(db, keys, accounts, cutoff, end)
+    removed = db.execute("DELETE FROM evidence WHERE observed < ?", (cutoff,)).rowcount
     db.execute("DELETE FROM coverage WHERE stop < ?", (cutoff,))
     db.execute("DELETE FROM repair WHERE checked < ?", (cutoff,))
     db.execute("DELETE FROM jobs WHERE created < ?", (cutoff,))
-    stats = dict(unmapped=len(keys - mapping.keys()), duplicates=0, inserted=0, skipped=0, pending=0)
+    stats = dict(unmapped=len(keys) if cohort else len(keys - mapping.keys()), duplicates=0, inserted=0, skipped=0, pending=0)
+    if cohort:
+        stats.update(removed=removed, reused=0)
     local, events, latest = [], [], {}
     for key in sorted(mapping if replay else keys | mapping.keys()):
         account = accounts.get(key, expected_accounts.get(key))
@@ -540,7 +637,9 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check, repla
             water = (lower, upper)
             db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?)", (stream, *water))
         if key in keys:
-            start = cutoff if backfill or water is None or water[0] > cutoff else max(cutoff, water[1] - OVERLAP)
+            start = cutoff if backfill or water is None else max(cutoff, water[1] - OVERLAP)
+            if water and water[0] > cutoff and start > cutoff:
+                history(reader, key, cutoff, min(water[0], start), account, stats, db, stream, end, replay)
             # Recent jobs are already covered by the incremental overlap. For
             # older ones rotate one small window per stream, never rewind the
             # whole cursor. Empty replies do not discard unfinished probes.
@@ -559,7 +658,16 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check, repla
             gap = repair_gap(db, stream, cutoff, start, end) if start > cutoff and not replay else None
             if gap:
                 history(reader, key, *gap, account, stats, db, stream, end)
-            history(reader, key, start, end, account, stats, db, stream, end, replay)
+            # After the last in-flight work has settled, leave the history
+            # cursor at the rest interval. The first morning scan will cover
+            # any manual jobs. Batch state is still sampled independently.
+            rest = (cohort and water and not backfill and not pending
+                    and current[key].get("in_monitoring_window") is False
+                    and not current[key].get("active") and water[1] <= end
+                    and (end - 18 * 3600000) % DAY < 7 * 3600000
+                    and water[1] >= end - (end - 18 * 3600000) % DAY + OVERLAP)
+            if not rest:
+                history(reader, key, start, end, account, stats, db, stream, end, replay)
             if key in current:
                 row = current[key]
                 if "account_id" in row:
@@ -587,7 +695,7 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check, repla
                             require(dict(fact, available_ms=job["available_ms"]) == job, "conflicting_probe")
                             fact = job
                         store(db, stream, fact, stats)
-            db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?)", (stream, cutoff, end))
+            db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?)", (stream, cutoff, water[1] if rest else end))
         for binding in mapping.get(key, ()):
             entry = binding
             if key not in keys:
@@ -600,12 +708,7 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check, repla
             if start >= stop:
                 continue
             local.append(entry)
-            query = """SELECT seen,body FROM evidence WHERE stream=? AND observed>=? AND observed<?
-                       ORDER BY observed,probe"""
-            for seen, raw in db.execute(query, (stream, start, stop)):
-                fact = json.loads(raw)
-                events.append(dict(entry, seen_ms=seen, **fact))
-                require(len(events) <= 200000, "snapshot_too_large")
+            events.append(event_stream(db, entry, stream, start, stop))
         if check and key in keys:
             last = db.execute("SELECT probe FROM evidence WHERE stream=? ORDER BY observed DESC,probe DESC LIMIT 1",
                               (stream,)).fetchone()
@@ -613,9 +716,11 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check, repla
                 latest[key] = last[0]
     if check:
         stats.update(verify(reader, latest))
-    events.sort(key=lambda e: (e["observed_ms"], e["probe_id"], e["channel_id"], e["model"]))
-    return dict(schema_version=3 if replay else 2, source="dmit_v2", synced_ms=end, bindings=local,
-                events=events, duplicates=stats["duplicates"], unmapped=stats["unmapped"]), stats
+    data = dict(schema_version=3 if replay else 2, source="dmit_v2", synced_ms=end, bindings=local,
+                duplicates=stats["duplicates"], unmapped=stats["unmapped"])
+    if cohort:
+        data["monitor_cohort"] = True
+    return data, stats, heapq.merge(*events, key=lambda item: item[0])
 
 
 def store(db, stream, fact, stats, created=None):
@@ -633,7 +738,43 @@ def store(db, stream, fact, stats, created=None):
     stats["inserted"] += 1
 
 
-def sync(directory, reader, days=7, backfill=False, check=False, replay=False):
+def snapshot_signature(info, roster):
+    return json.dumps([info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, roster],
+                      separators=(",", ":"), ensure_ascii=False)
+
+
+def copy_idle_events(db, snapshot, out, previous, roster):
+    """Reuse only the exact last cohort file. The header and sync time are always new."""
+    if not hasattr(os, "sendfile"):
+        return None
+    cached = db.execute("SELECT signature,offset,count FROM snapshot_cache WHERE synced=?", (previous,)).fetchone()
+    if not cached:
+        return None
+    signature, offset, count = cached
+    out.flush()
+    start = out.tell()
+    try:
+        with snapshot.open("rb") as src:
+            info = os.fstat(src.fileno())
+            if (info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE
+                    or not 0 < offset < info.st_size or snapshot_signature(info, roster) != signature):
+                return None
+            while offset < info.st_size:
+                n = os.sendfile(out.fileno(), src.fileno(), offset, info.st_size - offset)
+                if not n:
+                    raise OSError("short copy")
+                offset += n
+            if snapshot_signature(os.fstat(src.fileno()), roster) != signature:
+                raise OSError("snapshot changed")
+            return count
+    except OSError:
+        # Unsupported filesystem, missing file or a short copy. Rebuild from SQLite.
+        out.seek(start)
+        out.truncate()
+        return None
+
+
+def sync(directory, reader, days=7, backfill=False, check=False, replay=False, cohort=False, share_dir=None):
     require(1 <= days <= 8, "invalid_retention")
     require(not (replay and check), "replay_does_not_read_images_or_trial")
     root = Path(__file__).resolve().parents[1]
@@ -644,11 +785,23 @@ def sync(directory, reader, days=7, backfill=False, check=False, replay=False):
                 "private_directory_required")
     prefix = "replay" if replay else "history"
     mapping_file, cache, snapshot = (directory / name for name in ("bindings.json", prefix + ".sqlite", prefix + ".json"))
+    if share_dir is not None:
+        require(cohort and os.name == "posix" and share_dir.is_absolute() and not share_dir.is_symlink()
+                and not share_dir.resolve().is_relative_to(root) and share_dir.is_dir(),
+                "private_exchange_required")
+        info = share_dir.stat()
+        require(info.st_uid == os.geteuid() and info.st_gid == os.getegid()
+                and stat.S_IMODE(info.st_mode) == 0o750, "private_exchange_required")
+        snapshot = share_dir / "replay.json"
     for path in (mapping_file, cache, snapshot):
         require(not path.is_symlink() and (not path.exists() or stat.S_ISREG(path.stat().st_mode)), "unsafe_file")
-    require(mapping_file.stat().st_size <= 2**20, "mapping_too_large")
-    mapping_raw = mapping_file.read_bytes()
-    mapping = bindings(mapping_raw)
+    if cohort:
+        require(replay and not mapping_file.exists(), "separate_cohort_directory_required")
+        mapping = None
+    else:
+        require(mapping_file.stat().st_size <= 2**20, "mapping_too_large")
+        mapping_raw = mapping_file.read_bytes()
+        mapping = bindings(mapping_raw)
     with contextlib.closing(sqlite3.connect(cache, timeout=0)) as db:
         os.chmod(cache, 0o600)
         # Keep the original evidence layout usable on rollback. In the
@@ -668,37 +821,77 @@ def sync(directory, reader, days=7, backfill=False, check=False, replay=False):
         db.execute("BEGIN IMMEDIATE")
         end = time.time_ns() // 10**6
         previous, generation = db.execute("SELECT synced,generation FROM publication WHERE id=1").fetchone()
-        require(end >= previous, "clock_moved_backwards")
+        has_cohort = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cohort'").fetchone()
+        require(not generation or bool(has_cohort) == cohort, "separate_cohort_directory_required")
+        if cohort:
+            db.execute("""CREATE TABLE IF NOT EXISTS snapshot_cache (
+                          synced INTEGER PRIMARY KEY, signature TEXT, offset INTEGER, count INTEGER)""")
+            db.execute("CREATE INDEX IF NOT EXISTS retention_evidence ON evidence(observed)")
+            db.execute("CREATE INDEX IF NOT EXISTS retention_jobs ON jobs(created)")
+            db.execute("""CREATE TABLE IF NOT EXISTS cohort (stream TEXT, remote INTEGER, model TEXT,
+                          start INTEGER, stop INTEGER, alias TEXT UNIQUE, PRIMARY KEY(stream,start))""")
+        require(end + int(replay) >= previous, "clock_moved_backwards")
         with network_budget(reader, 180 if backfill or check else 45):
             if replay:
                 db.execute("SAVEPOINT roster")
             try:
-                data, stats = collect(reader, db, mapping, end, days, backfill, check, replay)
+                data, stats, events = collect(reader, db, mapping, end, days, backfill, check, replay)
             except Invalid as exc:
                 if not replay or str(exc) not in ("revision_conflict", "invalid_batch", "identity_mismatch"):
                     raise
                 # A revision may change mid-page. Retry once under the same
                 # budget, discarding every row and watermark from that read.
                 db.execute("ROLLBACK TO roster")
-                data, stats = collect(reader, db, mapping, end, days, backfill, check, replay)
-        fd, temp = tempfile.mkstemp(dir=directory, prefix=".history-")
+                data, stats, events = collect(reader, db, mapping, end, days, backfill, check, replay)
+                stats["roster_retry"] = 1
+        require(data["synced_ms"] >= previous, "clock_moved_backwards")
+        fd, temp = tempfile.mkstemp(dir=snapshot.parent, prefix=".history-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
-                json.dump(data, out, separators=(",", ":"), ensure_ascii=False)
+                out.write(json.dumps(data, separators=(",", ":"), ensure_ascii=False)[:-1] + ',"events":[')
+                offset = out.tell()
+                count = None
+                if cohort and not backfill and not stats["inserted"] and not stats["removed"]:
+                    count = copy_idle_events(db, snapshot, out, previous, data["bindings"])
+                    stats["reused"] = int(count is not None)
+                if count is None:
+                    count = 0
+                    for count, (_, body) in enumerate(events, 1):
+                        if count > 1:
+                            out.write(",")
+                        out.write(body)
+                        if count % 512 == 0:
+                            require(count <= 200000 and out.tell() <= MAX_FILE, "snapshot_too_large")
+                    out.write("]}")
                 out.flush()
-                require(out.tell() <= MAX_FILE, "snapshot_too_large")
+                require(count <= 200000 and out.tell() <= MAX_FILE, "snapshot_too_large")
+                if share_dir is not None:
+                    os.fchmod(out.fileno(), 0o640)
                 os.fsync(out.fileno())
-            require(mapping_file.read_bytes() == mapping_raw, "mapping_changed")
-            db.execute("UPDATE publication SET synced=?,generation=generation+1 WHERE id=1", (end,))
+                if cohort:
+                    signature = snapshot_signature(os.fstat(out.fileno()), data["bindings"])
+                    db.execute("DELETE FROM snapshot_cache")
+                    db.execute("INSERT INTO snapshot_cache VALUES (?,?,?,?)",
+                               (data["synced_ms"], signature, offset, count))
+            require(not mapping_file.exists() if cohort else mapping_file.read_bytes() == mapping_raw, "mapping_changed")
+            db.execute("UPDATE publication SET synced=?,generation=generation+1 WHERE id=1", (data["synced_ms"],))
             db.commit()
             # Another instance may acquire the writer slot after commit. Never replace a newer snapshot.
             db.execute("BEGIN IMMEDIATE")
             require(db.execute("SELECT generation FROM publication WHERE id=1").fetchone()[0]
                     == generation + 1, "sync_superseded")
-            os.replace(temp, snapshot)
+            try:
+                os.replace(temp, snapshot)
+            except OSError:
+                # The facts are safely cached, but no reader has seen them yet.
+                # Under the generation lock, restore the published watermark.
+                # The next run will include the cached rows without counting them twice.
+                db.execute("UPDATE publication SET synced=?,generation=? WHERE id=1", (previous, generation))
+                db.commit()
+                raise
         finally:
             Path(temp).unlink(missing_ok=True)
-    return dict(stats, events=len(data["events"]), synced_ms=data["synced_ms"])
+    return dict(stats, events=count, synced_ms=data["synced_ms"])
 
 
 def main():
@@ -708,13 +901,19 @@ def main():
     parser.add_argument("--backfill", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--replay", action="store_true", help="Write dual-cadence replay.sqlite and replay.json only")
+    parser.add_argument("--monitor-cohort", action="store_true", help="Replay only, with test aliases and no production mapping")
+    parser.add_argument("--share-dir", type=Path, help="Dedicated 0750 test exchange, publishes only the cohort snapshot")
     parser.add_argument("--prompt-token", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     try:
         warnings.simplefilter("error", getpass.GetPassWarning)
-        token = getpass.getpass("Read token: ") if args.prompt_token else os.environ.pop("QUALITY_READ_TOKEN", "")
-        print(json.dumps(sync(args.state_dir, Reader(token), args.days, args.backfill, args.verify, args.replay)))
+        token = getpass.getpass("Read token: ") if args.prompt_token else read_credential()
+        started = time.monotonic()
+        result = sync(args.state_dir, Reader(token), args.days, args.backfill, args.verify, args.replay,
+                      args.monitor_cohort, args.share_dir)
+        result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+        print(json.dumps(result))
         return 0
     except Invalid as exc:
         reason = str(exc)

@@ -59,6 +59,8 @@ export type Version = {
   stamp_ms?: number
 }
 export type Config = {
+  lab?: boolean
+  archive?: Record<string, [number, number]>
   version: number
   group: Policy
   defaults: Record<PoolId, Policy>
@@ -92,6 +94,7 @@ export type Account = {
   historical: boolean
 }
 export type Snapshot = {
+  location?: { id: string; at: number }
   data_id: string
   version: number
   source: string
@@ -134,6 +137,7 @@ export type Lane = {
   fingerprint_ms?: number
   alert?: boolean
   review?: boolean
+  watch?: boolean
   in_monitoring_window?: boolean
   pelican?: boolean
   fingerprint?: boolean
@@ -180,9 +184,11 @@ export type Replay = {
   gaps: string[]
 }
 export type Range = {
+  locate_probe?: string
   model: string
   from: string
   to: string
+  archive?: boolean
   synthetic: boolean
   scenario?: number
   estimate: boolean

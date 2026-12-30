@@ -1,0 +1,42 @@
+[Unit]
+Description=HighCatch V7 read-only monitor
+Wants=highcatch-v7-tunnel.service
+Requires=highcatch-v7-monitor.socket
+After=highcatch-v7-tunnel.service highcatch-v7-monitor.socket
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=hcv7read
+Group=hcv7read
+Slice=hcv7.slice
+LoadCredential=quality.read:/etc/highcatch-v7/private/quality.read
+Environment=QUALITY_TUNNEL_USER=hcv7link
+ExecStart=/usr/bin/python3 -B /opt/highcatch-v7/reader/scripts/v7_quality_monitor.py --systemd
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=8s
+MemoryHigh=144M
+MemoryMax=224M
+TasksMax=14
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+InaccessiblePaths=/var/lib/highcatch-v7
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+RestrictSUIDSGID=yes
+LimitCORE=0
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=10
+
+[Install]
+WantedBy=multi-user.target

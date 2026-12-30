@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -115,6 +116,13 @@ func PoolAdmin(action string) gin.HandlerFunc {
 			return
 		}
 		if action == "short-history" || action == "short-replay" {
+			if common.QualityLab && os.Getenv("QUALITY_PRESSURE_PATH") != "" {
+				if _, err := os.Stat(os.Getenv("QUALITY_PRESSURE_PATH")); !os.IsNotExist(err) {
+					c.Header("Retry-After", "60")
+					poolResponse(c, nil, &service.PoolAPIError{Status: http.StatusTooManyRequests, Code: "report_busy"})
+					return
+				}
+			}
 			runPoolReport(c, poolReplaySlot, func(ctx context.Context) (any, error) {
 				return service.PoolShortAction(ctx, c.GetInt("id"), id, action, body)
 			})

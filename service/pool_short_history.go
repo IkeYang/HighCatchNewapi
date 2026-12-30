@@ -18,12 +18,14 @@ import (
 )
 
 type historyWindow struct {
-	Model     string    `json:"model"`
-	From      time.Time `json:"from"`
-	To        time.Time `json:"to"`
-	Synthetic bool      `json:"synthetic"`
-	Scenario  int       `json:"scenario"`
-	Estimate  bool      `json:"estimate"`
+	Model       string    `json:"model"`
+	From        time.Time `json:"from"`
+	To          time.Time `json:"to"`
+	Synthetic   bool      `json:"synthetic"`
+	Archive     bool      `json:"archive,omitempty"`
+	Scenario    int       `json:"scenario"`
+	Estimate    bool      `json:"estimate"`
+	LocateProbe string    `json:"locate_probe,omitempty"`
 }
 type historyAccount struct {
 	ID         string `json:"id"`
@@ -32,7 +34,13 @@ type historyAccount struct {
 	Actual     string `json:"actual_model"`
 	Historical bool   `json:"historical"`
 }
+type monitorLocation struct {
+	ID string `json:"id"`
+	At int64  `json:"at"`
+}
+
 type historyMeta struct {
+	Location     *monitorLocation `json:"location,omitempty"`
 	DualCadence  bool             `json:"dual_cadence,omitempty"`
 	Fingerprints int              `json:"fingerprints,omitempty"`
 	ID           string           `json:"data_id"`
@@ -72,6 +80,7 @@ type frozenQuality struct {
 type qualityCache struct {
 	snapshot atomic.Pointer[qualityFile]
 	replay   atomic.Pointer[qualityFile]
+	archive  atomic.Pointer[qualityFile]
 	mu       sync.Mutex
 	items    map[string]*frozenQuality
 }
@@ -359,8 +368,16 @@ func (d *frozenQuality) timeline() error {
 func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView, cfg pools.Config, query historyWindow) (historyMeta, error) {
 	now := r.now()
 	meta := historyMeta{ID: uuid.NewString(), From: query.From.UnixMilli(), To: query.To.UnixMilli(), Version: cfg.Version, Gaps: []string{}, Accounts: []historyAccount{}}
-	if cfg.Binding == nil || query.Model == "" || len(query.Model) > 128 || query.Model == "*" || query.From.IsZero() || query.To.IsZero() || meta.From <= 0 || meta.To <= meta.From || meta.To-meta.From > 7*86400000 || query.Synthetic && query.Estimate {
+	if cfg.Binding == nil || query.Model == "" || len(query.Model) > 128 || query.Model == "*" || query.From.IsZero() || query.To.IsZero() || meta.From <= 0 || meta.To <= meta.From || meta.To-meta.From > 7*86400000 ||
+		query.Synthetic && query.Estimate || query.Archive && (!common.QualityLab || query.Synthetic || query.Estimate) {
 		return meta, errors.New("invalid_window")
+	}
+	if query.LocateProbe != "" {
+		probe, err := uuid.Parse(query.LocateProbe)
+		if !common.QualityLab || query.Synthetic || query.Estimate || query.Archive || err != nil ||
+			probe.Version() != 4 || probe.Variant() != uuid.RFC4122 || probe.String() != query.LocateProbe {
+			return meta, errors.New("invalid_window")
+		}
 	}
 	token, err := poolBindingToken(r.db.WithContext(ctx), *cfg.Binding, now.Unix())
 	if err != nil {
@@ -377,7 +394,9 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 	} else {
 		var f *qualityFile
 		var source string
-		if path := os.Getenv("QUALITY_REPLAY_PATH"); path != "" {
+		if query.Archive {
+			f, source = readQualityFile(ctx, now, &r.replays.archive, os.Getenv("QUALITY_ARCHIVE_PATH"), 2)
+		} else if path := os.Getenv("QUALITY_REPLAY_PATH"); path != "" {
 			d.meta.DualCadence = true
 			f, source = readQualityFile(ctx, now, &r.replays.replay, path, replaySchema)
 		} else {
@@ -389,20 +408,35 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 		d.meta.Source = source
 		if f != nil {
 			d.meta.Synced, d.meta.Duplicates, d.meta.Unmapped = f.Synced, f.Duplicates, f.Unmapped
-			if f.Synced < now.Add(-qualityFreshness).UnixMilli() {
+			if !query.Archive && f.Synced < now.Add(-qualityFreshness).UnixMilli() {
 				d.gap("stale_snapshot")
 			}
+			pool, generation := cfg.ID, strconv.FormatInt(d.generation, 10)
+			if f.MonitorCohort {
+				// Use the entire model cohort, never join these identities to dispatches.
+				pool, generation = "monitor", "1"
+				d.meta.Source = "monitor"
+				if query.Estimate {
+					d.meta.Source = "lab_estimate"
+					d.gap("constraints_unavailable")
+				}
+			} else if query.Archive {
+				d.meta.Source = "archive"
+			}
 			for _, b := range f.Bindings {
-				if b.Pool != cfg.ID || b.Model != d.model || b.Generation != strconv.FormatInt(d.generation, 10) || b.From >= meta.To || b.Until != 0 && b.Until <= meta.From {
+				if b.Pool != pool || b.Model != d.model || b.Generation != generation || b.From >= meta.To || b.Until != 0 && b.Until <= meta.From {
 					continue
 				}
 				d.lines = append(d.lines, b)
 				d.probes = append(d.probes, f.streams[b])
-				entry := v.Catalog[b.Channel]
-				historical := !b.contains(now.UnixMilli()) || entry.Revision != b.Revision || entry.Actual(d.model) != b.Actual || !entry.Enabled || !cfg.Allowed(d.model, b.Channel, true)
+				historical := query.Archive || !b.contains(now.UnixMilli())
+				if !f.MonitorCohort && !query.Archive {
+					entry := v.Catalog[b.Channel]
+					historical = historical || entry.Revision != b.Revision || entry.Actual(d.model) != b.Actual || !entry.Enabled || !cfg.Allowed(d.model, b.Channel, true)
+				}
 				d.meta.Accounts = append(d.meta.Accounts, historyAccount{poolHash(b)[:16], b.Channel, b.Account, b.Actual, historical})
 			}
-			if query.Estimate {
+			if query.Estimate && !f.MonitorCohort {
 				p := r.currentPlan(cfg.ID, d.model)
 				if p == nil || p.ValidUntil <= now.Unix() || p.Version != cfg.RoutingVersion || p.SettingsVersion != v.Settings.Version || p.Generation != d.generation || p.Plan == nil || p.Plan.Basis == nil {
 					return meta, poolConflict("preview_stale", cfg.Version)
@@ -411,11 +445,18 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 				d.meta.Source = "estimate"
 			}
 		}
-		if len(d.lines) > 0 {
+		if f != nil && (f.MonitorCohort || query.Archive) {
+			d.gap("missing_plan")
+			d.gap("missing_dispatch")
+			d.gap("missing_session")
+		} else if len(d.lines) > 0 {
 			if err := d.readRecords(ctx, r); err != nil {
 				return meta, err
 			}
 		}
+	}
+	if query.LocateProbe != "" {
+		d.meta.Location = d.locateMonitorProbe(query.LocateProbe)
 	}
 	if err := d.timeline(); err != nil {
 		return meta, err
@@ -427,6 +468,40 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 		return meta, err
 	}
 	return d.meta, nil
+}
+
+// Locate only a confirmed dual test. The reader has independently validated
+// channel/model/credential for the roster and history on each stream. Require
+// both records on the same active binding. Never infer a link from a displayed
+// alias, a channel number or a partial match, or reduce the set of lanes.
+func (d *frozenQuality) locateMonitorProbe(probe string) *monitorLocation {
+	if d.meta.Source != "monitor" || slices.Contains(d.meta.Gaps, "stale_snapshot") {
+		return nil
+	}
+	found, confirmed := -1, -1
+	var at int64
+	for i, line := range d.probes {
+		for j := range line {
+			e := &line[j]
+			if e.Scope == "state" && e.ForProbe == probe {
+				if confirmed != -1 && confirmed != i {
+					return nil
+				}
+				confirmed = i
+			}
+			if e.ID != probe {
+				continue
+			}
+			if found != -1 || e.Scope != "both" || d.meta.Accounts[i].Historical || e.at < d.meta.From || e.at >= d.meta.To {
+				return nil
+			}
+			found, at = i, e.at
+		}
+	}
+	if found < 0 || found != confirmed {
+		return nil
+	}
+	return &monitorLocation{ID: d.meta.Accounts[found].ID, At: at}
 }
 
 const qualityFreshness = 8 * time.Minute

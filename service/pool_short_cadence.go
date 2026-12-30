@@ -20,6 +20,7 @@ type replayEvidence struct {
 	FPTime   int64  `json:"fp_ms,omitempty"`
 	Alert    *bool  `json:"alert,omitempty"`
 	Review   *bool  `json:"review,omitempty"`
+	Watch    *bool  `json:"watch,omitempty"`
 	InWindow *bool  `json:"in_monitoring_window,omitempty"`
 }
 
@@ -151,19 +152,20 @@ type replaySignals struct {
 	FingerprintMS int64 `json:"fingerprint_ms,omitempty"`
 	Alert         *bool `json:"alert,omitempty"`
 	Review        *bool `json:"review,omitempty"`
+	Watch         *bool `json:"watch,omitempty"`
 	InWindow      *bool `json:"in_monitoring_window,omitempty"`
 }
 
 type replayCursor struct {
 	qualityCursor
-	fp, status, window *qualityProbe
-	alert, review      *bool
-	pending            *pools.ShortState
-	broken             bool
+	fp, status, window   *qualityProbe
+	alert, review, watch *bool
+	pending              *pools.ShortState
+	broken               bool
 }
 
 func (c *replayCursor) signals(lane *shortLane, at int64) {
-	lane.Alert, lane.Review = c.alert, c.review
+	lane.Alert, lane.Review, lane.Watch = c.alert, c.review, c.watch
 	lane.InWindow = common.GetPointer(monitoringOpen(at))
 	if c.window != nil && at < monitoringBoundary(c.window.at) {
 		lane.InWindow = c.window.InWindow
@@ -196,6 +198,7 @@ func (c *replayCursor) cadencePoint(at int64, observed bool) shortPoint {
 // A known outstanding alert survives a gap. Negative assertions from an
 // earlier probe cannot establish clearance for a later recovery.
 func (c *replayCursor) updateStatus(e *qualityProbe) {
+	c.watch = e.Watch
 	if e.Alert != nil || c.alert != nil && !*c.alert {
 		c.alert = e.Alert
 	}
@@ -215,6 +218,9 @@ func (c *replayCursor) clearance() string {
 }
 
 func (c *replayCursor) keepWarnings(e *qualityProbe) {
+	if e.Watch != nil && *e.Watch {
+		c.watch = e.Watch
+	}
 	if e.Alert != nil && *e.Alert {
 		c.alert = e.Alert
 	}
@@ -269,7 +275,8 @@ func (c *replayCursor) advanceCadence(policy pools.ShortPolicy, line []qualityPr
 			c.keepWarnings(e)
 			continue
 		}
-		reset := c.broken || c.last == nil || e.at > c.expiry || e.at >= monitoringBoundary(c.last.at)
+		rest := !monitoringOpen(e.at) || e.InWindow != nil && !*e.InWindow
+		reset := rest || c.broken || c.last == nil || e.at > c.expiry || e.at >= monitoringBoundary(c.last.at)
 		c.last, c.pending = e, nil
 		c.updateStatus(e)
 		if !e.scored() || e.at >= e.UntilMS {
@@ -285,7 +292,7 @@ func (c *replayCursor) advanceCadence(policy pools.ShortPolicy, line []qualityPr
 			c.state, c.expiry, c.broken = nil, 0, true
 			continue
 		}
-		c.broken, c.expiry = e.InWindow != nil && !*e.InWindow, e.UntilMS
+		c.broken, c.expiry = rest, e.UntilMS
 		c.state = &next
 		if prior != nil && next.H > prior.H {
 			if why := c.clearance(); why != "" {

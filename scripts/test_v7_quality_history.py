@@ -1,6 +1,7 @@
 """Synthetic V2 envelopes only. Every transport call is replaced in memory."""
 import base64
 import contextlib
+import io
 import decimal
 import importlib.util
 import json
@@ -10,7 +11,7 @@ import sqlite3
 import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("reader", Path(__file__).with_name("v7_quality_history.py"))
 q = importlib.util.module_from_spec(spec)
@@ -56,6 +57,138 @@ class ReaderTests(unittest.TestCase):
     def sync(self, *responses, **flags):
         self.http.read.side_effect = responses
         return q.sync(self.directory, self.reader, **flags)
+
+    @unittest.skipUnless(os.name == "posix", "Linux tunnel owner check")
+    def test_forward_waits_for_peer_owner_and_never_sends_to_unverified_socket(self):
+        def peer(uid):
+            return io.StringIO(f"  0: 0100007F:105A 0100007F:ABCD 01 0 0 0 {uid}\n")
+        self.conn.sock.getsockname.return_value = ("127.0.0.1", 0xabcd)
+        self.http.read.return_value = encode(channels=[CATALOG])
+        with patch.dict(os.environ, QUALITY_TUNNEL_USER="test-forward"), \
+                patch("pwd.getpwnam", return_value=Mock(pw_uid=222)), patch.object(q.time, "sleep"):
+            with patch("builtins.open", side_effect=[peer(0), peer(222)]):
+                self.assertEqual(self.reader.request("channels")["channels"], [CATALOG])
+            self.conn.request.reset_mock()
+            with patch("builtins.open", side_effect=lambda *_a, **_kw: peer(333)):
+                with self.assertRaisesRegex(q.Invalid, "unverified_forward"):
+                    self.reader.request("channels")
+                self.conn.request.assert_not_called()
+
+    def test_nested_fingerprint_time_and_watch_transition_on_real_wire_shape(self):
+        dual = dict(ROW, state="done", detail=dict(scope="both", policy="continuous",
+                    created=NOW-120_000, finished=NOW-55_000, fp={"observed": NOW-115_000}))
+        fact = q.observation(dual, q.identity(REMOTE), NOW-q.DAY, NOW, NOW, replay=True)
+        self.assertEqual((fact.get("fp_ms"), fact["observed_ms"], fact["available_ms"]),
+                         (NOW-115_000, NOW-60_000, NOW-55_000))
+        for i, mode in enumerate(("watch", "normal", "normal")):
+            self.now.return_value = (NOW+i*60_000)*10**6
+            self.sync(encode(channels=[CATALOG]), encode(scores=[dict(ROW, mode=mode, alert=False)]),
+                      encode(items=[dual]), replay=True, days=1)
+        events = json.loads((self.directory / "replay.json").read_bytes())["events"]
+        self.assertEqual([e.get("watch") for e in events if e["scope"] == "state"], [True, False])
+        self.assertEqual(len([e for e in events if e["scope"] == "both"]), 1)
+
+    def test_cohort_is_separate_from_real_bindings_and_closes_rotated_revision(self):
+        with self.assertRaises(q.Invalid):
+            self.sync(replay=True, cohort=True, days=1)
+        self.mapping.unlink()
+        self.sync(encode(channels=[CATALOG]), encode(scores=[ROW]), encode(items=[ROW]),
+                  replay=True, cohort=True, days=1)
+        snapshot = self.directory / "replay.json"
+        old = json.loads(snapshot.read_bytes())
+        self.assertEqual(old["unmapped"], 1)
+        self.assertTrue(old["monitor_cohort"])
+        self.assertEqual(len(old["bindings"]), 1)
+        binding, = old["bindings"]
+        self.assertEqual(binding["pool_id"], "monitor")
+        self.assertRegex(binding["account_id"], r"^DMIT-891-[a-f0-9]{6}$")
+        self.assertNotIn(b"remote-2", snapshot.read_bytes())
+        self.assertNotEqual(binding["channel_id"], REMOTE["channel_id"])
+        for i in range(1, 11):
+            self.now.return_value = (NOW+i*60_000)*10**6
+            info = self.sync(encode(channels=[CATALOG]), encode(scores=[ROW]), encode(items=[ROW]),
+                             replay=True, cohort=True, days=1)
+            self.assertEqual((info["inserted"], info["events"]), (0, 1))
+        changed = dict(CATALOG, credential_revision="replacement")
+        new = dict(ROW, credential_revision="replacement", observed_at=NOW+620_000)
+        self.now.return_value = (NOW+660_000)*10**6
+        self.sync(encode(channels=[changed]), encode(scores=[new]), encode(items=[new]),
+                  replay=True, cohort=True, days=1)
+        data = json.loads(snapshot.read_bytes())
+        first, second = data["events"]
+        self.assertEqual(first["until_ms"], NOW+600_001)
+        self.assertEqual(second["from_ms"], first["until_ms"])
+        self.assertNotEqual(first["credential_revision"], second["credential_revision"])
+        self.assertEqual(len(data["bindings"]), 2)
+        self.mapping.write_bytes(encode(bindings=[BINDING]))
+        with self.assertRaises(q.Invalid):
+            self.sync(replay=True, days=1)
+        self.assertEqual(data, json.loads(snapshot.read_bytes()))
+
+    @unittest.skipUnless(hasattr(os, "sendfile") and os.sys.platform.startswith("linux"), "Linux snapshot reuse")
+    def test_idle_sync_reuses_events_but_rechecks_roster_retention_and_file_identity(self):
+        self.mapping.unlink()
+        snapshot = self.directory / "replay.json"
+        def run(at, items, **fields):
+            self.now.return_value = at * 10**6
+            return self.sync(encode(channels=[CATALOG]), encode(scores=[dict(ROW, **fields)]),
+                             encode(items=items), replay=True, cohort=True, days=1)
+        run(NOW, [ROW])
+        first = json.loads(snapshot.read_bytes())
+        with patch.object(q, "event_stream", side_effect=lambda *_: iter(())):
+            repeated = run(NOW + 60_000, [ROW])
+        second = json.loads(snapshot.read_bytes())
+        self.assertEqual(first["events"], second["events"])
+        self.assertEqual((repeated["inserted"], repeated["duplicates"], repeated["reused"]), (0, 1, 1))
+        self.assertGreater(second["synced_ms"], first["synced_ms"])
+        snapshot.write_bytes(b"damaged")
+        repaired = run(NOW + 120_000, [])
+        self.assertEqual((repaired["reused"], repaired["events"]), (0, 1))
+        self.assertEqual(json.loads(snapshot.read_bytes())["events"], first["events"])
+        with patch.object(q.os, "sendfile", side_effect=OSError("not supported")):
+            fallback = run(NOW + 180_000, [])
+        self.assertEqual((fallback["reused"], fallback["events"]), (0, 1))
+        changed = run(NOW + 240_000, [], alert=True)
+        self.assertEqual((changed["reused"], changed["events"]), (0, 2))
+        expired = run(NOW + q.DAY, [], alert=True)
+        self.assertEqual((expired["reused"], expired["events"]), (0, 1))
+        self.assertEqual([r["scope"] for r in json.loads(snapshot.read_bytes())["events"]], ["state"])
+
+    def test_alert_mode_is_not_an_all_clear_even_when_the_flag_is_absent_or_conflicting(self):
+        for record in ({"mode": "alert"}, {"mode": "alert", "alert": False}):
+            self.assertIs(q.replay_flags(record).get("alert"), True)
+        self.assertNotIn("alert", q.replay_flags({"mode": "normal"}))
+        self.assertEqual(q.replay_flags({}), {})
+
+    def test_failed_snapshot_rename_preserves_last_published_generation_and_recovers(self):
+        page = (encode(channels=[CATALOG]), encode(scores=[ROW]), encode(items=[ROW]))
+        self.sync(*page, replay=True, days=1)
+        before = (self.directory / "replay.json").read_bytes()
+        def publication():
+            with contextlib.closing(sqlite3.connect(self.directory / "replay.sqlite")) as db:
+                return db.execute("SELECT synced,generation FROM publication WHERE id=1").fetchone()
+        stamp = publication()
+        self.now.return_value = (NOW+60_000)*10**6
+        with patch.object(q.os, "replace", side_effect=OSError()), self.assertRaises(OSError):
+            self.sync(*page, replay=True, days=1)
+        self.assertEqual((self.directory / "replay.json").read_bytes(), before)
+        self.assertEqual(publication(), stamp)
+        self.assertFalse(list(self.directory.glob(".history-*")))
+        info = self.sync(*page, replay=True, days=1)
+        self.assertEqual(info["events"], 1)
+        self.assertEqual(publication(), (info["synced_ms"], stamp[1]+1))
+
+    def test_extend_replay_horizon_only_fetches_missing_prefix_and_overlap(self):
+        replies = [encode(channels=[CATALOG]), encode(scores=[ROW])]
+        self.sync(*replies, encode(items=[ROW]), replay=True, days=1)
+        self.conn.reset_mock()
+        self.now.return_value = (NOW+60_000)*10**6
+        self.sync(*replies, encode(items=[]), encode(items=[]), encode(items=[ROW]), replay=True, days=3)
+        windows = [parse_qs(urlsplit(c.args[1]).query) for c in self.conn.request.call_args_list[2:]]
+        edges = [(q.milliseconds(w["from"][0]), q.milliseconds(w["to"][0])) for w in windows]
+        self.assertEqual(edges[0][0], NOW+60001-3*q.DAY)
+        self.assertEqual(edges[1][1], NOW+1-q.DAY)
+        self.assertEqual(edges[-1], (NOW+1-q.OVERLAP, NOW+60001))
 
     def test_replay_independent_jobs_and_timestamped_batch_flags(self):
         sample = json.loads((Path(__file__).parent / "testdata" / "dmit_quality_sample.json").read_bytes())
@@ -158,7 +291,8 @@ class ReaderTests(unittest.TestCase):
         catalog = encode(channels=[CATALOG])
         latest = encode(channels=[dict(CATALOG, credential_revision="new")])
         batch = encode(scores=[dict(ROW, credential_revision="new")])
-        self.sync(catalog, batch, latest, batch, replay=True, days=1)
+        info = self.sync(catalog, batch, latest, batch, replay=True, days=1)
+        self.assertEqual(info.get('roster_retry'), 1)
         snapshot = self.directory / "replay.json"
         old = snapshot.read_bytes()
         self.assertEqual(json.loads(old)["events"], [])

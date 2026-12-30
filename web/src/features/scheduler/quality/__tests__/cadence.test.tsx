@@ -68,7 +68,9 @@ function show(overrides: Partial<Lane>) {
 it('keeps the last Pelican result separate when only the fingerprint fails', () => {
   const { details, series } = show({})
   expect(details.getByText(/Pelican · Passed/)).toHaveTextContent('10:00:00')
-  expect(details.getByText(/Fingerprint · Failed/)).toHaveTextContent('10:20:00')
+  expect(details.getByText(/Fingerprint · Failed/)).toHaveTextContent(
+    '10:20:00'
+  )
   expect(details.getByText(/Fingerprint only/)).toHaveTextContent('100.00')
   expect(details.getByText('Alert status unknown')).toBeVisible()
   expect(series.getByText('Fingerprint only')).toBeVisible()
@@ -99,4 +101,10 @@ it('marks a state update without a valid score separately from a new test', () =
   expect(details.getByText(/No valid score/)).toBeVisible()
   expect(series.getByText('Status update')).toBeVisible()
   expect(series.queryByText('100.00')).toBeNull()
+})
+
+it('distinguishes a watch state from an open alert after a fingerprint update', () => {
+  const { details } = show({ watch: true, alert: false, review: false })
+  expect(details.getByText('Under observation')).toBeVisible()
+  expect(details.queryByText('Alert still open')).toBeNull()
 })

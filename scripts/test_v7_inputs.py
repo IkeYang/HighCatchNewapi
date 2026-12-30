@@ -22,8 +22,10 @@ class SourceTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
-        self.enterContext(patch.object(inputs, 'healthy', return_value=True))
-        self.enterContext(patch.multiple(inputs.billing, FALLBACKS=self.directory / 'fallback.json',
+        self.patches = contextlib.ExitStack()
+        self.addCleanup(self.patches.close)
+        self.patches.enter_context(patch.object(inputs, 'healthy', return_value=True))
+        self.patches.enter_context(patch.multiple(inputs.billing, FALLBACKS=self.directory / 'fallback.json',
                                          DB=self.directory / 'db.sqlite', OUT=self.directory / 'snapshot.json'))
 
     def test_one_quote_per_credential_and_no_secret_in_snapshot(self):
@@ -82,7 +84,7 @@ class SourceTests(unittest.TestCase):
 
     def test_quality_adapter_sends_minimum_data_and_preserves_previous_snapshot(self):
         (self.directory / 'quality-token').write_text('local-only', encoding='utf-8')
-        self.enterContext(patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(self.directory),
+        self.patches.enter_context(patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(self.directory),
                                     HC_V7_QUALITY_URL='https://quality.invalid/batch'))
         with contextlib.closing(sqlite3.connect(inputs.billing.DB)) as db:
             db.executescript("""
@@ -115,7 +117,7 @@ class SourceTests(unittest.TestCase):
         now = int(time.time())
         state = self.directory / 'quality-refresh-state.json'
         control = self.directory / 'quality_control'
-        self.enterContext(patch.dict(os.environ, HC_V7_QUALITY_STATE_PATH=str(state),
+        self.patches.enter_context(patch.dict(os.environ, HC_V7_QUALITY_STATE_PATH=str(state),
                                     HC_V7_QUALITY_TRIGGER_PATH=str(self.directory / 'request')))
         control_id = __import__('hashlib').sha256(b'["quality_control"]').hexdigest()
         with contextlib.closing(sqlite3.connect(inputs.billing.DB)) as db:
@@ -143,7 +145,7 @@ class SourceTests(unittest.TestCase):
         now = int(time.time())
         state = self.directory / 'quality-refresh-state.json'
         trigger = self.directory / 'request'
-        self.enterContext(patch.dict(os.environ, HC_V7_QUALITY_STATE_PATH=str(state),
+        self.patches.enter_context(patch.dict(os.environ, HC_V7_QUALITY_STATE_PATH=str(state),
                                     HC_V7_QUALITY_TRIGGER_PATH=str(trigger)))
         control_id = __import__('hashlib').sha256(b'["quality_control"]').hexdigest()
         request_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -177,7 +179,7 @@ class SourceTests(unittest.TestCase):
     def test_rates_share_the_data_refresh_interval(self):
         now = int(time.time())
         state = self.directory / 'rates-refresh-state.json'
-        self.enterContext(patch.dict(os.environ, HC_V7_RATES_STATE_PATH=str(state),
+        self.patches.enter_context(patch.dict(os.environ, HC_V7_RATES_STATE_PATH=str(state),
                                     HC_V7_RATES_TRIGGER_PATH=str(self.directory / 'rates-request')))
         control_id = __import__('hashlib').sha256(b'["quality_control"]').hexdigest()
         schedule = dict(version=1, enabled=True, interval_minutes=60, updated_at=now,
@@ -199,7 +201,7 @@ class SourceTests(unittest.TestCase):
         state = self.directory / 'rates-refresh-state.json'
         trigger = self.directory / 'rates-request'
         request_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-        self.enterContext(patch.dict(os.environ, HC_V7_RATES_STATE_PATH=str(state),
+        self.patches.enter_context(patch.dict(os.environ, HC_V7_RATES_STATE_PATH=str(state),
                                     HC_V7_RATES_TRIGGER_PATH=str(trigger)))
         control_id = __import__('hashlib').sha256(b'["quality_control"]').hexdigest()
         schedule = dict(version=1, enabled=False, interval_minutes=60, updated_at=now,
@@ -221,7 +223,7 @@ class SourceTests(unittest.TestCase):
     def test_failed_scheduled_quality_sanitizes_error_and_keeps_old_snapshot(self):
         now = int(time.time())
         state = self.directory / 'quality-refresh-state.json'
-        self.enterContext(patch.dict(os.environ, HC_V7_QUALITY_STATE_PATH=str(state),
+        self.patches.enter_context(patch.dict(os.environ, HC_V7_QUALITY_STATE_PATH=str(state),
                                     HC_V7_QUALITY_TRIGGER_PATH=str(self.directory / 'request')))
         schedule = dict(version=1, enabled=True, interval_minutes=5, updated_at=now,
                         actor_id=1, reason='test', request_id='', requested_at=0)

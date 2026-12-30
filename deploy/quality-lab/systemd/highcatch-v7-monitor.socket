@@ -1,0 +1,14 @@
+[Unit]
+Description=HighCatch V7 private monitoring socket
+
+[Socket]
+ListenStream=/run/highcatch-v7/monitor.sock
+SocketUser=hcv7lab
+SocketGroup=hcv7lab
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

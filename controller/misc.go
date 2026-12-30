@@ -129,6 +129,12 @@ func GetStatus(c *gin.Context) {
 		"quota_remind_threshold":      common.QuotaRemindThreshold,
 	}
 
+	if common.QualityLab {
+		data["quality_lab"] = true
+		data["register_enabled"] = false
+		data["passkey_login"] = false
+	}
+
 	// 根据启用状态注入可选内容
 	if cs.ApiInfoEnabled {
 		data["api_info"] = console_setting.GetApiInfo()

@@ -70,13 +70,17 @@ const pool = {
   leader: true,
   binding: { hc_group: 'flagship' },
 } as Pool
-async function setup(disabled = false) {
+async function setup(disabled = false, lab = false) {
   const user = userEvent.setup()
   let config: Config = {
     version: 4,
     group: base,
     defaults: { R: base, F: base, K: base },
-    models: ['M', 'M2'],
+    lab,
+    models: lab ? ['M', 'M2', 'archived'] : ['M', 'M2'],
+    archive: lab
+      ? { archived: [Date.UTC(2026, 0, 1), Date.UTC(2026, 0, 2)] }
+      : undefined,
     overrides: { M2: { ...base, top: 97 } },
     enabled: false,
     versions: [
@@ -106,7 +110,8 @@ async function setup(disabled = false) {
       }
       let source = 'unconfigured'
       if (synthetic) source = 'synthetic'
-      if (estimate) source = 'estimate'
+      if (estimate) source = lab ? 'lab_estimate' : 'estimate'
+      if ((body as { archive?: boolean }).archive) source = 'archive'
       return {
         data_id: 'locked',
         source,
@@ -148,6 +153,7 @@ async function setup(disabled = false) {
     routeTree: createRootRoute({
       component: () => (
         <QualityDesk
+          lab={lab}
           pool={pool}
           userId={7}
           initialModel='M'
@@ -345,4 +351,194 @@ it('labels a legacy history file when using the current baseline estimate', asyn
     })
   )
   expect(await screen.findByText(/QUALITY_REPLAY_PATH/)).toBeVisible()
+})
+
+it('switches to an isolated archive at its original time and restores the live model for estimates', async () => {
+  const user = await setup(true, true)
+  await user.click(screen.getByRole('combobox', { name: 'Data source' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Five-minute archive' })
+  )
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith(
+      `${path}/history`,
+      expect.objectContaining({
+        model: 'archived',
+        archive: true,
+        from: '2026-01-01T00:00:00.000Z',
+        to: '2026-01-02T00:00:00.000Z',
+        synthetic: false,
+        estimate: false,
+      }),
+      expect.any(AbortSignal)
+    )
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Request model' })
+  ).toHaveTextContent('archived')
+  expect(screen.queryByText(/QUALITY_REPLAY_PATH/)).toBeNull()
+  await user.click(screen.getByRole('combobox', { name: 'Data source' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Equal baseline estimate' })
+  )
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith(
+      `${path}/history`,
+      expect.objectContaining({ model: 'M', estimate: true, synthetic: false }),
+      expect.any(AbortSignal)
+    )
+  )
+  expect(screen.getByText(/Equal starting weights/)).toBeVisible()
+  expect(screen.queryByText('lab_estimate')).toBeNull()
+  expect(change).not.toHaveBeenCalled()
+})
+
+it('keeps the edited scope when a model draft is dirty and would be lost by switching datasets', async () => {
+  const user = await setup(false, true)
+  await user.click(screen.getByRole('combobox', { name: 'Write scope' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Model override' })
+  )
+  fireEvent.change(screen.getByRole('spinbutton', { name: /Below 100/ }), {
+    target: { value: '.77' },
+  })
+  expect(screen.getByRole('combobox', { name: 'Data source' })).toBeDisabled()
+  await user.click(screen.getByRole('combobox', { name: 'Data source' }))
+  expect(
+    screen.queryByRole('option', { name: 'Five-minute archive' })
+  ).toBeNull()
+  expect(screen.getByRole('spinbutton', { name: /Below 100/ })).toHaveValue(
+    0.77
+  )
+})
+
+it('applies a conservative pause comparison locally without fetching a second history window', async () => {
+  const user = await setup(false, true)
+  await user.click(screen.getByRole('button', { name: 'Delay pause' }))
+  const counters = screen.getAllByRole('spinbutton', {
+    name: 'Consecutive hits',
+  })
+  expect(counters[1]).toHaveValue(3)
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith(
+      `${path}/replay`,
+      expect.objectContaining({
+        data_id: 'locked',
+        policy: { ...base, stopN: 3 },
+      }),
+      expect.any(AbortSignal)
+    )
+  )
+  expect(
+    vi.mocked(preview).mock.calls.filter(([url]) => url === `${path}/history`)
+  ).toHaveLength(1)
+  expect(change).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(counters[1]).toHaveValue(2)
+})
+
+it('shows a collapsed policy panel on narrow screens and keeps an explicit timezone for custom times', async () => {
+  const user = await setup(true, true)
+  const toggle = screen.getByText('Edit short-term policy')
+  await user.click(toggle)
+  expect(toggle.closest('details')).not.toHaveAttribute('open')
+  await user.click(screen.getByRole('combobox', { name: 'Time range' }))
+  await user.click(await screen.findByRole('option', { name: 'Custom' }))
+  const start = screen.getByLabelText('Start')
+  fireEvent.change(start, { target: { value: '2026-01-01T09:00' } })
+  fireEvent.change(screen.getByLabelText('End'), {
+    target: { value: '2026-01-01T09:30' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Refresh history' }))
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith(
+      `${path}/history`,
+      expect.objectContaining({
+        from: '2026-01-01T01:00:00.000Z',
+        to: '2026-01-01T01:30:00.000Z',
+      }),
+      expect.any(AbortSignal)
+    )
+  )
+  fireEvent.change(start, { target: { value: '2026-01-02T09:00' } })
+  expect(screen.getByRole('button', { name: 'Refresh history' })).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose a valid interval')
+})
+
+it('keeps the group controls and the read-only monitor available inside the lab', async () => {
+  await setup(false, true)
+  expect(
+    screen.getByRole('heading', { name: 'Intelligence history and tuning' })
+  ).toBeVisible()
+  const list = screen.getByRole('navigation', { name: 'Scheduling workbench' })
+  for (const pool of ['R', 'F', 'K']) {
+    expect(within(list).getByText(pool).closest('a')).toHaveAttribute(
+      'href',
+      `/pools/${pool}?tab=quality`
+    )
+  }
+  expect(within(list).getByText('F').closest('a')).toHaveAttribute(
+    'aria-current',
+    'page'
+  )
+  expect(screen.getByRole('button', { name: /DMIT 1/ })).toHaveAttribute(
+    'aria-expanded',
+    'false'
+  )
+})
+
+it('opens a fresh model window without discarding edits or guessing an unsynced account', async () => {
+  const user = await setup(false, true)
+  const probe = '00000000-0000-4000-8000-000000000001'
+  vi.mocked(read).mockResolvedValueOnce({
+    as_of: '2026-12-30T10:22:00+08:00',
+    channels: 1,
+    combinations: 1,
+    open_alerts: 0,
+    in_progress: 0,
+    scores: [
+      {
+        channel_id: 10,
+        actual_model: 'M2',
+        name: 'A',
+        probe_id: probe,
+        status: 'missing',
+      },
+    ],
+  })
+  await user.click(screen.getByRole('button', { name: 'Faster reduction' }))
+  await user.click(screen.getByRole('button', { name: /DMIT 1/ }))
+  await user.click(
+    await screen.findByRole('button', { name: /Replay this round/ })
+  )
+  expect(screen.getByRole('button', { name: /DMIT 1/ })).toHaveAttribute(
+    'aria-expanded',
+    'false'
+  )
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith(
+      `${path}/history`,
+      expect.objectContaining({
+        model: 'M2',
+        locate_probe: probe,
+        synthetic: false,
+      }),
+      expect.any(AbortSignal)
+    )
+  )
+  expect(
+    await screen.findByText(/not yet synced or could not be verified/)
+  ).toBeVisible()
+  expect(screen.getByText('Unsaved changes')).toBeVisible()
+  expect(change).not.toHaveBeenCalled()
+  const count = vi
+    .mocked(preview)
+    .mock.calls.filter(([key]) => key.endsWith('/history')).length
+  await user.click(screen.getByRole('button', { name: 'View all accounts' }))
+  expect(
+    screen.queryByText(/not yet synced or could not be verified/)
+  ).not.toBeInTheDocument()
+  expect(
+    vi.mocked(preview).mock.calls.filter(([key]) => key.endsWith('/history'))
+  ).toHaveLength(count)
 })

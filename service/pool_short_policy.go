@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -91,7 +93,38 @@ func (r *poolRuntime) shortConfig(cfg pools.Config) (any, error) {
 			}
 		}
 	}
-	return map[string]any{"version": cfg.Version, "group": cfg.ShortFor("*"), "models": models, "overrides": overrides, "defaults": defaults, "drafts": cfg.ShortDrafts, "versions": versions, "enabled": r.shortQuality[cfg.ID], "applied": applied}, nil
+	out := map[string]any{"version": cfg.Version, "group": cfg.ShortFor("*"), "models": models, "overrides": overrides, "defaults": defaults, "drafts": cfg.ShortDrafts, "versions": versions, "enabled": r.shortQuality[cfg.ID], "applied": applied}
+	if common.QualityLab {
+		out["lab"] = true
+		if path := os.Getenv("QUALITY_ARCHIVE_PATH"); path != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			archive, _ := readQualityFile(ctx, r.now(), &r.replays.archive, path, 2)
+			out["archive"] = archiveRanges(archive, cfg, models)
+		}
+	}
+	return out, nil
+}
+
+// The archive opens at its original capture time, independently per model.
+func archiveRanges(f *qualityFile, cfg pools.Config, models []string) map[string][2]int64 {
+	ranges := map[string][2]int64{}
+	if f == nil || cfg.Binding == nil {
+		return ranges
+	}
+	for b, line := range f.streams {
+		if b.Pool != cfg.ID || b.Generation != strconv.FormatInt(cfg.Binding.Generation, 10) ||
+			!slices.Contains(models, b.Model) || len(line) == 0 {
+			continue
+		}
+		window := ranges[b.Model]
+		if window[0] == 0 || line[0].at < window[0] {
+			window[0] = line[0].at
+		}
+		window[1] = max(window[1], line[len(line)-1].at+1)
+		ranges[b.Model] = window
+	}
+	return ranges
 }
 
 type shortCommand struct {
@@ -198,6 +231,18 @@ func (r *poolRuntime) checkShort(tx *gorm.DB, v *poolView, cfg pools.Config, raw
 			return out, err
 		}
 		mc := cfg.Models[name]
+		if common.QualityLab {
+			// Disabled lab channels have no dispatch plan. Keep authorization,
+			// binding, version, audit and digest checks intact.
+			if mc.Mode.Mode != pools.Off || r.shortQuality[cfg.ID] || r.moveQuality[cfg.ID] {
+				return out, errors.New("scope_denied")
+			}
+			if !slices.Contains(out.Warnings, "plan_unavailable") {
+				out.Warnings = append(out.Warnings, "plan_unavailable")
+			}
+			inputs = append(inputs, poolHash("isolated", name, mc.Current))
+			continue
+		}
 		var plan *pools.Snapshot
 		if set != nil {
 			plan = set.Plans[poolKey{cfg.ID, name}]

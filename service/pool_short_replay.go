@@ -179,6 +179,36 @@ func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel
 	}
 }
 
+// Equal starting shares are a lab assumption. Missing scores leave the
+// denominator unknown. No production constraints or placements are implied.
+func (out *shortReplay) equalBaseline(lanes []shortLane, adjusted bool) {
+	base, h := make([]float64, len(lanes)), make([]float64, len(lanes))
+	points := make([]*shortPoint, len(lanes))
+	for i := range lanes {
+		base[i] = 1 / float64(len(lanes))
+		points[i] = &lanes[i].Current
+		if adjusted {
+			points[i] = &lanes[i].Adjusted
+		}
+		if points[i].H == nil {
+			out.gap("limited_coverage")
+			return
+		}
+		h[i] = *points[i].H
+	}
+	target := pools.QualityTarget(base, h)
+	if target == nil {
+		out.gap("paused_rescue")
+	}
+	for i, pt := range points {
+		lanes[i].Base = common.GetPointer(base[i] * 100)
+		pt.Weight = common.GetPointer(base[i] * h[i])
+		if target != nil {
+			pt.Target = common.GetPointer(100 * target[i])
+		}
+	}
+}
+
 func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPolicy) (shortReplay, error) {
 	out := shortReplay{Seq: seq, ID: d.meta.ID, Digest: poolHash(d.meta.ID, policy), Gaps: slices.Clone(d.meta.Gaps), Moves: d.moves, Counts: d.counts, Faults: d.faults, Rows: make([]shortRow, 0, len(d.times))}
 	a, b := make([]replayCursor, len(d.lines)), make([]replayCursor, len(d.lines))
@@ -261,7 +291,10 @@ func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPo
 		if d.estimate != nil {
 			input = d.estimate
 		}
-		if len(row.Lanes) > 0 {
+		if len(row.Lanes) > 0 && d.meta.Source == "lab_estimate" {
+			out.equalBaseline(row.Lanes, false)
+			out.equalBaseline(row.Lanes, true)
+		} else if len(row.Lanes) > 0 {
 			out.project(ctx, row, byChannel, bindings, input, synthetic, false)
 			out.project(ctx, row, byChannel, bindings, input, synthetic, true)
 		}

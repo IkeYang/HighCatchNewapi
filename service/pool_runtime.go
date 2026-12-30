@@ -267,6 +267,20 @@ func InitSchedulerPools() error {
 	if err := r.reload(); err != nil {
 		return err
 	}
+	if common.QualityLab {
+		for _, ch := range r.view.Load().Catalog {
+			if ch.Enabled {
+				return errors.New("quality_lab_requires_disabled_channels")
+			}
+		}
+		for _, cfg := range r.view.Load().Configs {
+			for _, mc := range cfg.Models {
+				if mc.Mode.Mode != pools.Off {
+					return errors.New("quality_lab_requires_off_mode")
+				}
+			}
+		}
+	}
 	if err := r.loadMachines(); err != nil {
 		return err
 	}
@@ -307,8 +321,10 @@ func (r *poolRuntime) run(ctx context.Context) {
 	defer minute.Stop()
 	var jobs sync.WaitGroup
 	defer jobs.Wait()
-	jobs.Go(func() { r.planningLoop(ctx, minute.C) })
-	if r.operational {
+	if !common.QualityLab {
+		jobs.Go(func() { r.planningLoop(ctx, minute.C) })
+	}
+	if r.operational && !common.QualityLab {
 		jobs.Go(func() { r.automaticLoop(ctx) })
 	}
 	for {

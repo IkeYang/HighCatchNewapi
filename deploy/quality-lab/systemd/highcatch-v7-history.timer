@@ -1,0 +1,11 @@
+[Unit]
+Description=HighCatch V7 single-instance one-minute history timer
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=3s
+Unit=highcatch-v7-history.service
+
+[Install]
+WantedBy=timers.target

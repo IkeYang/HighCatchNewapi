@@ -59,6 +59,13 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(data["valid_scores"], int(expected is not None))
                 self.assertEqual(data["scores"][0]["score"], expected)
 
+    def test_alert_mode_cannot_disappear_from_the_summary_count(self):
+        self.row.update(mode="alert", alert=False)
+        data = monitor.monitor_summary(None, self.sample)
+        self.assertEqual(data["open_alerts"], 1)
+        self.assertIs(data["scores"][0]["alert"], True)
+        self.assertNotIn("credential_revision", data["scores"][0])
+
     def test_night_and_open_alert_override_a_pass_without_lowering_it(self):
         fields = dict(alert=True, in_monitoring_window=False, active={"secret": "private"})
         self.row.update(fields)
@@ -149,6 +156,38 @@ class MonitorTests(unittest.TestCase):
                 with self.assertRaises(q.SourceError) as caught:
                     monitor.read("/images/" + self.dual, None, None)
                 self.assertEqual(caught.exception.status, 409)
+
+    def test_slow_summary_cannot_return_past_the_round_deadline(self):
+        # An idle timeout alone cannot stop a slow sequence of small chunks.
+        now = [100.0]
+        with patch.object(q.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(q.http.client, "HTTPConnection") as connection:
+            conn = connection.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = "application/json"
+            response.getheader.return_value = "identity"
+
+            def late(_):
+                now[0] = 113.0
+                return json.dumps(self.catalog).encode()
+
+            response.read.side_effect = late
+            with self.assertRaises(ValueError):
+                q.fetch("synthetic-fixture", "channels", deadline=112)
+            conn.close.assert_called_once()
+
+    def test_detail_roster_retry_and_image_share_one_deadline(self):
+        job = dict(probe_id=self.dual, channel_id=self.row["channel_id"], state="done",
+                   actual_model=self.row["actual_model"], credential_revision=self.row["credential_revision"],
+                   detail=dict(scope="both", art={"image": True}))
+        replies = [self.catalog, q.SourceError(409), self.catalog, self.batch, job, PNG]
+        with patch.object(q, "fetch", side_effect=replies) as request:
+            self.assertEqual(monitor.read("/images/" + self.dual, None, None), PNG)
+            self.assertEqual(request.call_count, 6)
+            deadlines = [c.kwargs.get("deadline") for c in request.call_args_list]
+            self.assertTrue(all(isinstance(limit, (float, int)) for limit in deadlines))
+            self.assertEqual(len(set(deadlines)), 1)
 
     def test_transport_has_fixed_destination_methods_and_no_redirects(self):
         with patch.object(q.http.client, "HTTPConnection") as connection:

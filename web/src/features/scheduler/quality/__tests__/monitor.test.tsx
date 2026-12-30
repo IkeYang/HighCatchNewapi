@@ -111,7 +111,7 @@ it('reads only when expanded, even if replay configuration is unavailable', asyn
   expect(toggle).toHaveAttribute('aria-expanded', 'true')
   await screen.findByText('No Data')
   expect(read).toHaveBeenLastCalledWith(
-    path + '/summary',
+    `${path}/summary`,
     expect.any(AbortSignal)
   )
 })
@@ -167,11 +167,11 @@ it('fetches separate probe IDs and keeps the Pelican result after image expiry',
     .spyOn(api, 'get')
     .mockRejectedValue({ response: { status: 404 } })
   vi.mocked(read).mockImplementation(async (url) => {
-    if (url === path + '/summary') return snapshot()
-    if (url === path + '/probes/' + fp) {
+    if (url === `${path}/summary`) return snapshot()
+    if (url === `${path}/probes/${fp}`) {
       return { probe_id: fp, scope: 'fp', image: false }
     }
-    if (url === path + '/probes/' + dual) {
+    if (url === `${path}/probes/${dual}`) {
       return { probe_id: dual, scope: 'both', image: true, pelican: 'pass' }
     }
     throw new Error('unexpected path')
@@ -185,7 +185,7 @@ it('fetches separate probe IDs and keeps the Pelican result after image expiry',
   await user.click(screen.getByRole('button', { name: /Pelican/ }))
   await screen.findByText('Image missing or expired')
   expect(image).toHaveBeenCalledWith(
-    '/api/channel/scheduler/v7' + path + '/images/' + dual,
+    `/api/channel/scheduler/v7${path}/images/${dual}`,
     expect.objectContaining({ responseType: 'blob' })
   )
   expect(screen.getByRole('dialog')).toHaveTextContent('Pelican · Passed')
@@ -209,13 +209,15 @@ it.each(['probe', 'image'])(
     request.mockRejectedValue(changed)
     const user = setup()
     await user.click(await screen.findByRole('button', { name: /Pelican/ }))
-    await screen.findByText('Channel list changed. Refresh to check the new revision.')
+    await screen.findByText(
+      'Channel list changed. Refresh to check the new revision.'
+    )
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByRole('table')).toBeNull()
     expect(request.mock.calls.map(([url]) => url)).toEqual([
-      path + '/summary',
-      path + '/probes/' + dual,
-      path + '/summary',
+      `${path}/summary`,
+      `${path}/probes/${dual}`,
+      `${path}/summary`,
     ])
   }
 )
@@ -240,7 +242,10 @@ it('loads the Beijing cost breakdown on demand and marks incomplete accounting',
     await screen.findByRole('button', { name: /monitoring costs/ })
   )
   await screen.findByText('Some usage or cost data is missing.')
-  expect(read).toHaveBeenLastCalledWith(path + '/costs', expect.any(AbortSignal))
+  expect(read).toHaveBeenLastCalledWith(
+    `${path}/costs`,
+    expect.any(AbortSignal)
+  )
   expect(screen.getByRole('dialog')).toHaveTextContent('0.18')
 })
 
@@ -253,4 +258,125 @@ it('hides a previous batch after a failed refresh instead of reporting failed pr
   await screen.findByText('Monitoring source unavailable')
   expect(screen.queryByRole('table')).toBeNull()
   expect(screen.queryByText('Pelican anomaly')).toBeNull()
+})
+
+it('prioritizes reviews, combines channel and model filters and clears an empty result', async () => {
+  vi.mocked(read).mockResolvedValue(
+    snapshot(
+      [
+        { ...row, name: 'South' },
+        {
+          ...row,
+          name: 'North',
+          channel_id: 55,
+          mode: 'review',
+          alert: true,
+          actual_model: 'B',
+        },
+        { ...row, name: 'South', mode: 'watch', actual_model: 'B' },
+      ],
+      true
+    )
+  )
+  const user = setup()
+  await screen.findByText('Manual review required')
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('North')
+  await user.click(screen.getByRole('button', { name: 'Needs attention' }))
+  expect(screen.getAllByRole('row')).toHaveLength(3)
+  await user.click(screen.getByRole('combobox', { name: 'Upstream' }))
+  await user.click(await screen.findByRole('option', { name: /North/ }))
+  expect(screen.getAllByRole('row')).toHaveLength(2)
+  await user.click(screen.getByRole('combobox', { name: 'Actual Model' }))
+  await user.click(await screen.findByRole('option', { name: 'A' }))
+  expect(await screen.findByText('No matches')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(screen.getAllByRole('row')).toHaveLength(4)
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('distinguishes expired scores from missing scores and a quiet night', async () => {
+  vi.mocked(read).mockResolvedValue(
+    snapshot(
+      [
+        { ...row, valid_until: asOf },
+        {
+          ...row,
+          actual_model: 'B',
+          valid_until: null,
+          score: null,
+          status: 'missing',
+        },
+      ],
+      true
+    )
+  )
+  setup()
+  expect(await screen.findByText('Expired')).toBeVisible()
+  expect(screen.getByText('Missing')).toBeVisible()
+  expect(screen.getAllByText('No valid score')).toHaveLength(2)
+  expect(screen.queryByText('Overnight break')).toBeNull()
+})
+
+it('drills down from the live status cards without another read or losing a valid zero', async () => {
+  const data = snapshot(
+    [
+      { ...row, name: 'Review', mode: 'review', alert: true },
+      {
+        ...row,
+        name: 'Open',
+        channel_id: 43,
+        alert: true,
+        score: 0,
+        pelican: 'alert',
+      },
+      {
+        ...row,
+        name: 'Working',
+        channel_id: 44,
+        active: true,
+        score: null,
+        status: 'missing',
+      },
+    ],
+    true
+  )
+  data.in_progress = 1
+  vi.mocked(read).mockResolvedValue(data)
+  const user = setup()
+  await screen.findByText('Manual review required')
+  const alerts = screen.getByRole('button', { name: /Open alerts/ })
+  await user.click(alerts)
+  expect(screen.getAllByRole('row')).toHaveLength(3)
+  expect(alerts).toHaveAttribute('aria-pressed', 'true')
+  await user.click(screen.getByRole('button', { name: /Pending reviews/ }))
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('Review')
+  expect(screen.getAllByRole('row')).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: /Tests in progress/ }))
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('Working')
+  await user.click(screen.getByRole('button', { name: /Valid combinations/ }))
+  expect(screen.getByText('Pelican anomaly · 0')).toBeVisible()
+  expect(screen.queryByText('Working')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(screen.getAllByRole('row')).toHaveLength(4)
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('opens the exact dual round, never a standalone fingerprint or a model without access', async () => {
+  const jump = vi.fn()
+  vi.mocked(read).mockResolvedValue(
+    snapshot([
+      row,
+      { ...row, channel_id: 43, actual_model: 'B' },
+      { ...row, channel_id: 44, probe_id: null },
+    ])
+  )
+  const user = setup(<Monitor userId={7} replay={{ models: ['A'], jump }} />)
+  const actions = await screen.findAllByRole('button', {
+    name: /Replay this round/,
+  })
+  expect(actions).toHaveLength(3)
+  const enabled = actions.filter((b) => !b.hasAttribute('disabled'))
+  expect(enabled).toHaveLength(1)
+  await user.click(enabled[0])
+  expect(jump).toHaveBeenCalledWith('A', dual)
 })

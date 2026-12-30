@@ -1,0 +1,62 @@
+[Unit]
+Description=HighCatch V7 isolated quality replay desk
+After=network.target highcatch-v7-monitor.socket
+Wants=highcatch-v7-monitor.socket
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+User=hcv7lab
+Group=hcv7lab
+Slice=hcv7.slice
+WorkingDirectory=/var/lib/highcatch-v7/hcv7lab
+EnvironmentFile=/etc/highcatch-v7/private/lab.env
+Environment=PORT=19190 BIND_ADDRESS=127.0.0.1 DEFAULT_LANGUAGE=zh-CN
+Environment=SQLITE_PATH=/var/lib/highcatch-v7/hcv7lab/quality-lab.sqlite
+Environment=SQLITE_MAX_OPEN_CONNS=3 SQLITE_BUSY_TIMEOUT_MS=4000
+Environment=HC_V7_JOURNAL=/var/lib/highcatch-v7/hcv7lab/journal
+Environment=HC_V7_DISABLE_PROBES=true HC_V7_OPERATIONS=false HC_V7_DIRECT_GROUP_KEYS=false
+Environment=HC_V7_SHORT_QUALITY_POOLS= HC_V7_QUALITY_MIGRATION_POOLS=
+Environment=QUALITY_REPLAY_PATH=/var/lib/highcatch-v7/published/replay.json
+Environment=QUALITY_ARCHIVE_PATH=/var/lib/highcatch-v7/hcv7lab/history.json
+Environment=QUALITY_MONITOR_SOCKET=/run/highcatch-v7/monitor.sock
+Environment=QUALITY_PRESSURE_PATH=/var/lib/highcatch-v7/published/pressure
+Environment=GOMAXPROCS=2 GOMEMLIMIT=384MiB TRUSTED_PROXIES=none GIN_MODE=release
+Environment=PASSWORD_LOGIN_ENCRYPTION_ENABLED=true
+ExecStart=/opt/highcatch-v7/current/lab quality-lab --log-dir=
+Restart=on-failure
+RestartSec=45s
+TimeoutStopSec=25s
+CPUQuota=60%
+MemoryHigh=448M
+MemoryMax=576M
+TasksMax=32
+LimitNOFILE=1024
+LimitCORE=0
+UMask=0077
+Nice=14
+IOSchedulingClass=idle
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=20
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:19190
+ReadWritePaths=/var/lib/highcatch-v7/hcv7lab
+ReadOnlyPaths=/var/lib/highcatch-v7/published
+InaccessiblePaths=/var/lib/highcatch-v7/hcv7link /var/lib/highcatch-v7/hcv7read /etc/highcatch-v7/private
+
+[Install]
+WantedBy=multi-user.target

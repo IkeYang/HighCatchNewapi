@@ -49,6 +49,13 @@ var buildFS embed.FS
 var indexPage []byte
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "quality-lab" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		if err := runQualityLab(); err != nil {
+			log.Fatal("Isolated quality lab could not start or stop cleanly")
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -353,7 +360,9 @@ func InitResources() error {
 	model.InitOptionMap()
 
 	// 清理旧的磁盘缓存文件
-	common.CleanupOldCacheFiles()
+	if !common.QualityLab {
+		common.CleanupOldCacheFiles()
+	}
 
 	// Initialize SQL Database
 	err = model.InitLogDB()
@@ -367,10 +376,10 @@ func InitResources() error {
 		return err
 	}
 
-	perfmetrics.Init()
-
-	// 启动系统监控
-	common.StartSystemMonitor()
+	if !common.QualityLab {
+		perfmetrics.Init()
+		common.StartSystemMonitor()
+	}
 
 	// Initialize i18n
 	err = i18n.Init()

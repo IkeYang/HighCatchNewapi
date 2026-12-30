@@ -61,17 +61,18 @@ func (e qualityProbe) valid() bool {
 func (e qualityProbe) expires() int64 { return min(e.UntilMS, e.Observed+qualityGapMS) }
 
 type qualityFile struct {
-	Schema     int              `json:"schema_version"`
-	Source     string           `json:"source"`
-	Synced     int64            `json:"synced_ms"`
-	Unmapped   int              `json:"unmapped"`
-	Duplicates int              `json:"duplicates"`
-	Bindings   []qualityBinding `json:"bindings"`
-	Events     []qualityProbe   `json:"events"`
-	streams    map[qualityBinding][]qualityProbe
-	file       os.FileInfo
-	readAt     int64
-	recheck    int64
+	MonitorCohort bool             `json:"monitor_cohort,omitempty"`
+	Schema        int              `json:"schema_version"`
+	Source        string           `json:"source"`
+	Synced        int64            `json:"synced_ms"`
+	Unmapped      int              `json:"unmapped"`
+	Duplicates    int              `json:"duplicates"`
+	Bindings      []qualityBinding `json:"bindings"`
+	Events        []qualityProbe   `json:"events"`
+	streams       map[qualityBinding][]qualityProbe
+	file          os.FileInfo
+	readAt        int64
+	recheck       int64
 }
 
 type historyReader struct {
@@ -102,13 +103,17 @@ func readQualityFile(ctx context.Context, now time.Time, cache *atomic.Pointer[q
 		return nil, "unconfigured"
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || !qualityHistoryPathPrivate(path, info) || info.Size() > 64<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<20 {
+		return nil, "unavailable"
+	}
+	shared := !qualityHistoryPathPrivate(path, info)
+	if shared && (!common.QualityLab || schema != replaySchema || path != os.Getenv("QUALITY_REPLAY_PATH") || !labSharedReplay(path, info)) {
 		return nil, "unavailable"
 	}
 	// Always validate permissions before reusing the immutable index. A
 	// future observation excluded on the last read must become visible on time.
 	ms := now.UnixMilli()
-	if old := cache.Load(); old != nil && old.Schema == schema && old.file != nil && ms >= old.readAt && (old.recheck == 0 || ms < old.recheck) &&
+	if old := cache.Load(); old != nil && old.Schema == schema && old.file != nil && (!shared || old.MonitorCohort) && (!old.MonitorCohort || common.QualityLab) && ms >= old.readAt && (old.recheck == 0 || ms < old.recheck) &&
 		os.SameFile(info, old.file) && info.Size() == old.file.Size() && info.ModTime().Equal(old.file.ModTime()) {
 		return old, "dmit_v2"
 	}
@@ -118,7 +123,7 @@ func readQualityFile(ctx context.Context, now time.Time, cache *atomic.Pointer[q
 	}
 	defer fd.Close()
 	opened, err := fd.Stat()
-	if err != nil || !os.SameFile(info, opened) {
+	if err != nil || !os.SameFile(info, opened) || opened.Mode() != info.Mode() || opened.Size() != info.Size() {
 		return nil, "unavailable"
 	}
 	f := qualityFile{file: opened, readAt: ms}
@@ -127,7 +132,7 @@ func readQualityFile(ctx context.Context, now time.Time, cache *atomic.Pointer[q
 	if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || f.Schema != schema || f.Source != "dmit_v2" || f.Synced <= 0 || f.Synced > now.UnixMilli()+30000 || len(f.Bindings) > 2048 || len(f.Events) > 200000 {
 		return nil, "unavailable"
 	}
-	if ctx.Err() != nil || f.index(ms) != nil || ctx.Err() != nil {
+	if shared && !f.MonitorCohort || ctx.Err() != nil || f.index(ms) != nil || ctx.Err() != nil {
 		return nil, "unavailable"
 	}
 	cache.Store(&f)
@@ -136,6 +141,9 @@ func readQualityFile(ctx context.Context, now time.Time, cache *atomic.Pointer[q
 
 func (f *qualityFile) index(now int64) error {
 	bad := errors.New("invalid_quality_history")
+	if f.MonitorCohort && (!common.QualityLab || f.Schema != replaySchema) {
+		return bad
+	}
 	f.streams = make(map[qualityBinding][]qualityProbe)
 	type key struct {
 		pool, model string
@@ -144,7 +152,11 @@ func (f *qualityFile) index(now int64) error {
 	periods := map[key][]qualityBinding{}
 	for _, b := range f.Bindings {
 		gen, err := strconv.ParseInt(b.Generation, 10, 64)
-		if err != nil || gen <= 0 || strconv.FormatInt(gen, 10) != b.Generation || !pools.ValidPool(b.Pool) || b.Channel < 1 || b.Model == "" || b.Actual == "" || len(b.Model) > 128 || len(b.Actual) > 128 || !pools.ValidID(b.Revision) || !pools.ValidID(b.Account) || b.From <= 0 || b.Until != 0 && b.Until <= b.From {
+		validPool := pools.ValidPool(b.Pool)
+		if f.MonitorCohort {
+			validPool = b.Pool == "monitor" && b.Model == b.Actual && gen == 1
+		}
+		if err != nil || gen <= 0 || strconv.FormatInt(gen, 10) != b.Generation || !validPool || b.Channel < 1 || b.Model == "" || b.Actual == "" || len(b.Model) > 128 || len(b.Actual) > 128 || !pools.ValidID(b.Revision) || !pools.ValidID(b.Account) || b.From <= 0 || b.Until != 0 && b.Until <= b.From {
 			return bad
 		}
 		k := key{b.Pool, b.Model, b.Channel}

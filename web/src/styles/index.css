@@ -745,3 +745,122 @@ For commercial licensing, please contact support@quantumnous.com
     display: none;
   }
 }
+
+/* Give the isolated replay desk a consistent, high-contrast comparison palette. */
+.quality-lab {
+  --radius: 0.625rem;
+  --primary: oklch(0.47 0.15 259);
+  --primary-foreground: white;
+  --chart-1: oklch(0.55 0.2 257);
+  --chart-2: oklch(0.54 0.11 175);
+  --chart-3: oklch(0.59 0.16 47);
+  --chart-4: oklch(0.56 0.17 312);
+  --chart-5: oklch(0.55 0.17 352);
+}
+.dark .quality-lab {
+  --primary: oklch(0.75 0.13 255);
+  --primary-foreground: oklch(0.18 0.03 258);
+  --chart-1: oklch(0.74 0.14 258);
+  --chart-2: oklch(0.77 0.13 169);
+  --chart-3: oklch(0.8 0.14 55);
+  --chart-4: oklch(0.74 0.14 304);
+  --chart-5: oklch(0.76 0.14 350);
+}
+
+.quality-table .quality-label {
+  display: none;
+}
+
+/* Compare the two independent probes / two policies side by side on a phone.
+   Use the desk panel width so a laptop with the policy editor open also fits. */
+@container (width < 61rem) {
+  .quality-table,
+  .quality-table tbody {
+    display: block;
+  }
+  .quality-table thead {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .quality-table tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 0.8rem;
+    height: auto;
+    padding: 0.875rem;
+  }
+  .quality-table tbody td {
+    min-width: 0;
+    padding: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+  .quality-table td .quality-label {
+    display: block;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    margin-bottom: 0.25rem;
+  }
+  .quality-table td[colspan],
+  .quality-monitor td:last-child,
+  .quality-comparison td:is(:first-child, :nth-child(2), :last-child) {
+    grid-column: 1 / -1;
+  }
+  .quality-monitor td:last-child:not([colspan]),
+  .quality-comparison td:last-child,
+  .quality-history-share {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+  }
+  .quality-monitor td:last-child:not([colspan]),
+  .quality-comparison td:last-child {
+    border-top: 1px solid var(--border);
+    padding-top: 0.5rem;
+  }
+  .quality-monitor td:first-child:not([colspan]),
+  .quality-comparison td:first-child {
+    font-weight: 600;
+  }
+  .quality-monitor td:is(:nth-child(3), :nth-child(4)) button {
+    min-width: 4.25rem;
+    min-height: 2rem;
+  }
+  .quality-comparison td:is(:nth-child(3), :nth-child(4)) {
+    background: color-mix(in oklch, var(--muted) 58%, transparent);
+    padding: 0.5rem;
+    align-self: stretch;
+    border-radius: var(--radius);
+  }
+  .quality-ledger tbody > tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+  .quality-ledger
+    td:is(
+      :nth-child(1),
+      :nth-child(2),
+      :nth-child(7),
+      :nth-child(8),
+      :nth-child(9),
+      :nth-child(10)
+    ) {
+    grid-column: span 2;
+  }
+  .quality-ledger td:last-child {
+    grid-column: 1 / -1;
+  }
+  .quality-ledger td:first-child button {
+    height: auto;
+    padding: 0;
+    white-space: normal;
+  }
+}

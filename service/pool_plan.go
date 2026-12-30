@@ -375,6 +375,10 @@ func (r *poolRuntime) preview(ctx context.Context, v *poolView, cfg pools.Config
 }
 
 func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
+	if common.QualityLab {
+		// The lab has no dispatch plans or plan ledger, even on a forced refresh.
+		return nil
+	}
 	v, now := r.view.Load(), r.now()
 	if !r.leader() || !r.ledger.ready() {
 		return model.ErrPoolStandby

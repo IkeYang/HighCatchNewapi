@@ -18,11 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { expect, it } from 'vitest'
 
+import { replayCsv } from '../replay-csv'
 import {
   actual,
+  compareTargets,
   chartDefault,
+  chartInterval,
   delta,
   nextPelicanIndex,
+  nextAnomalyIndex,
   roundPageSize,
   episodes,
   points,
@@ -39,11 +43,11 @@ const p = {
   y90: 75,
   top: 95,
   fastOn: true,
-  fastX: 20,
+  fastX: 20 as const,
   fastN: 1,
   fastCap: 8,
   stopOn: true,
-  stopX: 0,
+  stopX: 0 as const,
   stopN: 5,
   openN: 2,
   step: 50,
@@ -188,4 +192,196 @@ it('counts a pause carried across a gap only at its original entry', () => {
   expect(events).toHaveLength(2)
   expect(events[0]).toMatchObject({ stop: 0, lost: 1, continued: false })
   expect(events[1]).toMatchObject({ stop: 2, open: 3, continued: true })
+})
+
+it('locates the next new anomaly, never a carried score or repeated warning', () => {
+  const rows = rounds(
+    lane(100),
+    { ...lane(0), observed: false },
+    { ...lane(100), observed: false, fp_observed: true, fingerprint: false },
+    lane(0),
+    { ...lane(0), id: 'B' }
+  )
+  expect(nextAnomalyIndex(rows, 'A', 0)).toBe(2)
+  expect(nextAnomalyIndex(rows, 'A', 2)).toBe(3)
+  expect(nextAnomalyIndex(rows, 'A', 3)).toBe(-1)
+  expect(nextAnomalyIndex(rows, '', 3)).toBe(4)
+})
+
+it('preserves a one-probe drop and the return to full weight during downsampling', () => {
+  const rows = rounds(...Array.from({ length: 2016 }, () => lane(100)))
+  rows[51].lanes = [lane(8)]
+  rows[53].lanes = [lane(95)]
+  const indexes = points(rows, 'A', 'h', 0).map((p) => p.index)
+  expect(indexes).toEqual(expect.arrayContaining([51, 52, 53, 54]))
+})
+
+it('shows the account with a genuine decline when the group also contains a longer healthy trace', () => {
+  const healthy = { ...lane(100), id: 'healthy' }
+  const paused = { ...lane(0, true), id: 'paused' }
+  const rows = [
+    { at: 1, lanes: [healthy] },
+    { at: 2, lanes: [healthy, paused] },
+  ]
+  expect(chartDefault(rows, '')).toEqual({ focus: 'paused', metric: 'h' })
+  expect(chartDefault(rows, 'healthy')).toEqual({
+    focus: 'healthy',
+    metric: 'h',
+  })
+})
+
+it('integrates risk over actual active intervals with a full denominator and a clipped sync boundary', () => {
+  const pair = (bad: number, after: number, active = true) => {
+    const a = lane(0),
+      b = lane(100)
+    a.in_monitoring_window = active
+    b.in_monitoring_window = active
+    a.current = { ...a.current, p: bad }
+    b.current = { ...b.current, p: 100 - bad }
+    a.adjusted = { ...a.adjusted, p: after }
+    b.adjusted = { ...b.adjusted, p: 100 - after }
+    return [a, { ...b, id: 'B' }]
+  }
+  const missing = pair(15, 4)
+  delete missing[1].adjusted.p
+  const rows = [
+    { at: 10, lanes: pair(20, 10) },
+    { at: 12, lanes: pair(5, 0) },
+    { at: 18, lanes: missing },
+    { at: 20, lanes: pair(50, 20, false) },
+    { at: 25, lanes: pair(50, 20) },
+  ]
+  const measured = compareTargets(rows, 19)
+  expect(measured).toMatchObject({ covered: 8, low: 8, peak: 10, peakIndex: 0 })
+  expect(measured.before).toBe(8.75)
+  expect(measured.after).toBe(2.5)
+  expect(compareTargets(rows, 26).covered).toBe(9)
+  expect(compareTargets(rows, 26).peakIndex).toBe(4)
+})
+
+it('distinguishes a zero share from missing comparisons and skips clean periods for low-score averages', () => {
+  const a = lane(100)
+  a.in_monitoring_window = true
+  a.current.p = 100
+  const stats = compareTargets([{ at: 10, lanes: [a] }], 30)
+  expect(stats.covered).toBe(20)
+  expect(stats.low).toBe(0)
+  expect(stats.after).toBeUndefined()
+  expect(stats.before).toBeUndefined()
+  expect(compareTargets([{ at: 20, lanes: [a] }], 10).peak).toBeUndefined()
+})
+
+it('zooms around the cursor with the exact adjacent steps and original round indices', () => {
+  const rows = rounds(...Array.from({ length: 50 }, () => lane(100)))
+  const middle = chartInterval(rows, 26, true)
+  expect(middle).toMatchObject({
+    start: rows[20].at,
+    end: rows[32].at,
+    left: 19,
+    right: 34,
+  })
+  expect(chartInterval(rows, 0, true)).toMatchObject({
+    left: 0,
+    start: rows[0].at,
+    end: rows[12].at,
+  })
+  expect(chartInterval(rows, 49, true)).toMatchObject({
+    end: rows[49].at,
+    right: 50,
+  })
+  expect(chartInterval(rows, 26, false)).toMatchObject({ left: 0, right: 50 })
+  expect(rows).toHaveLength(50)
+})
+
+it('keeps gaps for a changed roster and measured placements that fall between sampled points', () => {
+  const rows = rounds(...Array.from({ length: 2016 }, () => lane(100)))
+  rows[55].lanes = []
+  rows[57].lanes[0].total = 4
+  rows[57].lanes[0].sent = 2
+  const chart = points(rows, 'A', 'p', 0)
+  expect(chart.find((r) => r.index === 55)).toBeDefined()
+  expect(chart.find((r) => r.index === 57)?.actual).toBe(50)
+  expect(chart.find((r) => r.index === 58)).toBeDefined()
+})
+
+it('marks uncertainty about upstream clearance on a recovered episode', () => {
+  const held = lane(0)
+  held.adjusted = { ...held.adjusted, why: 'clearance_unknown', x: 100 }
+  const records = rounds(lane(0, true), held, lane(50), lane(100))
+  expect(episodes(records, 'A')[0]).toMatchObject({
+    stop: 0,
+    open: 2,
+    full: 3,
+    clearanceUnknown: true,
+  })
+  expect(episodes(records, 'A', 'current')[0].clearanceUnknown).toBeFalsy()
+})
+
+it('exports the whole frozen model pool without source identifiers, sessions or invented zeroes', () => {
+  const left = {
+    ...lane(0, true),
+    id: '=private',
+    fp_observed: true,
+    fingerprint: false,
+    pelican: false,
+    alert: true,
+  }
+  left.adjusted = { ...left.adjusted, p: 0 }
+  const right = { ...lane(undefined), id: 'tenant-private', observed: false }
+  const data = {
+    data_id: 'private-window',
+    version: 3,
+    source: 'lab_estimate',
+    synced_ms: 12,
+    from_ms: 1,
+    to_ms: 100,
+    duplicates: 0,
+    unmapped: 2,
+    valid: 1,
+    unknown: 1,
+    gaps: [],
+    accounts: [left, right].map((v, i) => ({
+      id: v.id,
+      account_id: 'secret-account',
+      channel_id: i + 1,
+      actual_model: '@private-model',
+      historical: false,
+    })),
+  }
+  const result = {
+    data_id: data.data_id,
+    digest: 'private-digest',
+    seq: 1,
+    gaps: [],
+    rows: [{ at: 10, lanes: [left, right] }],
+    moves: [{ session: 'private-session', from: 1, to: 2, eligible_ms: 3 }],
+  }
+  const lines = replayCsv(data, result, p, 'F', 2)
+  expect(lines).toHaveLength(3)
+  expect(lines.join('')).not.toMatch(/private|secret|tenant/)
+  const read = (row: string) => row.trim().slice(1, -1).split('","')
+  const row = (i: number) =>
+    Object.fromEntries(read(lines[0]).map((key, j) => [key, read(lines[i])[j]]))
+  expect(row(1)).toMatchObject({
+    source: 'lab_estimate',
+    pool: 'F',
+    model: 'M2',
+    lane: 'L1',
+    at_ms: '10',
+    current_x: '0',
+    adjusted_p: '0',
+    actual_pct: '',
+    alert: 'true',
+    alpha: '0.5',
+  })
+  expect(row(2)).toMatchObject({
+    lane: 'L2',
+    adjusted_p: '',
+    adjusted_h: '',
+    observed: 'false',
+    alert: '',
+  })
+  expect(
+    replayCsv(data, { ...result, data_id: 'mismatch' }, p, 'F', 2)
+  ).toEqual([])
 })

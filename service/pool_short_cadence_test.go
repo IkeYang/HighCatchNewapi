@@ -228,3 +228,168 @@ func TestCadenceReplayFileIsolation(t *testing.T) {
 	legacy.Policy = pelicanFinal
 	assert.False(t, legacy.scored())
 }
+
+func TestCadenceReplayRestDoesNotBuildStreak(t *testing.T) {
+	night := time.Date(2026, 1, 1, 18, 10, 0, 0, time.UTC).UnixMilli()
+	// Explicit jobs can finish during the rest period. No window flag
+	// is available in historic records. Do not infer an overnight streak.
+	line := []qualityProbe{cadenceGold("one", night, 0), cadenceGold("two", night+5*cadenceMinute, 0)}
+	var c replayCursor
+	c.advanceCadence(pools.ShortDefaults("F"), line, line[1].at)
+	pt := c.cadencePoint(line[1].at, true)
+	assert.LessOrEqual(t, pt.Bad, 1)
+	assert.NotEqual(t, "stop", pt.Mode)
+}
+
+func TestCadenceReplayCohortReadBoundary(t *testing.T) {
+	dir := privateQualityHistoryTestDir(t)
+	path := filepath.Join(dir, "replay.json")
+	t.Setenv("QUALITY_REPLAY_PATH", path)
+	t.Cleanup(func() { common.QualityLab = false })
+	start := evidenceEpoch
+	one := cadenceGold("one", start, 0)
+	one.Pool, one.Model = "monitor", one.Actual
+	raw, err := common.Marshal(map[string]any{"schema_version": 3, "source": "dmit_v2", "synced_ms": start + 10,
+		"monitor_cohort": true, "bindings": []qualityBinding{one.qualityBinding}, "events": []qualityProbe{one, one}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	now := time.UnixMilli(start + 20)
+	var cache qualityCache
+	_, status := readQualityFile(t.Context(), now, &cache.replay, path, replaySchema)
+	require.Equal(t, "unavailable", status)
+	common.QualityLab = true
+	f, status := readQualityFile(t.Context(), now, &cache.replay, path, replaySchema)
+	require.Equal(t, "dmit_v2", status)
+	require.Len(t, f.streams[one.qualityBinding], 1)
+	assert.Equal(t, 1, f.Duplicates)
+	t.Setenv("QUALITY_HISTORY_PATH", path)
+	_, status = loadQualityHistory(now)
+	assert.Equal(t, "unavailable", status)
+}
+
+func TestCadenceReplayGroupStreaks(t *testing.T) {
+	at := time.Date(2026, 1, 1, 2, 0, 0, 0, time.UTC).UnixMilli()
+	for _, test := range []struct {
+		group        string
+		stop, reopen int
+		step         float64
+	}{{"R", 3, 1, 65}, {"F", 2, 2, 50}, {"K", 1, 2, 40}} {
+		t.Run(test.group, func(t *testing.T) {
+			policy := pools.ShortDefaults(test.group)
+			scores := []int{100}
+			for range test.stop {
+				scores = append(scores, 0)
+			}
+			for range test.reopen + 1 {
+				scores = append(scores, 100)
+			}
+			var c replayCursor
+			var line []qualityProbe
+			for i, x := range scores {
+				e := cadenceGold(string(rune('a'+i)), at+int64(i)*5*cadenceMinute, x)
+				e.Alert = common.GetPointer(i > 0 && i < test.stop+test.reopen)
+				e.Review = common.GetPointer(false)
+				line = append(line, e)
+				for range 10 {
+					c.advanceCadence(policy, line, e.at)
+				}
+				pt := c.cadencePoint(e.at, true)
+				require.NotNil(t, pt.H)
+				if i > 0 && i <= test.stop {
+					require.Equal(t, i, pt.Bad)
+					require.Equal(t, i == test.stop, pt.Entered)
+				}
+				if i >= test.stop && i < test.stop+test.reopen {
+					require.Zero(t, *pt.H)
+				}
+				if i == test.stop+test.reopen {
+					require.Equal(t, "reopened", pt.Why)
+					require.InDelta(t, min(test.step, *pt.C), *pt.H, 1e-7)
+				}
+			}
+		})
+	}
+}
+
+func TestCadenceReplayAllPaused(t *testing.T) {
+	for _, values := range [][]*float64{{common.GetPointer(0.), common.GetPointer(0.)}, {nil, common.GetPointer(100.)}} {
+		lanes := []shortLane{{Current: shortPoint{H: values[0]}}, {Current: shortPoint{H: values[1]}}}
+		var out shortReplay
+		out.equalBaseline(lanes, false)
+		for _, lane := range lanes {
+			require.Nil(t, lane.Current.Target)
+			require.Nil(t, lane.Current.Feasible)
+		}
+		if values[0] == nil {
+			require.Contains(t, out.Gaps, "limited_coverage")
+		} else {
+			require.Contains(t, out.Gaps, "paused_rescue")
+		}
+	}
+}
+
+func TestCadenceReplayDoesNotInheritPriorAlarmAcrossRevision(t *testing.T) {
+	at := time.Date(2026, 1, 1, 2, 0, 0, 0, time.UTC).UnixMilli()
+	a := cadenceGold("same-id", at, 0)
+	a.Alert = common.GetPointer(true)
+	a.From = at
+	a.Until = at + cadenceMinute
+	b := cadenceGold("same-id", a.Until, 100)
+	b.Revision = "new"
+	b.From = a.Until
+	d := frozenQuality{
+		meta:    historyMeta{From: at, To: at + 2*cadenceMinute, DualCadence: true, Source: "monitor", Accounts: []historyAccount{{ID: "a"}, {ID: "b"}}},
+		lines:   []qualityBinding{a.qualityBinding, b.qualityBinding},
+		probes:  [][]qualityProbe{{a}, {b}},
+		current: pools.ShortDefaults("K"),
+	}
+	require.NoError(t, d.timeline())
+	out, err := d.run(t.Context(), 1, d.current)
+	require.NoError(t, err)
+	require.Len(t, out.Rows, 2)
+	require.Len(t, out.Rows[0].Lanes, 1)
+	require.Len(t, out.Rows[1].Lanes, 1)
+	require.True(t, out.Rows[0].Lanes[0].Current.Entered)
+	require.Nil(t, out.Rows[1].Lanes[0].Alert)
+	require.Equal(t, 100., *out.Rows[1].Lanes[0].Current.H)
+}
+
+func TestCadenceReplayLocateVerifiedRound(t *testing.T) {
+	const probe = "00000000-0000-4000-8000-000000000001"
+	gold := cadenceGold(probe, evidenceEpoch+cadenceMinute, 0)
+	state := qualityProbe{replayEvidence: replayEvidence{Scope: "state", ForProbe: probe}, at: gold.at + 1000}
+	d := frozenQuality{
+		meta: historyMeta{Source: "monitor", From: evidenceEpoch, To: evidenceEpoch + 2*cadenceMinute,
+			Accounts: []historyAccount{{ID: "other"}, {ID: "selected"}}},
+		probes: [][]qualityProbe{{}, {gold, state}},
+	}
+	// The result and the independent roster confirmation must have been
+	// verified on one binding. The returned location contains no probe ID.
+	anchor := d.locateMonitorProbe(probe)
+	require.NotNil(t, anchor)
+	assert.Equal(t, "selected", anchor.ID)
+	assert.Equal(t, gold.at, anchor.At)
+	raw, err := common.Marshal(anchor)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), probe)
+	assert.Len(t, d.meta.Accounts, 2)
+	d.probes = [][]qualityProbe{{state}, {gold}}
+	assert.Nil(t, d.locateMonitorProbe(probe), "confirmation on another credential")
+	d.probes = [][]qualityProbe{{gold}, {gold, state}}
+	assert.Nil(t, d.locateMonitorProbe(probe), "ambiguous probe")
+	d.probes = [][]qualityProbe{{}, {gold, state}}
+	d.meta.Accounts[1].Historical = true
+	assert.Nil(t, d.locateMonitorProbe(probe), "retired binding")
+	d.meta.Accounts[1].Historical = false
+	d.meta.To = gold.at
+	assert.Nil(t, d.locateMonitorProbe(probe), "end is exclusive")
+	d.meta.To = state.at + 1000
+	d.meta.Source = "archive"
+	assert.Nil(t, d.locateMonitorProbe(probe), "archive cannot be matched to current monitoring")
+	d.meta.Source = "monitor"
+	d.probes[1][0].Scope = "fp"
+	assert.Nil(t, d.locateMonitorProbe(probe), "independent fingerprint")
+	d.probes[1][0] = gold
+	d.gap("stale_snapshot")
+	assert.Nil(t, d.locateMonitorProbe(probe), "stale roster")
+}

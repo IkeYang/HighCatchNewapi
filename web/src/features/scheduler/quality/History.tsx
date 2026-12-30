@@ -17,29 +17,43 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { Download, RefreshCw } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DateTimePicker } from '@/components/datetime-picker'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { downloadCsv } from '@/lib/csv'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { preview } from '../pools/api'
 import { Pick } from '../pools/Fields'
+import type { PoolId } from '../pools/types'
+import { HistoryStats } from './HistoryStats'
+import { replayCsv } from './replay-csv'
 import { label, windowOf } from './series'
+import { displayTime, parseTime } from './time-range'
 import { Timeline } from './Timeline'
 import type { Policy, Range, Snapshot } from './types'
 import { useReplay } from './use-replay'
 import { useText } from './use-text'
 
 type Props = {
+  locateProbe?: string
+  dataset: string
+  chooseDataset: (value: string) => void
+  hasArchive: boolean
+  archiveRange?: [number, number]
+  lab?: boolean
+  lockDataset: boolean
   path: string
   model: string
+  pool: PoolId
+  modelNumber: number
   channel?: number
   userId: number
   version: number
@@ -53,22 +67,33 @@ type Props = {
 export function History(props: Props) {
   const { t } = useTranslation()
   const [zone, setZone] = useState('Asia/Shanghai')
-  const { number, clock, describe } = useText(zone)
+  const { clock, describe } = useText(zone)
   const [hours, setHours] = useState('24')
+  const [changedRange, setChangedRange] = useState(false)
+  const jumpTarget = useRef<HTMLDivElement>(null)
+  const probe =
+    !changedRange && props.dataset === 'dmit_v2' ? props.locateProbe : undefined
   const [dates, setDates] = useState(() => windowOf(24))
-  const [start, setStart] = useState<Date | undefined>(
-    () => new Date(dates.from)
-  )
-  const [end, setEnd] = useState<Date | undefined>(() => new Date(dates.to))
-  const [source, setSource] = useState('dmit_v2')
+  const [startText, setStart] = useState(() => displayTime(dates.from, zone))
+  const [endText, setEnd] = useState(() => displayTime(dates.to, zone))
+  const source = props.dataset
+  const archive = source === 'archive' && props.archiveRange
+  const period = archive
+    ? {
+        from: new Date(archive[0]).toISOString(),
+        to: new Date(archive[1]).toISOString(),
+      }
+    : dates
   const [scenario, setScenario] = useState(8)
   const [query, setQuery] = useState('')
   const [choice, setChoice] = useState<{ model: string; id: string }>()
   const [previous, setPrevious] = useState<{ model: string; valid: number }>()
   const synthetic = source === 'synthetic'
   const body: Range = {
+    locate_probe: probe,
     model: props.model,
-    ...dates,
+    ...period,
+    archive: archive ? true : undefined,
     synthetic,
     estimate: source === 'estimate',
     scenario: synthetic ? scenario : undefined,
@@ -95,24 +120,30 @@ export function History(props: Props) {
   const data = request.data
   const accounts = data?.accounts ?? []
   const valid = props.valid && props.version === data?.version
-  const { busy, result, error } = useReplay(
-    props.path,
-    data,
-    props.policy,
-    valid,
-    props.flush
-  )
-  const preferred =
-    choice?.model === props.model
-      ? choice.id
-      : (
-          accounts.find(
-            (a) => a.channel_id === props.channel && !a.historical
-          ) ?? accounts.find((a) => a.channel_id === props.channel)
-        )?.id
+  const {
+    busy,
+    result,
+    error,
+    current: policyMatches,
+  } = useReplay(props.path, data, props.policy, valid, props.flush)
+  const fromMonitor = !!probe && choice?.model !== props.model
+  const byChannel =
+    accounts.find((a) => a.channel_id === props.channel && !a.historical) ??
+    accounts.find((a) => a.channel_id === props.channel)
+  let preferred = byChannel?.id
+  if (fromMonitor) preferred = data?.location?.id
+  if (choice?.model === props.model) preferred = choice.id
   const current = accounts.find((a) => a.id === preferred)
   const focus = current?.id ?? ''
   const display = current ? label(current) : ''
+  const unverified = fromMonitor && data && (!current || !data.location)
+  const targetId = fromMonitor ? data?.data_id : undefined
+  useEffect(() => {
+    if (targetId) {
+      jumpTarget.current?.focus({ preventScroll: true })
+      jumpTarget.current?.scrollIntoView?.({ block: 'start' })
+    }
+  }, [targetId])
   const notify = props.onFocus
   const setOrigin = props.onSource
   const origin = data?.source ?? source
@@ -135,7 +166,9 @@ export function History(props: Props) {
     t('Fingerprint warning and Pelican retests'),
   ]
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const custom = hours === 'custom' && !synthetic
+  const custom = hours === 'custom' && !synthetic && !archive
+  const start = custom ? parseTime(startText, zone) : undefined
+  const end = custom ? parseTime(endText, zone) : undefined
   const validDates =
     start &&
     end &&
@@ -144,7 +177,7 @@ export function History(props: Props) {
   const gaps = [...new Set([...(data?.gaps ?? []), ...(result?.gaps ?? [])])]
   function refresh() {
     setPrevious(data ? { model: props.model, valid: data.valid } : undefined)
-    if (synthetic) void request.refetch()
+    if (synthetic || archive) void request.refetch()
     else if (custom && start && end) {
       const next = { from: start.toISOString(), to: end.toISOString() }
       if (next.from === dates.from && next.to === dates.to) {
@@ -154,23 +187,40 @@ export function History(props: Props) {
   }
   return (
     <div className='space-y-3'>
-      <section className='bg-card min-w-0 space-y-3 rounded-xl border p-4'>
-        <div className='grid min-w-0 grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-3'>
+      <section className='bg-card min-w-0 space-y-4 rounded-xl border p-4 shadow-xs sm:p-5'>
+        <div className='grid min-w-0 grid-cols-2 items-end gap-3 lg:grid-cols-3'>
           <Pick
             label={t('Data source')}
             value={source}
-            items={['dmit_v2', 'estimate', 'synthetic'].map((value) => ({
+            disabled={props.lockDataset}
+            items={[
+              'dmit_v2',
+              'estimate',
+              ...(props.hasArchive ? ['archive'] : []),
+              'synthetic',
+            ].map((value) => ({
               value,
-              label: describe(value),
+              label:
+                props.lab && value === 'estimate'
+                  ? describe('lab_estimate')
+                  : describe(value),
             }))}
             onChange={(value) => {
-              setSource(value)
+              props.chooseDataset(value)
               setChoice(undefined)
               setPrevious(undefined)
               setQuery('')
             }}
           />
-          {synthetic ? (
+          {archive && (
+            <div className='text-muted-foreground text-xs leading-6'>
+              {t('Observed coverage')}
+              <div className='text-foreground'>
+                {clock(archive[0])} – {clock(archive[1] - 1)}
+              </div>
+            </div>
+          )}
+          {synthetic && (
             <Pick
               label={t('Scenario')}
               value={String(scenario)}
@@ -180,14 +230,20 @@ export function History(props: Props) {
                 label: name,
               }))}
             />
-          ) : (
+          )}
+          {!synthetic && !archive && (
             <Pick
               label={t('Time range')}
               value={hours}
               onChange={(value) => {
                 setHours(value)
+                setChangedRange(true)
                 setPrevious(undefined)
                 if (value !== 'custom') setDates(windowOf(Number(value)))
+                else {
+                  setStart(displayTime(dates.from, zone))
+                  setEnd(displayTime(dates.to, zone))
+                }
               }}
               items={[
                 { value: '6', label: t('Last 6 hours') },
@@ -201,7 +257,11 @@ export function History(props: Props) {
           <Pick
             label={t('Display time zone')}
             value={zone}
-            onChange={setZone}
+            onChange={(v) => {
+              if (start) setStart(displayTime(start.toISOString(), v))
+              if (end) setEnd(displayTime(end.toISOString(), v))
+              setZone(v)
+            }}
             items={[
               ...new Set([
                 'Asia/Shanghai',
@@ -237,19 +297,35 @@ export function History(props: Props) {
             disabled={request.isFetching || (custom && !validDates)}
             onClick={refresh}
           >
+            <RefreshCw
+              aria-hidden='true'
+              className={request.isFetching ? 'animate-spin' : undefined}
+            />
             {t('Refresh history')}
           </Button>
         </div>
         {custom && (
-          <div className='flex flex-wrap gap-3 text-xs'>
-            <div>
-              {t('Start')} · {local}
-              <DateTimePicker value={start} onChange={setStart} />
-            </div>
-            <div>
-              {t('End')} · {local}
-              <DateTimePicker value={end} onChange={setEnd} />
-            </div>
+          <div className='grid min-w-0 gap-3 text-xs sm:grid-cols-2'>
+            <label className='min-w-0 space-y-1'>
+              {t('Start')} · {zone}
+              <Input
+                type='datetime-local'
+                step='1'
+                aria-label={t('Start')}
+                value={startText}
+                onChange={(e) => setStart(e.currentTarget.value)}
+              />
+            </label>
+            <label className='min-w-0 space-y-1'>
+              {t('End')} · {zone}
+              <Input
+                type='datetime-local'
+                step='1'
+                aria-label={t('End')}
+                value={endText}
+                onChange={(e) => setEnd(e.currentTarget.value)}
+              />
+            </label>
             {!validDates && (
               <p role='alert'>
                 {t('Choose a valid interval of up to seven days.')}
@@ -258,90 +334,89 @@ export function History(props: Props) {
           </div>
         )}
         {data && (
-          <div className='text-muted-foreground space-y-1 text-xs leading-relaxed'>
-            <div className='flex flex-wrap items-center gap-2'>
-              <Badge
-                variant={
-                  synthetic || data.source !== 'dmit_v2'
-                    ? 'warning'
-                    : 'secondary'
-                }
-              >
-                {describe(data.source)}
-              </Badge>
-              <span>
-                [{clock(data.from_ms)}, {clock(data.to_ms)}) · {zone}
-              </span>
-              <span>
-                {t('Observed coverage')} {clock(data.first_ms)} –{' '}
-                {clock(data.last_ms)}
-              </span>
-              <span>
-                {t('Synced through')} {clock(data.synced_ms)}
-              </span>
-              <span title={data.data_id}>
-                #{data.data_id.slice(0, 10)} · v{data.version}
-              </span>
-              {result && (
-                <span title={result.digest}>
-                  {t('Digest')} {result.digest.slice(0, 10)}
-                </span>
-              )}
-            </div>
-            <div>
-              {data.dual_cadence && (
-                <>
-                  {t('Fingerprint')} {number(data.fingerprints ?? 0)} ·{' '}
-                  {t('Pelican')} ·{' '}
-                </>
-              )}
-              {t('Valid')} {number(data.valid)} · {t('Expired')}{' '}
-              {number(data.expired)} · {t('Unknown')} {number(data.unknown)} ·{' '}
-              {t('Unmapped')} {number(data.unmapped)} · {t('Duplicates')}{' '}
-              {number(data.duplicates)}
-              {previous?.model === props.model && !request.isFetching && (
-                <span>
-                  {' '}
-                  · {t('Net change')} {number(data.valid - previous.valid)}
-                </span>
-              )}
-            </div>
-            {data.dual_cadence && (
-              <p>
-                {t(
-                  'Fingerprints every 10 min, Pelican every 30 min. Fingerprints alone cannot identify the model.'
-                )}{' '}
-                {t(
-                  'Only distinct valid Pelican results count. Retests use their recorded times.'
-                )}{' '}
-                {t(
-                  'This replay simulates weight changes. Production schedules and routing stay unchanged.'
-                )}
-              </p>
+          <HistoryStats
+            data={data}
+            zone={zone}
+            gaps={gaps}
+            digest={result?.digest}
+            actions={
+              props.lab &&
+              result &&
+              result.rows.length > 0 && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  disabled={
+                    !policyMatches ||
+                    !valid ||
+                    busy ||
+                    !!error ||
+                    request.isFetching ||
+                    request.isError
+                  }
+                  onClick={() => {
+                    const lines = replayCsv(
+                      data,
+                      result,
+                      props.policy,
+                      props.pool,
+                      props.modelNumber
+                    )
+                    if (lines.length > 1) {
+                      downloadCsv(
+                        `quality-${props.pool}-M${props.modelNumber}-${data.source}-${data.synced_ms || data.from_ms}.csv`,
+                        lines
+                      )
+                    }
+                  }}
+                >
+                  <Download aria-hidden='true' /> {t('Export redacted CSV')}
+                </Button>
+              )
+            }
+            change={
+              previous?.model === props.model && !request.isFetching
+                ? data.valid - previous.valid
+                : undefined
+            }
+          />
+        )}
+        {data && data.version !== props.version && (
+          <p role='alert'>
+            {t(
+              'Configuration changed or the preview expired. Reload and compare before retrying.'
             )}
-            {!data.dual_cadence &&
-              (data.source === 'dmit_v2' || data.source === 'estimate') && (
-                <p>
-                  {t(
-                    'Legacy history. Set QUALITY_REPLAY_PATH to the dual-cadence replay file to use the new timing.'
-                  )}
-                </p>
-              )}
-            {gaps.length > 0 && (
-              <p className='text-foreground'>
-                {gaps.map(describe).join(' · ')}
-              </p>
-            )}
-            {data.version !== props.version && (
-              <p role='alert'>
-                {t(
-                  'Configuration changed or the preview expired. Reload and compare before retrying.'
-                )}
-              </p>
-            )}
-          </div>
+          </p>
         )}
       </section>
+      {fromMonitor && data && (
+        <div
+          tabIndex={-1}
+          ref={jumpTarget}
+          role='status'
+          className='bg-card flex min-w-0 scroll-mt-36 flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2 text-sm focus-visible:ring-2'
+        >
+          {unverified ? (
+            <span className='text-amber-800 dark:text-amber-300'>
+              {t(
+                'This round is not yet synced or could not be verified. Refresh history to retry.'
+              )}
+            </span>
+          ) : (
+            <span className='break-all text-teal-800 dark:text-teal-300'>
+              {t('Located Pelican round')} · {display} ·{' '}
+              {clock(data.location?.at)}
+            </span>
+          )}
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => setChoice({ model: props.model, id: '' })}
+          >
+            {t('View all accounts')}
+          </Button>
+        </div>
+      )}
       {request.isError && (
         <ErrorState
           title={getServerErrorMessage(
@@ -360,31 +435,37 @@ export function History(props: Props) {
         <LoadingState message={t('Loading scheduler...')} />
       )}
       {result &&
-        (busy || request.isFetching || request.isError || !valid || !!error) && (
+        (busy ||
+          request.isFetching ||
+          request.isError ||
+          !valid ||
+          !!error) && (
           <Badge variant='warning' role='status'>
             {t('Showing the previous result')}
           </Badge>
         )}
-      {result?.rows?.length && data ? (
-        <Timeline
-          key={data.data_id}
-          data={data}
-          result={result}
-          zone={zone}
-          focus={focus}
-          example={synthetic && scenario === 2}
-        />
-      ) : (
-        data &&
-        !busy &&
-        !error && (
-          <EmptyState
-            className='min-h-40'
-            title={t('No probe history available')}
-            description={t('No synthetic data was substituted.')}
+      {!unverified &&
+        (result?.rows?.length && data ? (
+          <Timeline
+            key={data.data_id}
+            data={data}
+            result={result}
+            zone={zone}
+            focus={focus}
+            onHighlight={(id) => setChoice({ model: props.model, id })}
+            example={synthetic && scenario === 2}
           />
-        )
-      )}
+        ) : (
+          data &&
+          !busy &&
+          !error && (
+            <EmptyState
+              className='min-h-40'
+              title={t('No probe history available')}
+              description={t('No synthetic data was substituted.')}
+            />
+          )
+        ))}
     </div>
   )
 }

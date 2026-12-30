@@ -28,7 +28,7 @@ export function useReplay(
   valid: boolean,
   flush: number
 ) {
-  const [result, setResult] = useState<Replay>()
+  const [completed, setCompleted] = useState<{ result: Replay; body: string }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
   const seq = useRef(0)
@@ -66,7 +66,7 @@ export function useReplay(
         if (response.seq !== id || response.data_id !== data.data_id) {
           throw new Error('stale_snapshot')
         }
-        setResult(response)
+        setCompleted({ result: response, body })
       } catch (cause) {
         if (!controller.signal.aborted && seq.current === id) setError(cause)
       } finally {
@@ -79,7 +79,11 @@ export function useReplay(
     }
   }, [body, path, data, valid, flush])
   return {
-    result: result?.data_id === data?.data_id ? result : undefined,
+    result:
+      completed?.result.data_id === data?.data_id
+        ? completed?.result
+        : undefined,
+    current: completed?.body === body,
     busy,
     error,
   }

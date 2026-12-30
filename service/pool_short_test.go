@@ -70,6 +70,9 @@ func testShortChanges(t *testing.T, r *poolRuntime, db *gorm.DB, cid int) {
 	require.NoError(t, err)
 	require.Equal(t, "unconfigured", blank.(historyMeta).Source)
 	require.Empty(t, blank.(historyMeta).Accounts)
+	t.Run("isolated monitor and archive", func(t *testing.T) {
+		testLabHistory(t, r, window)
+	})
 	// Capture an actual plan/dispatch association in this isolated test database.
 	plan := r.currentPlan("F", name)
 	require.NotNil(t, plan.Plan)
@@ -201,4 +204,93 @@ func testShortChanges(t *testing.T, r *poolRuntime, db *gorm.DB, cid int) {
 	require.Equal(t, tuned, audit.Draft)
 	require.Equal(t, audit.Before, audit.Current)
 	require.Equal(t, original.RoutingVersion, audit.Routing)
+}
+
+func testLabHistory(t *testing.T, r *poolRuntime, window historyWindow) {
+	t.Helper()
+	dir := privateQualityHistoryTestDir(t)
+	path := filepath.Join(dir, "replay.json")
+	archive := filepath.Join(dir, "history.json")
+	t.Setenv("QUALITY_ARCHIVE_PATH", archive)
+	t.Setenv("QUALITY_REPLAY_PATH", path)
+	t.Cleanup(func() { common.QualityLab = false })
+	ms := r.now().Add(-time.Minute).UnixMilli()
+	q := qualityFile{Schema: 3, Source: "dmit_v2", MonitorCohort: true, Synced: ms + 1, Unmapped: 2}
+	for i, x := range []int{0, 100} {
+		e := cadenceGold("monitor-"+strconv.Itoa(i), ms, x)
+		e.Pool, e.Channel, e.Account, e.Model, e.Actual = "monitor", 20+i, "alias-"+strconv.Itoa(i), window.Model, window.Model
+		e.From = window.From.UnixMilli()
+		q.Bindings = append(q.Bindings, e.qualityBinding)
+		for range 10 {
+			q.Events = append(q.Events, e)
+		}
+	}
+	raw, err := common.Marshal(q)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	body, err := common.Marshal(window)
+	require.NoError(t, err)
+	result, err := PoolShortAction(t.Context(), 17, "F", "short-history", body)
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", result.(historyMeta).Source)
+	common.QualityLab = true
+	for _, pool := range pools.IDs {
+		result, err = PoolShortAction(t.Context(), 17, pool, "short-history", body)
+		require.NoError(t, err)
+		meta := result.(historyMeta)
+		require.Equal(t, "monitor", meta.Source)
+		require.Equal(t, 2, meta.Valid)
+		assert.Equal(t, 18, meta.Duplicates)
+		assert.Equal(t, 2, meta.Unmapped)
+		require.Len(t, meta.Accounts, 2)
+		policy := pools.ShortDefaults(pool)
+		request, err := common.Marshal(shortTrial{ID: meta.ID, Base: &meta.Version, Policy: &policy})
+		require.NoError(t, err)
+		reply, err := PoolShortAction(t.Context(), 17, pool, "short-replay", request)
+		require.NoError(t, err)
+		got := reply.(shortReplay)
+		require.NotEmpty(t, got.Rows)
+		row := got.Rows[len(got.Rows)-1]
+		require.Len(t, row.Lanes, 2)
+		assert.Equal(t, 1, row.Lanes[0].Current.Bad)
+		assert.Nil(t, row.Lanes[0].Current.Target)
+		assert.Nil(t, row.Lanes[0].Planned)
+		assert.Equal(t, -1, row.Lanes[0].Total)
+		assert.Nil(t, got.Counts)
+		assert.Empty(t, got.Moves)
+	}
+	window.Estimate = true
+	body, err = common.Marshal(window)
+	require.NoError(t, err)
+	result, err = PoolShortAction(t.Context(), 17, "F", "short-history", body)
+	require.NoError(t, err)
+	meta := result.(historyMeta)
+	require.Equal(t, "lab_estimate", meta.Source)
+	data, err := r.replays.get(meta.ID, 17, r.view.Load().Configs["F"], r.now())
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	replay, err := data.run(t.Context(), 1, pools.ShortDefaults("F"))
+	require.NoError(t, err)
+	last := replay.Rows[len(replay.Rows)-1].Lanes
+	require.NotNil(t, last[0].Current.Target)
+	assert.InDelta(t, 100., *last[0].Current.Target+*last[1].Current.Target, 1e-8)
+	assert.Nil(t, last[0].Current.Feasible)
+	assert.Nil(t, replay.Rows[0].Lanes[0].Current.Target, "missing scores have no denominator")
+	gold := evidenceProbe("archive", ms-evidenceEpoch, 20)
+	gold.From, gold.Model = window.From.UnixMilli(), window.Model
+	raw, err = common.Marshal(qualityFile{Schema: 2, Source: "dmit_v2", Synced: ms + 1,
+		Bindings: []qualityBinding{gold.qualityBinding}, Events: []qualityProbe{gold}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(archive, raw, 0600))
+	body, err = common.Marshal(map[string]any{"model": window.Model, "from": window.From, "to": window.To, "archive": true})
+	require.NoError(t, err)
+	result, err = PoolShortAction(t.Context(), 17, "F", "short-history", body)
+	require.NoError(t, err)
+	meta = result.(historyMeta)
+	require.Equal(t, "archive", meta.Source)
+	assert.Equal(t, 1, meta.Valid)
+	assert.False(t, meta.DualCadence)
+	common.QualityLab = false
+	_, err = PoolShortAction(t.Context(), 17, "F", "short-history", body)
+	require.Error(t, err)
 }

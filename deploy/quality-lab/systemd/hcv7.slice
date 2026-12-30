@@ -1,0 +1,14 @@
+[Unit]
+Description=HighCatch V7 isolated replay and reader budget
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+CPUQuota=80%
+CPUWeight=10
+IOWeight=10
+MemoryHigh=768M
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=96

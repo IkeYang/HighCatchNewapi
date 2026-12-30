@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ChevronsLeft, ChevronsRight, ZoomIn, ZoomOut } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -29,8 +30,9 @@ import {
   YAxis,
 } from 'recharts'
 
+import { EmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
-import { ChartContainer } from '@/components/ui/chart'
+import { ChartContainer, ChartTooltipContent } from '@/components/ui/chart'
 import { Slider } from '@/components/ui/slider'
 
 import { Block, Pick } from '../pools/Fields'
@@ -38,9 +40,13 @@ import { Events } from './Events'
 import { Rounds } from './Rounds'
 import {
   chartDefault,
+  chartInterval,
+  compareTargets,
+  isAnomaly,
   episodes,
   label,
   nextPelicanIndex,
+  nextAnomalyIndex,
   points,
   type Metric,
 } from './series'
@@ -53,13 +59,25 @@ type Props = {
   zone: string
   focus: string
   example: boolean
+  onHighlight?: (id: string) => void
 }
 
 export const Timeline = memo(function Timeline(props: Props) {
   const { t } = useTranslation()
-  const { clock, number } = useText(props.zone)
+  const { clock, number, decimal, describe, pct } = useText(props.zone)
   const rows = props.result.rows
-  const [cursor, setCursor] = useState(0)
+  const [cursor, setCursor] = useState(() => {
+    const round = props.data.location
+    if (!round || round.id !== props.focus) return 0
+    return Math.max(
+      0,
+      rows.findIndex(
+        (row) =>
+          row.at === round.at &&
+          row.lanes.some((l) => l.id === round.id && l.observed)
+      )
+    )
+  })
   const index = Math.min(cursor, rows.length - 1)
   const [chosen, setView] = useState<Metric>()
   const initial = useMemo(
@@ -68,12 +86,20 @@ export const Timeline = memo(function Timeline(props: Props) {
   )
   const view = chosen ?? initial.metric
   const accounts = props.data.accounts ?? []
-  const focus = initial.focus || accounts[0]?.id
+  const [peek, setPeek] = useState<string>()
+  const focus = props.focus || peek || initial.focus || accounts[0]?.id
+  function jump(target: number, id?: string) {
+    setPeek(id)
+    setCursor(target)
+  }
   const account = accounts.find((a) => a.id === focus)
-  const [start, end] = [rows[0].at, rows.at(-1)?.at ?? rows[0].at]
+  const [zoom, setZoom] = useState(false)
+  const { start, end, left, right, canZoom } = chartInterval(rows, index, zoom)
+  const detail = zoom && canZoom
   const chart = useMemo(
-    () => points(rows, focus, view, index),
-    [rows, focus, view, index]
+    () =>
+      points(detail ? rows.slice(left, right) : rows, focus, view, index, left),
+    [rows, focus, view, index, left, right, detail]
   )
   const filter = props.focus
   const events = useMemo(() => episodes(rows, filter), [rows, filter])
@@ -95,7 +121,10 @@ export const Timeline = memo(function Timeline(props: Props) {
   const nextPelican = props.data.dual_cadence
     ? nextPelicanIndex(rows, filter, index)
     : -1
+  const anomaly = nextAnomalyIndex(rows, filter, index)
   const items = [
+    { value: 'x', label: `${t('Raw score')} x` },
+    { value: 'c', label: `${t('Curve weight')} C` },
     { value: 'p', label: t('Target share') },
     { value: 'h', label: `${t('Final weight')} h` },
     { value: 's', label: `${t('Smoothed score')} S` },
@@ -107,29 +136,138 @@ export const Timeline = memo(function Timeline(props: Props) {
   const compare = !stacked && view !== 'delta'
   const showActual =
     (view === 'p' || view === 'feasible') && chart.some((p) => p.actual != null)
+  const hasValues = chart.some((point) =>
+    Object.entries(point).some(
+      ([k, v]) => k !== 'index' && k !== 'at' && v != null
+    )
+  )
+  let missing = t('No valid score')
+  if (view === 'feasible') missing = describe('constraints_unavailable')
+  else if (['share', 'p', 'delta'].includes(view)) {
+    if (props.data.source === 'lab_estimate') {
+      missing = describe('limited_coverage')
+    } else missing = describe('missing_plan')
+  }
+  const { source, synced_ms: synced, to_ms: until } = props.data
+  const risk = useMemo(
+    () =>
+      source === 'lab_estimate'
+        ? compareTargets(rows, Math.min(until, synced))
+        : undefined,
+    [rows, source, synced, until]
+  )
+  const cursorLane = rows[index].lanes.find((l) => l.id === focus)
   const accent = (i: number) => `var(--chart-${(i % 5) + 1})`
   return (
     <div className='space-y-3'>
       <Block
         title={t('Per-round comparison')}
         description={
-          <span className='break-all'>
-            {clock(rows[0].at)} — {clock(rows.at(-1)?.at)} ·{' '}
+          <span className='break-words'>
+            {clock(start)} — {clock(end)} ·{' '}
+            {detail &&
+              `${number(right - left - Number(rows[left].at < start) - Number(rows[right - 1].at > end))} / `}
             {number(rows.length)}{' '}
             {props.data.dual_cadence ? t('Timeline points') : t('Rounds')} ·{' '}
-            {props.zone}
+            <span className='inline-block'>
+              {props.zone === 'Asia/Shanghai' ? t('Beijing time') : props.zone}
+            </span>
           </span>
         }
         actions={
-          <Pick
-            label={t('Chart metric')}
-            compact
-            value={view}
-            onChange={(value) => setView(value as Metric)}
-            items={items}
-          />
+          <div className='flex max-w-full flex-wrap items-center gap-2'>
+            {canZoom && (
+              <Button
+                variant={detail ? 'secondary' : 'outline'}
+                size='sm'
+                onClick={() => setZoom(!zoom)}
+                aria-pressed={detail}
+              >
+                {detail ? (
+                  <ZoomOut aria-hidden='true' />
+                ) : (
+                  <ZoomIn aria-hidden='true' />
+                )}
+                {detail ? t('Full timeline') : t('Zoom to one hour')}
+              </Button>
+            )}
+            <Pick
+              label={t('Chart metric')}
+              compact
+              value={view}
+              onChange={(value) => setView(value as Metric)}
+              items={items}
+            />
+          </div>
         }
       >
+        {risk && (
+          <div className='space-y-2 rounded-lg border border-teal-700/20 bg-teal-600/5 p-3 text-xs tabular-nums'>
+            <dl className='grid grid-cols-2 items-start gap-3 sm:grid-cols-[1fr_1.6fr_1fr]'>
+              <div>
+                <dt className='text-muted-foreground'>
+                  {t('Comparable time')}
+                </dt>
+                <dd className='mt-1 font-semibold'>
+                  {decimal(risk.covered / 60000)} {t('min')}
+                </dd>
+              </div>
+              <div className='order-last col-span-2 sm:order-none sm:col-span-1'>
+                <dt className='text-muted-foreground'>
+                  {t('Average target share during low scores')}
+                </dt>
+                <dd className='mt-1 flex flex-wrap items-center gap-1.5 font-semibold'>
+                  {pct(risk.before)} →{' '}
+                  <span className='text-primary'>{pct(risk.after)}</span>
+                  <span className='text-muted-foreground font-normal'>
+                    · {decimal(risk.low / 60000)} {t('min')}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>
+                  {t('Largest target shift (pp)')}
+                </dt>
+                <dd className='mt-1 font-semibold'>
+                  {risk.peak ? (
+                    <Button
+                      size='xs'
+                      variant='link'
+                      className='h-auto p-0'
+                      onClick={() => {
+                        const row = rows[risk.peakIndex]
+                        const id = row.lanes.find(
+                          (l) =>
+                            Math.abs(
+                              (l.adjusted.p ?? 0) - (l.current.p ?? 0)
+                            ) === risk.peak
+                        )?.id
+                        if (id && props.focus && props.focus !== id) {
+                          props.onHighlight?.(id)
+                        }
+                        setView('p')
+                        if (canZoom) setZoom(true)
+                        jump(risk.peakIndex, id)
+                      }}
+                    >
+                      {decimal(risk.peak)} · {clock(rows[risk.peakIndex].at)}
+                    </Button>
+                  ) : (
+                    decimal(risk.peak)
+                  )}
+                </dd>
+              </div>
+            </dl>
+            <p className='text-muted-foreground leading-relaxed'>
+              {detail && (
+                <span className='font-medium'>{t('Frozen window')} · </span>
+              )}
+              {t(
+                'Whole model pool, active hours only. Low-score share sums targets for x below 100, weighted by time. Missing intervals are excluded.'
+              )}
+            </p>
+          </div>
+        )}
         <div className='flex flex-wrap gap-3 text-xs'>
           {stacked ? (
             accounts.map((a, i) => (
@@ -162,103 +300,170 @@ export const Timeline = memo(function Timeline(props: Props) {
             </>
           )}
         </div>
-        <ChartContainer config={{}} className='h-56 w-full'>
-          <ComposedChart
-            data={chart}
-            margin={{ left: 0, right: 12, top: 8 }}
-            onClick={(state) => {
-              const selected = Number(state.activeTooltipIndex)
-              if (
-                state.activeTooltipIndex != null &&
-                chart[selected]?.index != null
-              ) {
-                setCursor(chart[selected].index)
-              }
-            }}
-          >
-            <Tooltip
-              content={() => null}
-              cursor={{ stroke: 'var(--border)' }}
-            />
-            <CartesianGrid vertical={false} strokeDasharray='3 4' />
-            <XAxis
-              type='number'
-              dataKey='at'
-              domain={
-                start === end ? [start - 60000, end + 60000] : [start, end]
-              }
-              ticks={
-                rows.length > 1 && rows.length <= 8
-                  ? rows.map((row) => row.at)
-                  : undefined
-              }
-              tickFormatter={clock}
-              minTickGap={38}
-            />
-            <YAxis
-              width={40}
-              domain={view === 'delta' ? ['auto', 'auto'] : [0, 100]}
-              tickFormatter={(n) => number(n)}
-            />
-            {view === 'delta' && <ReferenceLine y={0} stroke='var(--border)' />}
-            {stacked ? (
-              accounts.map((a, i) => (
-                <Area
-                  key={a.id}
-                  type='stepAfter'
-                  dataKey={(point) => point[`share${a.id}`]}
-                  stackId='shares'
-                  fill={accent(i)}
-                  stroke={accent(i)}
-                  isAnimationActive={false}
-                  fillOpacity={0.55}
-                />
-              ))
-            ) : (
-              <Line
-                type='stepAfter'
-                dataKey='next'
-                stroke={accent(0)}
-                strokeWidth={2.5}
-                dot={chart.length < 80}
-                isAnimationActive={false}
+        {hasValues ? (
+          <ChartContainer config={{}} className='h-56 w-full sm:h-64'>
+            <ComposedChart
+              data={chart}
+              margin={{ left: 0, right: 12, top: 8 }}
+              onClick={(state) => {
+                const selected = Number(state.activeTooltipIndex)
+                if (
+                  state.activeTooltipIndex != null &&
+                  chart[selected]?.index != null
+                ) {
+                  setCursor(chart[selected].index)
+                }
+              }}
+            >
+              <Tooltip
+                content={
+                  <ChartTooltipContent
+                    className='max-w-72 break-words'
+                    labelFormatter={(_, items) =>
+                      clock(Number(items[0]?.payload?.at))
+                    }
+                    formatter={(v, name) => (
+                      <div className='flex w-full items-start justify-between gap-3'>
+                        <span>{name}</span>
+                        <strong className='tabular-nums'>
+                          {decimal(Number(v))}
+                        </strong>
+                      </div>
+                    )}
+                  />
+                }
+                cursor={{ stroke: 'var(--border)' }}
               />
-            )}
-            {compare && (
-              <Line
-                type='stepAfter'
-                dataKey='previous'
-                stroke={accent(2)}
-                strokeDasharray='5 4'
-                dot={false}
-                isAnimationActive={false}
+              <CartesianGrid vertical={false} strokeDasharray='3 4' />
+              <XAxis
+                type='number'
+                dataKey='at'
+                allowDataOverflow={detail}
+                domain={
+                  start === end ? [start - 60000, end + 60000] : [start, end]
+                }
+                ticks={
+                  !detail && rows.length > 1 && rows.length <= 8
+                    ? rows.map((row) => row.at)
+                    : undefined
+                }
+                tickFormatter={clock}
+                minTickGap={38}
               />
-            )}
-            {showActual && (
-              <Line
-                dataKey='actual'
-                stroke={accent(1)}
-                strokeDasharray='2 4'
-                dot={{ r: 2 }}
-                isAnimationActive={false}
+              <YAxis
+                width={40}
+                domain={
+                  view === 'delta'
+                    ? ['auto', 'auto']
+                    : [0, view === 'p' || view === 'feasible' ? 'auto' : 100]
+                }
+                tickFormatter={(n) => number(n)}
               />
-            )}
-            {actions.length < 50 &&
-              actions.map(
-                (i) =>
-                  i !== index && (
-                    <ReferenceLine
-                      key={i}
-                      x={rows[i].at}
-                      stroke='var(--destructive)'
-                      strokeOpacity={0.35}
-                      strokeDasharray='4 4'
-                    />
-                  )
+              {view === 'delta' && (
+                <ReferenceLine y={0} stroke='var(--border)' />
               )}
-            <ReferenceLine x={rows[index].at} stroke='var(--foreground)' />
-          </ComposedChart>
-        </ChartContainer>
+              {stacked ? (
+                accounts.map((a, i) => (
+                  <Area
+                    key={a.id}
+                    type='stepAfter'
+                    dataKey={`share${a.id}`}
+                    name={label(a)}
+                    stackId='shares'
+                    fill={accent(i)}
+                    stroke={accent(i)}
+                    isAnimationActive={false}
+                    fillOpacity={0.55}
+                  />
+                ))
+              ) : (
+                <Line
+                  type='stepAfter'
+                  dataKey='next'
+                  name={t('Adjusted replay')}
+                  stroke={accent(0)}
+                  strokeWidth={2.5}
+                  dot={chart.length < 80}
+                  isAnimationActive={false}
+                />
+              )}
+              {compare && (
+                <Line
+                  type='stepAfter'
+                  dataKey='previous'
+                  name={t('Current group replay')}
+                  stroke={accent(2)}
+                  strokeDasharray='5 4'
+                  dot={false}
+                  isAnimationActive={false}
+                />
+              )}
+              {showActual && (
+                <Line
+                  dataKey='actual'
+                  name={t('Actual new sessions')}
+                  stroke={accent(1)}
+                  strokeDasharray='2 4'
+                  dot={{ r: 2 }}
+                  isAnimationActive={false}
+                />
+              )}
+              {actions.length < 50 &&
+                actions.map(
+                  (i) =>
+                    i !== index &&
+                    rows[i].at >= start &&
+                    rows[i].at <= end && (
+                      <ReferenceLine
+                        key={i}
+                        x={rows[i].at}
+                        stroke='var(--destructive)'
+                        strokeOpacity={0.35}
+                        strokeDasharray='4 4'
+                      />
+                    )
+                )}
+              <ReferenceLine x={rows[index].at} stroke='var(--foreground)' />
+            </ComposedChart>
+          </ChartContainer>
+        ) : (
+          <EmptyState className='min-h-36' title={missing} />
+        )}
+        {cursorLane && (
+          <div className='bg-muted/45 grid grid-cols-3 gap-x-2 gap-y-3 rounded-lg p-3 text-xs tabular-nums sm:grid-cols-5'>
+            {(['x', 's', 'c', 'h', 'p'] as const).map((key) => (
+              <div
+                key={key}
+                className='min-w-0 space-y-1 last:max-sm:col-span-2'
+              >
+                <span className='text-muted-foreground'>
+                  {
+                    {
+                      x: t('Raw score'),
+                      s: t('Smoothed score'),
+                      c: t('Curve weight'),
+                      h: t('Final weight'),
+                      p: t('Target share'),
+                    }[key]
+                  }
+                </span>
+                <div className='font-semibold'>
+                  {decimal(cursorLane.adjusted[key])}
+                  {['c', 'h', 'p'].includes(key) &&
+                  cursorLane.adjusted[key] != null
+                    ? '%'
+                    : ''}
+                </div>
+                {cursorLane.adjusted[key] !== cursorLane.current[key] && (
+                  <span className='text-muted-foreground'>
+                    {t('Current group replay')}{' '}
+                    {decimal(cursorLane.current[key])}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         {rows.length > 1 && (
           <Slider
             value={[index]}
@@ -272,6 +477,15 @@ export const Timeline = memo(function Timeline(props: Props) {
           <span className='mr-auto tabular-nums' aria-live='polite'>
             #{number(index + 1)} · {clock(rows[index].at)}
           </span>
+          <Button
+            size='icon-sm'
+            variant='ghost'
+            aria-label={t('First round')}
+            disabled={!index}
+            onClick={() => jump(0)}
+          >
+            <ChevronsLeft aria-hidden='true' />
+          </Button>
           <Button
             size='sm'
             variant='outline'
@@ -288,12 +502,36 @@ export const Timeline = memo(function Timeline(props: Props) {
           >
             {t('Next round')}
           </Button>
+          <Button
+            size='icon-sm'
+            variant='ghost'
+            aria-label={t('Last round')}
+            disabled={index >= rows.length - 1}
+            onClick={() => jump(rows.length - 1)}
+          >
+            <ChevronsRight aria-hidden='true' />
+          </Button>
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={anomaly < 0}
+            onClick={() =>
+              jump(anomaly, rows[anomaly].lanes.find(isAnomaly)?.id)
+            }
+          >
+            {t('Next anomaly')}
+          </Button>
           {props.data.dual_cadence && (
             <Button
               size='sm'
               variant='outline'
               disabled={nextPelican < 0}
-              onClick={() => setCursor(nextPelican)}
+              onClick={() =>
+                jump(
+                  nextPelican,
+                  rows[nextPelican].lanes.find((l) => l.observed)?.id
+                )
+              }
             >
               {t('Next Pelican probe')}
             </Button>
@@ -302,18 +540,28 @@ export const Timeline = memo(function Timeline(props: Props) {
             size='sm'
             variant='secondary'
             disabled={next == null}
-            onClick={() => setCursor(next ?? index)}
+            onClick={() => {
+              if (next != null) {
+                jump(
+                  next,
+                  events.find(
+                    (e) => e.stop === next || e.open === next || e.full === next
+                  )?.id
+                )
+              }
+            }}
           >
             {t('Next pause or recovery')}
           </Button>
         </div>
       </Block>
-      <Events {...props} events={events} select={setCursor} />
+      <Events {...props} events={events} select={jump} />
       <Rounds
         dualCadence={props.data.dual_cadence}
         accounts={accounts}
         rows={rows}
         focus={filter}
+        highlighted={focus}
         selected={index}
         select={setCursor}
         zone={props.zone}

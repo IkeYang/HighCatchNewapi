@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 
@@ -35,7 +36,7 @@ type Props = {
   focus: string
   example: boolean
   events: Episode[]
-  select: (i: number) => void
+  select: (i: number, id?: string) => void
 }
 export function Events(props: Props) {
   const { t } = useTranslation()
@@ -51,20 +52,29 @@ export function Events(props: Props) {
   const accounts = props.data.accounts ?? []
   const names = new Map(accounts.map((a) => [a.id, label(a)]))
   const focusId = accounts.find((a) => a.id === props.focus)?.channel_id
+  const unknownSessions = props.result.gaps.includes('missing_session')
+  const pausedLabel = unknownSessions
+    ? t('Simulated pause')
+    : t('Paused · pending migration')
   const moves = (props.result.moves ?? []).filter(
     (m) => !props.focus || m.from === focusId
   )
   const at = (i?: number) => (i == null ? undefined : rows[i]?.at)
   const minutes = (duration: number) =>
     `${number(duration / 60000)} ${t('min')}`
-  function mark(i: number | undefined, title: string, from?: number) {
+  function milestone(
+    id: string,
+    i: number | undefined,
+    title: string,
+    from?: number
+  ) {
     if (i == null) return null
     return (
       <Button
         variant='ghost'
         size='sm'
         className='h-auto whitespace-normal'
-        onClick={() => props.select(i)}
+        onClick={() => props.select(i, id)}
       >
         {title} · {clock(at(i))}
         {from != null && (
@@ -98,17 +108,21 @@ export function Events(props: Props) {
       description={[
         `${t('Current group replay')} ${number(current.length)}`,
         `${t('Adjusted replay')} ${number(stops.length)}`,
-        `${t('Pending migration')} ${number(
-          events.filter(
-            (e) => e.stop != null && e.open == null && e.lost == null
-          ).length
-        )}`,
-        `${t('Confirmed rebindings')} ${number(
-          moves.filter((m) => m.rebound_ms).length
-        )}`,
+        `${t('Pending migration')} ${
+          unknownSessions
+            ? t('Unknown')
+            : number(
+                events.filter(
+                  (e) => e.stop != null && e.open == null && e.lost == null
+                ).length
+              )
+        }`,
+        `${t('Confirmed rebindings')} ${unknownSessions ? t('Unknown') : number(moves.filter((m) => m.rebound_ms).length)}`,
       ].join(' · ')}
     >
       {events.slice(start, start + size).map((event) => {
+        const mark = (i: number | undefined, title: string, from?: number) =>
+          milestone(event.id, i, title, from)
         const from = event.stop ?? event.start
         const end = at(event.next) ?? props.data.to_ms
         return (
@@ -123,13 +137,19 @@ export function Events(props: Props) {
             {!event.continued && mark(event.start, t('Weight reduced'))}
             {mark(
               event.stop,
-              event.continued
-                ? t('Existing pause')
-                : t('Paused · pending migration'),
+              event.continued ? t('Existing pause') : pausedLabel,
               event.firstBad
             )}
-            {mark(event.open, t('Reopened'), event.continued ? undefined : from)}
-            {mark(event.full, t('Full weight'), event.continued ? undefined : from)}
+            {mark(
+              event.open,
+              t('Reopened'),
+              event.continued ? undefined : from
+            )}
+            {mark(
+              event.full,
+              t('Full weight'),
+              event.continued ? undefined : from
+            )}
             {event.feasible !== event.open &&
               mark(event.feasible, t('First feasible share'), from)}
             {mark(
@@ -144,6 +164,13 @@ export function Events(props: Props) {
                 {event.full != null &&
                   ` / ${minutes(rows[event.full].at - rows[event.lastBad].at)}`}
               </span>
+            )}
+            {event.clearanceUnknown && (
+              <Badge variant='warning' className='h-auto whitespace-normal'>
+                {t(
+                  'Clearance records are incomplete. Recovery times are simulated.'
+                )}
+              </Badge>
             )}
             {event.lost != null && mark(event.lost, t('Evidence gap'))}
             {event.full == null && event.lost == null && (
@@ -177,7 +204,9 @@ export function Events(props: Props) {
         !moves.length &&
         events.some((e) => e.stop != null) && (
           <p className='text-muted-foreground text-xs'>
-            {t('Awaiting a safe user turn. Actual switch time unknown.')}
+            {unknownSessions
+              ? t('No confirmed session evidence')
+              : t('Awaiting a safe user turn. Actual switch time unknown.')}
           </p>
         )}
       {props.example && (!props.focus || props.focus === 'A') && (
@@ -199,7 +228,8 @@ export function Events(props: Props) {
                 checked={proof}
                 onCheckedChange={setProof}
               />
-              {t('Rebound at')} {proof ? clock(safeAt + 60000) : t('Unknown')}
+              {t('Rebound at')}{' '}
+              {proof && safe && eligible ? clock(safeAt + 60000) : t('Unknown')}
             </span>
           </div>
           <p>

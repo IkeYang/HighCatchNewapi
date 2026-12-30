@@ -10,9 +10,10 @@ import json
 import math
 import re
 import time
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
-from v7_quality_history import PROBE, require, unique_object, validate_png
+from v7_quality_history import PROBE, check_tunnel, network_budget, require, unique_object, validate_png
 
 UTC = dt.timezone.utc
 BEIJING = dt.timezone(dt.timedelta(hours=8))
@@ -31,7 +32,9 @@ def fetch(token, route, *, deadline=None, **params):
         require(not slash and operation in ("channels", "batch", "history"), "invalid_route")
     require(not params or operation == "history" and set(params) <= {"from", "to", "limit"}, "invalid_query")
     require(re.fullmatch(r"[!-~]{1,4096}", token or ""), "invalid_credential")
-    remaining = 6 if deadline is None else min(6, deadline - time.monotonic())
+    now = time.monotonic()
+    cutoff = now + 6 if deadline is None else min(now + 6, deadline)
+    remaining = cutoff - now
     require(remaining > 0, "deadline")
     # No proxy, redirects, forwarded browser headers, or user-supplied host.
     conn = http.client.HTTPConnection("127.0.0.1", 4186, timeout=remaining)
@@ -44,14 +47,23 @@ def fetch(token, route, *, deadline=None, **params):
         body = b"{}"
         headers["Content-Type"] = "application/json"
     try:
+        check_tunnel(conn)
         conn.request("GET" if body is None else "POST", path, body=body, headers=headers)
-        response = conn.getresponse()
-        if response.status != 200:
-            raise SourceError(response.status)
-        require(response.headers.get_content_type() == expected
-                and response.getheader("Content-Encoding", "identity") == "identity", "invalid_content")
-        limit = (8 if image else 16) << 20
-        raw = response.read(limit + 1)
+        # HTTP timeouts bound idle time, not the total time spent reading.
+        # Keep the original socket even when the server sends Connection: close.
+        remaining = cutoff - time.monotonic()
+        require(remaining > 0, "deadline")
+        with network_budget(SimpleNamespace(active_socket=conn.sock), remaining):
+            response = conn.getresponse()
+            try:
+                if response.status != 200:
+                    raise SourceError(response.status)
+                require(response.headers.get_content_type() == expected
+                        and response.getheader("Content-Encoding", "identity") == "identity", "invalid_content")
+                limit = (8 if image else 16) << 20
+                raw = response.read(limit + 1)
+            finally:
+                response.close()
         require(len(raw) <= limit, "oversize")
         if image:
             validate_png(raw)
@@ -107,13 +119,15 @@ def row_key(row):
     return channel, model, revision
 
 
-def snapshot(token, sample=None):
+def snapshot(token, sample=None, *, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + 12
     # A roster edit may land between reads. Refresh both, never merge revisions.
     for _ in range(2):
         try:
             if sample is None:
-                channels = fetch(token, "channels")["channels"]
-                batch = fetch(token, "batch")
+                channels = fetch(token, "channels", deadline=deadline)["channels"]
+                batch = fetch(token, "batch", deadline=deadline)
             else:
                 channels = sample["channels_response"]["channels"]
                 batch = sample["batch_response"]
@@ -146,7 +160,7 @@ def summary(token, *, sample=None):
         "as_of": now.astimezone(BEIJING).isoformat(timespec="milliseconds"),
         "channels": len(channels), "combinations": len(rows), "valid_scores": n,
         "unavailable_or_expired": len(rows) - n,
-        "open_alerts": sum(r.get("alert") is True for r in rows),
+        "open_alerts": sum(r.get("alert") is True or r.get("mode") == "alert" for r in rows),
         "in_progress": sum(bool(r.get("active")) for r in rows),
         "in_monitoring_window": next(iter(windows)) if len(windows) == 1 else None,
         "scores": [dict(r, name=names[r["channel_id"]], score=r["score"] if valid(r, now) else None,

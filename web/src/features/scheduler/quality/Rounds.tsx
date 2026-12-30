@@ -19,14 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  StaticDataTable,
-  type StaticDataTableColumn,
-} from '@/components/data-table'
+import type { StaticDataTableColumn } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
 import { Block, Pager } from '../pools/Fields'
+import { QualityTable } from './QualityTable'
 import { actual, delta, label, roundPageSize } from './series'
 import type { Account, Lane, Round, State } from './types'
 import { useText } from './use-text'
@@ -36,6 +34,7 @@ type Props = {
   accounts: Account[]
   rows: Round[]
   focus: string
+  highlighted?: string
   selected: number
   select: (i: number) => void
   zone: string
@@ -101,6 +100,9 @@ export function Rounds(props: Props) {
           {clock(l.fingerprint_ms)}
         </div>
         <div className='flex flex-wrap gap-1'>
+          {l.watch && !l.review && !l.alert && (
+            <Badge variant='warning'>{t('Under observation')}</Badge>
+          )}
           {l.review && (
             <Badge variant='destructive'>{t('Manual review required')}</Badge>
           )}
@@ -142,7 +144,7 @@ export function Rounds(props: Props) {
       id: 'account',
       header: t('Account and actual model'),
       cell: (l) => (
-        <div className='max-w-64 min-w-36 break-all whitespace-normal'>
+        <div className='max-w-64 break-words whitespace-normal'>
           {names.get(l.id) ?? l.id}
           {evidence(l)}
         </div>
@@ -152,7 +154,7 @@ export function Rounds(props: Props) {
       id: 'actual',
       header: t('Historical actual'),
       cell: (l) => (
-        <div>
+        <div className='quality-history-share'>
           <div>b {pct(l.base)}</div>
           <div>
             {t('Planned')} {pct(l.planned)}
@@ -188,14 +190,20 @@ export function Rounds(props: Props) {
         'Filtering highlights an account. The denominator always includes the whole request model pool.'
       )}
     >
-      <StaticDataTable
+      <QualityTable
+        layout='comparison'
         columns={columns}
         data={current.lanes}
         getRowKey={(lane) => lane.id}
-        getRowClassName={(l) => (l.id === props.focus ? 'bg-muted' : undefined)}
+        getRowClassName={(l) =>
+          l.id === (props.focus || props.highlighted)
+            ? 'bg-primary/5'
+            : undefined
+        }
       />
       <div className='relative max-h-96 overflow-y-auto' ref={ref}>
-        <StaticDataTable
+        <QualityTable
+          layout='ledger'
           data={items}
           getRowKey={({ index, l }) => `${index}-${l.id}`}
           getRowClassName={({ index }) =>
@@ -236,6 +244,7 @@ export function Rounds(props: Props) {
               cell: ({ l }) => (l.observed ? decimal(l.adjusted.x) : '—'),
             },
             { id: 's', header: 'S', cell: ({ l }) => decimal(l.adjusted.s) },
+            { id: 'c', header: 'C', cell: ({ l }) => pct(l.adjusted.c) },
             { id: 'h', header: 'h', cell: ({ l }) => pct(l.adjusted.h) },
             {
               id: 'actual',

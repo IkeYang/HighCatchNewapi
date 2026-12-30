@@ -59,6 +59,7 @@ export function SystemBrand(props: SystemBrandProps) {
     return (
       <Link
         to='/'
+        reloadDocument={status?.quality_lab}
         aria-label={t('Go to home')}
         className={cn(
           'text-foreground inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-sm font-medium transition-colors outline-none select-none',

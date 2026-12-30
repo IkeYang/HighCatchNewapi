@@ -88,6 +88,7 @@ export interface ApiResponse<T = unknown> {
 // ============================================================================
 
 export interface SystemStatus {
+  quality_lab?: boolean
   success?: boolean
   message?: string
   data?: {

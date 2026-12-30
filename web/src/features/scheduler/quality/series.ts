@@ -16,9 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Account, Lane, Round, State } from './types'
+import type { Account, Lane, Round } from './types'
 
 export function label(account: Account) {
+  if (
+    account.channel_id >= 1_000_000_000 &&
+    /^(mon-[a-f0-9]{10}|DMIT-\d+-[a-f0-9]{6})$/.test(account.account_id)
+  ) {
+    return [account.account_id, account.actual_model].join(' → ')
+  }
   const id = [
     account.account_id,
     account.channel_id ? `#${account.channel_id}` : '',
@@ -49,6 +55,7 @@ export type Episode = {
   before: boolean
   stop?: number
   continued?: boolean
+  clearanceUnknown?: boolean
   lastBad?: number
   firstBad?: number
   open?: number
@@ -104,6 +111,7 @@ export function episodes(
         ongoing.set(id, event)
       }
       if (!event) continue
+      if (s.why === 'clearance_unknown') event.clearanceUnknown = true
       if (lane.observed && s.x != null && s.x < 100) event.lastBad = i
       if (s.mode === 'stop' && event.stop == null) {
         event.stop = i
@@ -126,7 +134,15 @@ export function episodes(
   return all
 }
 
-export type Metric = 'h' | 's' | 'p' | 'feasible' | 'share' | 'delta'
+export type Metric =
+  | 'x'
+  | 'c'
+  | 'h'
+  | 's'
+  | 'p'
+  | 'feasible'
+  | 'share'
+  | 'delta'
 
 // Keep whole rounds together while bounding table work during slider updates.
 export function roundPageSize(accounts: number, focus: string) {
@@ -143,48 +159,119 @@ export function nextPelicanIndex(rows: Round[], focus: string, index: number) {
   return -1
 }
 
+export function isAnomaly(lane: Lane) {
+  return (
+    (lane.observed && lane.adjusted.x != null && lane.adjusted.x < 100) ||
+    (lane.fp_observed && lane.fingerprint === false)
+  )
+}
+
+export function nextAnomalyIndex(rows: Round[], focus: string, index: number) {
+  for (let i = index + 1; i < rows.length; i++) {
+    if (rows[i].lanes.some((l) => (!focus || l.id === focus) && isAnomaly(l))) {
+      return i
+    }
+  }
+  return -1
+}
+
 export function chartDefault(rows: Round[], selected: string) {
-  const counts = new Map<string, number>()
-  let focus = selected || rows[0]?.lanes[0]?.id || ''
-  let most = 0
+  // Prefer a trace with evidence, then one with a genuine drop. Account
+  // highlighting is local to the chart and never changes the request body.
+  const traces = new Map<
+    string,
+    { share: boolean; low: number; points: number }
+  >()
   for (const row of rows) {
     for (const lane of row.lanes) {
       if (selected && selected !== lane.id) continue
-      if (lane.adjusted.p != null || lane.current.p != null || lane.total > 0) {
-        return { focus: lane.id, metric: 'p' as const }
+      const trace = traces.get(lane.id) ?? { share: false, low: 101, points: 0 }
+      trace.share ||=
+        lane.adjusted.p != null || lane.current.p != null || lane.total > 0
+      const h = lane.current.h ?? lane.adjusted.h
+      if (h != null) {
+        trace.points++
+        trace.low = Math.min(trace.low, h)
       }
-      if (lane.adjusted.h == null && lane.current.h == null) continue
-      const count = (counts.get(lane.id) ?? 0) + 1
-      counts.set(lane.id, count)
-      if (count > most) {
-        focus = lane.id
-        most = count
-      }
+      traces.set(lane.id, trace)
     }
   }
-  return { focus, metric: 'h' as const }
+  const best = [...traces.entries()].sort(
+    ([, a], [, b]) =>
+      Number(b.share) - Number(a.share) || a.low - b.low || b.points - a.points
+  )[0]
+  return {
+    focus: best?.[0] ?? selected,
+    metric: best?.[1].share ? ('p' as const) : ('h' as const),
+  }
+}
+
+// Include a neighbor at each edge so a step that starts outside the visible
+// hour can be drawn and clipped without manufacturing an extra observation.
+export function chartInterval(
+  rows: Round[],
+  selected: number,
+  detail: boolean
+) {
+  const first = rows[0].at
+  const last = rows.at(-1)?.at ?? first
+  const hour = 3600000
+  const canZoom = last - first > hour
+  if (!canZoom || !detail) {
+    return { start: first, end: last, left: 0, right: rows.length, canZoom }
+  }
+  const start = Math.max(
+    first,
+    Math.min(last - hour, rows[selected].at - hour / 2)
+  )
+  const end = start + hour
+  let left = selected,
+    right = selected + 1
+  while (left > 0 && rows[left].at >= start) left--
+  while (right < rows.length && rows[right - 1].at <= end) right++
+  return { start, end, left, right, canZoom }
 }
 
 export function points(
   rows: Round[],
   focus: string,
   metric: Metric,
-  selected: number
+  selected: number,
+  offset = 0
 ) {
   const stride = Math.max(1, Math.ceil(rows.length / 600))
   const data: Record<string, number | undefined>[] = []
-  const prior = new Map<string, State>()
+  const prior = new Map<string, Lane>()
   rows.forEach((row, i) => {
-    const point: Record<string, number | undefined> = { at: row.at, index: i }
-    let keep = i % stride === 0 || i === rows.length - 1 || selected === i
+    const point: Record<string, number | undefined> = {
+      at: row.at,
+      index: i + offset,
+    }
+    let keep =
+      i % stride === 0 || i === rows.length - 1 || selected === i + offset
+    if (i && rows[i - 1].lanes.length !== row.lanes.length) keep = true
     for (const lane of row.lanes) {
       const last = prior.get(lane.id)
-      prior.set(lane.id, lane.adjusted)
-      if (last?.mode !== lane.adjusted.mode || lane.adjusted.entered) {
+      prior.set(lane.id, lane)
+      const key = metric === 'delta' || metric === 'share' ? 'p' : metric
+      if (
+        last?.adjusted.mode !== lane.adjusted.mode ||
+        lane.adjusted.entered ||
+        ((focus === lane.id || metric === 'share') &&
+          (last?.adjusted[key] !== lane.adjusted[key] ||
+            last?.current[key] !== lane.current[key]))
+      ) {
         keep = true
       }
       if (metric === 'share') point[`share${lane.id}`] = lane.adjusted.p
       if (focus !== lane.id) continue
+      if (
+        (metric === 'p' || metric === 'feasible') &&
+        last &&
+        actual(last) !== actual(lane)
+      ) {
+        keep = true
+      }
       if (metric === 'delta') point.next = delta(lane)
       else if (metric !== 'share') {
         point.previous = lane.current[metric]
@@ -201,5 +288,57 @@ export function windowOf(hours: number, end = Date.now()) {
   return {
     from: new Date(end - hours * 3600000).toISOString(),
     to: new Date(end).toISOString(),
+  }
+}
+
+// The server includes score expirations and monitoring-window edges as rows.
+// Weight the half-open intervals by elapsed time, never by their sample count.
+export function compareTargets(rows: Round[], until: number) {
+  let covered = 0,
+    low = 0,
+    before = 0,
+    after = 0,
+    peak = -1,
+    peakIndex = 0
+  for (const [i, row] of rows.entries()) {
+    const duration = Math.min(rows[i + 1]?.at ?? until, until) - row.at
+    if (duration <= 0) break
+    if (
+      !row.lanes.length ||
+      row.lanes.some(
+        (l) =>
+          !l.in_monitoring_window ||
+          l.current.x == null ||
+          l.current.p == null ||
+          l.adjusted.p == null
+      )
+    ) {
+      continue
+    }
+    covered += duration
+    let hit = false
+    for (const lane of row.lanes) {
+      const { current, adjusted } = lane
+      if (current.p == null || adjusted.p == null) continue
+      const change = Math.abs(adjusted.p - current.p)
+      if (change > peak) {
+        peak = change
+        peakIndex = i
+      }
+      if (current.x != null && current.x < 100) {
+        hit = true
+        before += current.p * duration
+        after += adjusted.p * duration
+      }
+    }
+    if (hit) low += duration
+  }
+  return {
+    covered,
+    low,
+    before: low ? before / low : undefined,
+    after: low ? after / low : undefined,
+    peak: peak >= 0 ? peak : undefined,
+    peakIndex,
   }
 }
