@@ -99,9 +99,18 @@ async function setup(disabled = false) {
       }
     }
     if (url === `${path}/history`) {
+      const { synthetic, scenario, estimate } = body as {
+        synthetic: boolean
+        scenario?: number
+        estimate: boolean
+      }
+      let source = 'unconfigured'
+      if (synthetic) source = 'synthetic'
+      if (estimate) source = 'estimate'
       return {
         data_id: 'locked',
-        source: 'unconfigured',
+        source,
+        dual_cadence: synthetic && scenario === 8,
         version: config.version,
         valid: 0,
         unmapped: 0,
@@ -294,4 +303,46 @@ it('previews a prior group version and submits a rollback by reference only', as
   expect(screen.getByRole('spinbutton', { name: /Below 100/ })).toHaveValue(
     0.35
   )
+})
+
+it('starts synthetic replay with the dual cadence and keeps legacy scenarios selectable', async () => {
+  const user = await setup(true)
+  await user.click(screen.getByRole('combobox', { name: 'Data source' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Synthetic exercise' })
+  )
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith(
+      `${path}/history`,
+      expect.objectContaining({ synthetic: true, scenario: 8 }),
+      expect.any(AbortSignal)
+    )
+  )
+  expect(
+    await screen.findByText(/This replay simulates weight changes/)
+  ).toBeVisible()
+  await user.click(screen.getByRole('combobox', { name: 'Scenario' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Two zeros then recovery' })
+  )
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith(
+      `${path}/history`,
+      expect.objectContaining({ synthetic: true, scenario: 2 }),
+      expect.any(AbortSignal)
+    )
+  )
+  expect(change).not.toHaveBeenCalled()
+})
+
+it('labels a legacy history file when using the current baseline estimate', async () => {
+  const user = await setup(true)
+  expect(screen.queryByText(/QUALITY_REPLAY_PATH/)).toBeNull()
+  await user.click(screen.getByRole('combobox', { name: 'Data source' }))
+  await user.click(
+    await screen.findByRole('option', {
+      name: 'Real probes with the current V7 baseline estimate',
+    })
+  )
+  expect(await screen.findByText(/QUALITY_REPLAY_PATH/)).toBeVisible()
 })

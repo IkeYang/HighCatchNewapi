@@ -36,7 +36,14 @@ import { Slider } from '@/components/ui/slider'
 import { Block, Pick } from '../pools/Fields'
 import { Events } from './Events'
 import { Rounds } from './Rounds'
-import { chartDefault, episodes, label, points, type Metric } from './series'
+import {
+  chartDefault,
+  episodes,
+  label,
+  nextPelicanIndex,
+  points,
+  type Metric,
+} from './series'
 import type { Replay, Snapshot } from './types'
 import { useText } from './use-text'
 
@@ -73,7 +80,11 @@ export const Timeline = memo(function Timeline(props: Props) {
   const actions = [
     ...new Set(
       events
-        .flatMap((event) => [event.stop, event.open, event.full])
+        .flatMap((event) => [
+          event.continued ? undefined : event.stop,
+          event.open,
+          event.full,
+        ])
         .filter((v): v is number => v != null)
     ),
   ]
@@ -81,6 +92,9 @@ export const Timeline = memo(function Timeline(props: Props) {
     (best, i) => (i > index && (best == null || i < best) ? i : best),
     undefined
   )
+  const nextPelican = props.data.dual_cadence
+    ? nextPelicanIndex(rows, filter, index)
+    : -1
   const items = [
     { value: 'p', label: t('Target share') },
     { value: 'h', label: `${t('Final weight')} h` },
@@ -101,7 +115,9 @@ export const Timeline = memo(function Timeline(props: Props) {
         description={
           <span className='break-all'>
             {clock(rows[0].at)} — {clock(rows.at(-1)?.at)} ·{' '}
-            {number(rows.length)} {t('Rounds')} · {props.zone}
+            {number(rows.length)}{' '}
+            {props.data.dual_cadence ? t('Timeline points') : t('Rounds')} ·{' '}
+            {props.zone}
           </span>
         }
         actions={
@@ -272,6 +288,16 @@ export const Timeline = memo(function Timeline(props: Props) {
           >
             {t('Next round')}
           </Button>
+          {props.data.dual_cadence && (
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={nextPelican < 0}
+              onClick={() => setCursor(nextPelican)}
+            >
+              {t('Next Pelican probe')}
+            </Button>
+          )}
           <Button
             size='sm'
             variant='secondary'
@@ -284,6 +310,7 @@ export const Timeline = memo(function Timeline(props: Props) {
       </Block>
       <Events {...props} events={events} select={setCursor} />
       <Rounds
+        dualCadence={props.data.dual_cadence}
         accounts={accounts}
         rows={rows}
         focus={filter}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -32,21 +33,23 @@ type historyAccount struct {
 	Historical bool   `json:"historical"`
 }
 type historyMeta struct {
-	ID         string           `json:"data_id"`
-	Version    int64            `json:"version"`
-	Source     string           `json:"source"`
-	Synced     int64            `json:"synced_ms"`
-	From       int64            `json:"from_ms"`
-	To         int64            `json:"to_ms"`
-	First      int64            `json:"first_ms"`
-	Last       int64            `json:"last_ms"`
-	Duplicates int              `json:"duplicates"`
-	Unmapped   int              `json:"unmapped"`
-	Valid      int              `json:"valid"`
-	Unknown    int              `json:"unknown"`
-	Expired    int              `json:"expired"`
-	Gaps       []string         `json:"gaps"`
-	Accounts   []historyAccount `json:"accounts"`
+	DualCadence  bool             `json:"dual_cadence,omitempty"`
+	Fingerprints int              `json:"fingerprints,omitempty"`
+	ID           string           `json:"data_id"`
+	Version      int64            `json:"version"`
+	Source       string           `json:"source"`
+	Synced       int64            `json:"synced_ms"`
+	From         int64            `json:"from_ms"`
+	To           int64            `json:"to_ms"`
+	First        int64            `json:"first_ms"`
+	Last         int64            `json:"last_ms"`
+	Duplicates   int              `json:"duplicates"`
+	Unmapped     int              `json:"unmapped"`
+	Valid        int              `json:"valid"`
+	Unknown      int              `json:"unknown"`
+	Expired      int              `json:"expired"`
+	Gaps         []string         `json:"gaps"`
+	Accounts     []historyAccount `json:"accounts"`
 }
 type frozenQuality struct {
 	meta        historyMeta
@@ -68,6 +71,7 @@ type frozenQuality struct {
 }
 type qualityCache struct {
 	snapshot atomic.Pointer[qualityFile]
+	replay   atomic.Pointer[qualityFile]
 	mu       sync.Mutex
 	items    map[string]*frozenQuality
 }
@@ -123,6 +127,10 @@ func (d *frozenQuality) gap(k string) {
 }
 
 func (d *frozenQuality) synthetic(scenario int) error {
+	if scenario == 8 {
+		d.syntheticCadence()
+		return nil
+	}
 	scenarios := [][]int{
 		{100, 80, 80, 100, 100}, {100, 80, 100, 80, 80, 80, 100, 100},
 		{100, 0, 0, 100, 100, 100, 100}, {100, 20, 100, 100, 100},
@@ -261,6 +269,7 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 func (d *frozenQuality) timeline() error {
 	start, end := d.meta.From, d.meta.To
 	times := map[int64]bool{}
+	covered := false
 	add := func(t int64) {
 		if t >= start && t < end {
 			times[t] = true
@@ -268,12 +277,23 @@ func (d *frozenQuality) timeline() error {
 	}
 	if len(d.lines) > 0 {
 		add(start)
+		if d.meta.DualCadence {
+			for t := monitoringBoundary(start); t < end; t = monitoringBoundary(t) {
+				add(t)
+			}
+		}
 	}
 	for i, b := range d.lines {
 		add(b.From)
 		add(b.Until)
 		prev := int64(0)
 		line := d.probes[i]
+		if d.meta.DualCadence {
+			if d.cadenceTimeline(line, add) {
+				covered = true
+			}
+			continue
+		}
 		d.bytes += len(line) * 640
 		for j, e := range line {
 			if e.at >= end {
@@ -323,7 +343,7 @@ func (d *frozenQuality) timeline() error {
 			add(p.ValidUntil * 1000)
 		}
 	}
-	if d.meta.Valid == 0 && d.meta.Unknown == 0 {
+	if !covered && d.meta.Valid == 0 && d.meta.Unknown == 0 && d.meta.Expired == 0 && d.meta.Fingerprints == 0 {
 		d.gap("no_history")
 	}
 	if len(times)*max(1, len(d.lines)) > 100000 {
@@ -355,7 +375,14 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 			return meta, err
 		}
 	} else {
-		f, source := readQualityHistory(ctx, now, &r.replays.snapshot)
+		var f *qualityFile
+		var source string
+		if path := os.Getenv("QUALITY_REPLAY_PATH"); path != "" {
+			d.meta.DualCadence = true
+			f, source = readQualityFile(ctx, now, &r.replays.replay, path, replaySchema)
+		} else {
+			f, source = readQualityHistory(ctx, now, &r.replays.snapshot)
+		}
 		if err := ctx.Err(); err != nil {
 			return meta, err
 		}

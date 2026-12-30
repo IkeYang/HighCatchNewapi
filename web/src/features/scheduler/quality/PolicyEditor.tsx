@@ -271,12 +271,6 @@ export function PolicyEditor(props: Props) {
             />
             {control(count, t('Consecutive hits'), 1, 5)}
             {quick && control('fastCap', t('Weight ceiling (%)'), 1, 99)}
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'From the first match, about {{minutes}} min at 5 min intervals.',
-                { minutes: 5 * (p[count] - 1) }
-              )}
-            </p>
           </>
         )}
       </div>
@@ -304,6 +298,11 @@ export function PolicyEditor(props: Props) {
           />
         ))}
       </div>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Each new valid score counts once. The timeline shows the actual time between matches.'
+        )}
+      </p>
       {rule(true)}
       {rule(false)}
       {control('openN', t('Perfect scores to reopen'), 1, 5)}

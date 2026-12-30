@@ -22,6 +22,7 @@ import {
   actual,
   chartDefault,
   delta,
+  nextPelicanIndex,
   roundPageSize,
   episodes,
   points,
@@ -162,4 +163,29 @@ it('preserves the selected point and pause when graphing 7 days without reducing
     from: '2026-01-01T00:00:00.000Z',
     to: '2026-01-08T00:00:00.000Z',
   })
+})
+
+it('skips fingerprint and alert updates when jumping to the next Pelican result', () => {
+  const rows = rounds(
+    lane(0, true),
+    { ...lane(0), observed: false, fp_observed: true },
+    { ...lane(0), observed: false, state_observed: true },
+    { ...lane(100), id: 'B' },
+    lane(50)
+  )
+  expect(nextPelicanIndex(rows, '', 0)).toBe(3)
+  expect(nextPelicanIndex(rows, 'A', 0)).toBe(4)
+  expect(nextPelicanIndex(rows, 'A', 4)).toBe(-1)
+  expect(episodes(rows.slice(0, 3), 'A')[0]).toMatchObject({
+    lastBad: 0,
+    stop: 0,
+  })
+})
+
+it('counts a pause carried across a gap only at its original entry', () => {
+  const rows = rounds(lane(0, true), lane(undefined), lane(0), lane(50))
+  const events = episodes(rows, 'A')
+  expect(events).toHaveLength(2)
+  expect(events[0]).toMatchObject({ stop: 0, lost: 1, continued: false })
+  expect(events[1]).toMatchObject({ stop: 2, open: 3, continued: true })
 })

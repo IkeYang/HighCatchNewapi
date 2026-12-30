@@ -48,6 +48,7 @@ export type Episode = {
   start: number
   before: boolean
   stop?: number
+  continued?: boolean
   lastBad?: number
   firstBad?: number
   open?: number
@@ -106,7 +107,10 @@ export function episodes(
       if (lane.observed && s.x != null && s.x < 100) event.lastBad = i
       if (s.mode === 'stop' && event.stop == null) {
         event.stop = i
-        event.firstBad = firstBad.get(id)
+        // A pause can survive an expired score or a night without probes.
+        // Only the server can identify a fresh transition into stop.
+        event.continued = !s.entered
+        if (s.entered) event.firstBad = firstBad.get(id)
       }
       if (event.stop != null && s.h > 0) {
         event.open ??= i
@@ -128,6 +132,15 @@ export type Metric = 'h' | 's' | 'p' | 'feasible' | 'share' | 'delta'
 export function roundPageSize(accounts: number, focus: string) {
   if (focus || accounts <= 2) return 12
   return Math.max(1, Math.floor(24 / accounts))
+}
+
+export function nextPelicanIndex(rows: Round[], focus: string, index: number) {
+  for (let i = index + 1; i < rows.length; i++) {
+    if (rows[i].lanes.some((l) => l.observed && (!focus || l.id === focus))) {
+      return i
+    }
+  }
+  return -1
 }
 
 export function chartDefault(rows: Round[], selected: string) {

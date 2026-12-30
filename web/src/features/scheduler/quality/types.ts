@@ -102,6 +102,8 @@ export type Snapshot = {
   last_ms?: number
   duplicates: number
   unmapped: number
+  dual_cadence?: boolean
+  fingerprints?: number
   valid: number
   unknown: number
   expired?: number
@@ -126,6 +128,13 @@ export type State = {
 export type Lane = {
   id: string
   observed: boolean
+  fp_observed?: boolean
+  state_observed?: boolean
+  pelican_ms?: number
+  fingerprint_ms?: number
+  alert?: boolean
+  review?: boolean
+  in_monitoring_window?: boolean
   pelican?: boolean
   fingerprint?: boolean
   base?: number

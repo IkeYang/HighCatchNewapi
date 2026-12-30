@@ -313,6 +313,17 @@ class FakeReader:
         page = {"channels":{"channels":[catalog]}, "batch":{"scores":[sample]}, "history":{"items":[sample]}}
         return q.decode(json.dumps(dict(page[operation], schema_version=2)).encode())
 q.sync(directory, FakeReader(), days=1)
+gold = dict(sample, score=1, pelican="pass", fingerprint="alert", observed_at=now-1_200_000,
+            detail=dict(scope="both", policy="continuous", finished=now-1_180_000))
+fp = dict(sample, probe_id="00000000-0000-4000-8000-000000000002", score=None,
+          detail=dict(scope="fp"), fingerprint="pass")
+batch = dict(gold, fingerprint="pass", fingerprint_probe_id=fp["probe_id"],
+             alert=True, mode="review", in_monitoring_window=True)
+class ReplayReader:
+    def request(self, operation, query=None):
+        page = {"channels":{"channels":[catalog]}, "batch":{"scores":[batch]}, "history":{"items":[fp,gold]}}
+        return q.decode(json.dumps(dict(page[operation], schema_version=2)).encode())
+q.sync(directory, ReplayReader(), days=1, replay=True)
 `
 	cmd := exec.CommandContext(t.Context(), python, "-I", "-B", "-c", fixture, dir)
 	cmd.Env = []string{}
@@ -336,4 +347,24 @@ q.sync(directory, FakeReader(), days=1)
 	assert.Equal(t, 20, *line[0].X)
 	assert.Equal(t, evidenceEpoch-60_000, line[0].at)
 	assert.Equal(t, evidenceEpoch, line[0].Seen)
+
+	var cache qualityCache
+	replay, status := readQualityFile(t.Context(), time.UnixMilli(evidenceEpoch), &cache.replay, filepath.Join(dir, "replay.json"), replaySchema)
+	require.NotNil(t, replay)
+	require.Equal(t, "dmit_v2", status)
+	events := replay.streams[evidenceBinding()]
+	require.Len(t, events, 3)
+	assert.Equal(t, evidenceEpoch-1_180_000, events[0].at)
+	var cursor replayCursor
+	cursor.advanceCadence(pools.ShortDefaults("F"), events, evidenceEpoch)
+	var lane shortLane
+	cursor.signals(&lane, evidenceEpoch)
+	s := cursor.cadencePoint(evidenceEpoch, lane.Observed)
+	assert.Equal(t, common.GetPointer(100), s.X)
+	assert.Equal(t, 1, s.Good)
+	assert.Equal(t, evidenceEpoch-60_000, lane.FingerprintMS)
+	assert.Equal(t, evidenceEpoch-1_200_000, lane.PelicanMS)
+	assert.True(t, lane.StateObserved)
+	assert.Equal(t, common.GetPointer(true), lane.Review)
+	assert.Equal(t, common.GetPointer(true), lane.Alert)
 }

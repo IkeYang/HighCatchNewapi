@@ -75,11 +75,11 @@ export function Events(props: Props) {
       </Button>
     )
   }
-  const stops = events.filter((e) => e.stop != null && !e.before)
+  const stops = events.filter((e) => e.stop != null && !e.continued)
   const current = useMemo(
     () =>
       episodes(rows, props.focus, 'current').filter(
-        (e) => e.stop != null && !e.before
+        (e) => e.stop != null && !e.continued
       ),
     [rows, props.focus]
   )
@@ -120,10 +120,16 @@ export function Events(props: Props) {
               {names.get(event.id) ?? event.id}
             </span>
             {event.before && <span>{t('Started before this window')}</span>}
-            {mark(event.start, t('Weight reduced'))}
-            {mark(event.stop, t('Paused · pending migration'), event.firstBad)}
-            {mark(event.open, t('Reopened'), from)}
-            {mark(event.full, t('Full weight'), from)}
+            {!event.continued && mark(event.start, t('Weight reduced'))}
+            {mark(
+              event.stop,
+              event.continued
+                ? t('Existing pause')
+                : t('Paused · pending migration'),
+              event.firstBad
+            )}
+            {mark(event.open, t('Reopened'), event.continued ? undefined : from)}
+            {mark(event.full, t('Full weight'), event.continued ? undefined : from)}
             {event.feasible !== event.open &&
               mark(event.feasible, t('First feasible share'), from)}
             {mark(

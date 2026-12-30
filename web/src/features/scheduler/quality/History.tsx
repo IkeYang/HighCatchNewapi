@@ -61,7 +61,7 @@ export function History(props: Props) {
   )
   const [end, setEnd] = useState<Date | undefined>(() => new Date(dates.to))
   const [source, setSource] = useState('dmit_v2')
-  const [scenario, setScenario] = useState(2)
+  const [scenario, setScenario] = useState(8)
   const [query, setQuery] = useState('')
   const [choice, setChoice] = useState<{ model: string; id: string }>()
   const [previous, setPrevious] = useState<{ model: string; valid: number }>()
@@ -132,6 +132,7 @@ export function History(props: Props) {
     t('Relapse during recovery'),
     t('Persistent slight decline'),
     t('Persistent low scores'),
+    t('Fingerprint warning and Pelican retests'),
   ]
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone
   const custom = hours === 'custom' && !synthetic
@@ -288,6 +289,12 @@ export function History(props: Props) {
               )}
             </div>
             <div>
+              {data.dual_cadence && (
+                <>
+                  {t('Fingerprint')} {number(data.fingerprints ?? 0)} ·{' '}
+                  {t('Pelican')} ·{' '}
+                </>
+              )}
               {t('Valid')} {number(data.valid)} · {t('Expired')}{' '}
               {number(data.expired)} · {t('Unknown')} {number(data.unknown)} ·{' '}
               {t('Unmapped')} {number(data.unmapped)} · {t('Duplicates')}{' '}
@@ -299,6 +306,27 @@ export function History(props: Props) {
                 </span>
               )}
             </div>
+            {data.dual_cadence && (
+              <p>
+                {t(
+                  'Fingerprints every 10 min, Pelican every 30 min. Fingerprints alone cannot identify the model.'
+                )}{' '}
+                {t(
+                  'Only distinct valid Pelican results count. Retests use their recorded times.'
+                )}{' '}
+                {t(
+                  'This replay simulates weight changes. Production schedules and routing stay unchanged.'
+                )}
+              </p>
+            )}
+            {!data.dual_cadence &&
+              (data.source === 'dmit_v2' || data.source === 'estimate') && (
+                <p>
+                  {t(
+                    'Legacy history. Set QUALITY_REPLAY_PATH to the dual-cadence replay file to use the new timing.'
+                  )}
+                </p>
+              )}
             {gaps.length > 0 && (
               <p className='text-foreground'>
                 {gaps.map(describe).join(' · ')}
@@ -331,11 +359,12 @@ export function History(props: Props) {
       {!result && (busy || request.isPending) && (
         <LoadingState message={t('Loading scheduler...')} />
       )}
-      {result && (busy || request.isFetching || !valid || !!error) && (
-        <Badge variant='warning' role='status'>
-          {t('Showing the previous result')}
-        </Badge>
-      )}
+      {result &&
+        (busy || request.isFetching || request.isError || !valid || !!error) && (
+          <Badge variant='warning' role='status'>
+            {t('Showing the previous result')}
+          </Badge>
+        )}
       {result?.rows?.length && data ? (
         <Timeline
           key={data.data_id}

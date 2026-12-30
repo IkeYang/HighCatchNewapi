@@ -57,6 +57,154 @@ class ReaderTests(unittest.TestCase):
         self.http.read.side_effect = responses
         return q.sync(self.directory, self.reader, **flags)
 
+    def test_replay_independent_jobs_and_timestamped_batch_flags(self):
+        sample = json.loads((Path(__file__).parent / "testdata" / "dmit_quality_sample.json").read_bytes())
+        now = q.milliseconds(sample["as_of"])
+        self.now.return_value = now * 10**6
+        row = dict(sample["batch_response"]["scores"][0], **REMOTE, alert=True, mode="review")
+        dual = dict(REMOTE, probe_id=row["probe_id"], state="done", score=1, pelican="pass",
+                    fingerprint="alert", observed_at=row["observed_at"], valid_until=row["valid_until"],
+                    detail=dict(scope="both", policy="continuous", finished=now - 1_250_000))
+        fp = dict(REMOTE, probe_id=row["fingerprint_probe_id"], state="done", fingerprint="pass",
+                  observed_at=None, score=None, detail=dict(scope="fp", finished=now - 60_000))
+        catalog = encode(channels=[CATALOG])
+        snapshot = self.directory / "replay.json"
+        self.snapshot.write_bytes(b"untouched")
+        self.sync(catalog, encode(scores=[row]), encode(items=[fp, dual]), replay=True, days=1)
+        data = json.loads(snapshot.read_bytes())
+        self.assertEqual(data["schema_version"], 3)
+        first, second, state = data["events"]
+        self.assertEqual((first["scope"], first["x"], first["fingerprint"], first["policy_version"]),
+                         ("both", 100, False, "pelican-final-v2"))
+        self.assertEqual(first["valid_until_ms"], q.milliseconds(row["valid_until"]))
+        self.assertEqual((second["scope"], second["probe_id"], second["fingerprint"]),
+                         ("fp", fp["probe_id"], True))
+        self.assertNotIn("x", second)
+        self.assertNotIn("alert", first)
+        self.assertEqual((state["scope"], state["observed_ms"], state["for_probe_id"],
+                          state["review"], state["alert"]), ("state", now, dual["probe_id"], True, True))
+        self.now.return_value = (now + 60_000) * 10**6
+        self.sync(catalog, encode(scores=[row]), encode(items=[fp]), replay=True, days=1)
+        self.assertEqual(json.loads(snapshot.read_bytes())["events"], data["events"])
+        self.now.return_value = (now + 120_000) * 10**6
+        cleared = dict(row, alert=False, mode="normal")
+        self.sync(catalog, encode(scores=[cleared]), encode(items=[]), replay=True, days=1)
+        later = json.loads(snapshot.read_bytes())["events"]
+        self.assertEqual(later[:-1], data["events"])
+        self.assertEqual((later[-1]["alert"], later[-1]["review"], later[-1]["observed_ms"]),
+                         (False, False, now + 120_000))
+        self.assertNotIn("x", later[-1])
+        self.assertEqual(self.snapshot.read_bytes(), b"untouched")
+        self.assertFalse((self.directory / "history.sqlite").exists())
+        self.assertTrue((self.directory / "replay.sqlite").exists())
+        self.assertNotIn(b"billing", snapshot.read_bytes())
+
+    def test_replay_independent_zero_legacy_expiry_and_retest(self):
+        zero = dict(ROW, policy_version="pelican-final-v2", fingerprint="pass", mode="alert",
+                    alert=True, status="ok", pelican="alert", observed_at=NOW - 360_000)
+        retest = dict(zero, probe_id=PROBE_IDS[1], observed_at=NOW - 60_000)
+        legacy = dict(ROW, score=0.8, observed_at=NOW - 3_600_000, valid_until=NOW - 900_000,
+                      probe_id=PROBE_IDS[2], pelican="pass", policy_version="pelican80-fp20-v1")
+        self.sync(encode(channels=[CATALOG]), encode(scores=[retest]), encode(items=[retest, zero, legacy]),
+                  replay=True, days=1)
+        events = json.loads((self.directory / "replay.json").read_bytes())["events"]
+        self.assertEqual([e.get("x") for e in events], [80, 0, 0, None])
+        self.assertTrue(events[1]["alert"])
+        self.assertTrue(events[1]["fingerprint"])
+        self.assertEqual(events[2]["observed_ms"] - events[1]["observed_ms"], 300_000)
+        for extra in (dict(status="stale"), dict(score=None), dict(score=True), dict(score=0.2),
+                      dict(valid_until=zero["observed_at"]), dict(pelican="pass"), dict(pelican="unknown"),
+                      dict(pelican=None), dict(policy_version="not-supported")):
+            fact = q.observation(q.decode(encode(**dict(zero, **extra))), q.identity(REMOTE),
+                                 NOW - q.DAY, NOW, NOW, replay=True)
+            self.assertNotIn("x", fact)
+            self.assertEqual(fact["status"], "stale" if extra.get("status") == "stale" else "unknown")
+
+    def test_replay_preserves_component_times_and_rejects_unrelated_fp(self):
+        dual = dict(ROW, policy_version="pelican-final-v2", pelican_at=NOW-50_000,
+                    fingerprint_at=NOW-65_000, fingerprint_probe_id=ROW["probe_id"])
+        fact = q.observation(dual, q.identity(REMOTE), NOW-q.DAY, NOW, NOW, replay=True)
+        self.assertEqual((fact["observed_ms"], fact["fp_ms"]), (NOW-50_000, NOW-65_000))
+        dual.update(fingerprint_probe_id=PROBE_IDS[1], fingerprint_at=NOW-5_000)
+        other = q.observation(dual, q.identity(REMOTE), NOW-q.DAY, NOW, NOW, replay=True)
+        self.assertNotIn("fp_ms", other)
+        self.assertNotIn("fingerprint", other)
+        self.assertEqual(other["x"], 0)
+
+    def test_replay_night_and_regular_intervals_do_not_trigger_gap_reads(self):
+        now = q.milliseconds("2026-12-30T10:22:00+08:00")
+        self.now.return_value = now * 10**6
+        times = ["01:50", "09:00", "09:10", "09:20", "09:30"]
+        jobs = []
+        for i, clock in enumerate(times):
+            at = q.milliseconds(f"2026-12-30T{clock}:00+08:00")
+            jobs.append(dict(ROW, observed_at=at, valid_until=at+2_700_000, probe_id=PROBE_IDS[i],
+                             detail=dict(scope="fp" if i in (2, 3) else "both")))
+        row = dict(jobs[-1], mode="review", alert=True)
+        catalog = encode(channels=[CATALOG])
+        self.sync(catalog, encode(scores=[row]), encode(items=jobs), replay=True, days=1)
+        self.now.return_value = (now + 60_000) * 10**6
+        self.conn.reset_mock()
+        stats = self.sync(catalog, encode(scores=[row]), encode(items=[]), replay=True, days=1)
+        self.assertEqual((stats["inserted"], self.conn.request.call_count), (0, 3))
+        self.now.return_value = (now + 120_000) * 10**6
+        updated = dict(row, probe_id=PROBE_IDS[5], observed_at=now + 90_000, valid_until=now + 900_000)
+        self.sync(catalog, encode(scores=[updated]), encode(items=[updated]), replay=True, days=1)
+        states = [e for e in json.loads((self.directory / "replay.json").read_bytes())["events"]
+                  if e["scope"] == "state"]
+        self.assertEqual([e["for_probe_id"] for e in states], [row["probe_id"], updated["probe_id"]])
+
+    def test_replay_retries_roster_mismatch_once_and_never_reuses_old_revision(self):
+        catalog = encode(channels=[CATALOG])
+        latest = encode(channels=[dict(CATALOG, credential_revision="new")])
+        batch = encode(scores=[dict(ROW, credential_revision="new")])
+        self.sync(catalog, batch, latest, batch, replay=True, days=1)
+        snapshot = self.directory / "replay.json"
+        old = snapshot.read_bytes()
+        self.assertEqual(json.loads(old)["events"], [])
+        self.assertEqual(self.conn.request.call_count, 4)
+        self.conn.reset_mock()
+        with self.assertRaisesRegex(q.Invalid, "invalid_batch"):
+            self.sync(catalog, batch, catalog, batch, replay=True, days=1)
+        self.assertEqual(self.conn.request.call_count, 4)
+        self.assertEqual(snapshot.read_bytes(), old)
+        self.conn.reset_mock()
+        self.http.status = 409
+        with self.assertRaisesRegex(q.Invalid, "revision_conflict"):
+            self.sync(replay=True, days=1)
+        self.assertEqual(self.conn.request.call_count, 2)
+        self.assertEqual(snapshot.read_bytes(), old)
+
+    def test_replay_refresh_rolls_back_partial_pages_and_closes_old_stream(self):
+        new = dict(ROW, credential_revision="new")
+        self.mapping.write_bytes(encode(bindings=[
+            dict(BINDING, until_ms=NOW + 30_000),
+            dict(BINDING, from_ms=NOW + 30_000, remote_revision="new", credential_revision="local-4")]))
+        old_roster = [encode(channels=[CATALOG]), encode(scores=[dict(ROW, alert=True, mode="review")])]
+        self.sync(*old_roster, encode(items=[ROW]), replay=True, days=1)
+        self.now.return_value = (NOW + 120_000) * 10**6
+        new.update(observed_at=NOW + 80_000)
+        rogue = dict(ROW, probe_id=PROBE_IDS[2], observed_at=NOW + 15_000)
+        missed = dict(REMOTE, credential_revision="new", probe_id=PROBE_IDS[4], state="interrupted",
+                      detail=dict(created=NOW + 65_000))
+        stats = self.sync(*old_roster, encode(items=[rogue, new]),
+                          encode(channels=[dict(CATALOG, credential_revision="new")]),
+                          encode(scores=[dict(new, alert=False, mode="normal")]),
+                          encode(items=[new, missed]), replay=True, days=1)
+        self.assertEqual(stats["unobserved"], 1)
+        data = json.loads((self.directory / "replay.json").read_bytes())
+        first, old_state, last, new_state = data["events"]
+        self.assertEqual((first["credential_revision"], last["credential_revision"]), ("local-3", "local-4"))
+        self.assertLessEqual(first["until_ms"], last["from_ms"])
+        self.assertTrue(old_state["alert"])
+        self.assertFalse(new_state["alert"])
+        with contextlib.closing(sqlite3.connect(self.directory / "replay.sqlite")) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM evidence WHERE probe=?", (rogue["probe_id"],)).fetchone())
+        self.conn.reset_mock()
+        with self.assertRaisesRegex(q.Invalid, "replay_does_not_read_images_or_trial"):
+            self.sync(check=True, replay=True)
+        self.conn.request.assert_not_called()
+
     def test_official_history_query_overlap_restart_and_projection(self):
         self.mapping.write_bytes(encode(bindings=[BINDING, dict(BINDING, pool_id="K")]))
         old = dict(ROW, probe_id=PROBE_IDS[1], score=0.8, pelican=True,

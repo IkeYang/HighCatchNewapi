@@ -37,6 +37,7 @@ func (b qualityBinding) matches(l pools.Lane) bool {
 
 type qualityProbe struct {
 	qualityBinding
+	replayEvidence
 	ID          string `json:"probe_id"`
 	Observed    int64  `json:"observed_ms"`
 	Available   int64  `json:"available_ms"`
@@ -93,7 +94,10 @@ func loadQualityHistory(now time.Time) (*qualityFile, string) {
 // The collector publishes by rename. Validate one bounded snapshot, including
 // the binding intervals, before making any line eligible for the planner.
 func readQualityHistory(ctx context.Context, now time.Time, cache *atomic.Pointer[qualityFile]) (*qualityFile, string) {
-	path := os.Getenv("QUALITY_HISTORY_PATH")
+	return readQualityFile(ctx, now, cache, os.Getenv("QUALITY_HISTORY_PATH"), 2)
+}
+
+func readQualityFile(ctx context.Context, now time.Time, cache *atomic.Pointer[qualityFile], path string, schema int) (*qualityFile, string) {
 	if path == "" {
 		return nil, "unconfigured"
 	}
@@ -104,7 +108,7 @@ func readQualityHistory(ctx context.Context, now time.Time, cache *atomic.Pointe
 	// Always validate permissions before reusing the immutable index. A
 	// future observation excluded on the last read must become visible on time.
 	ms := now.UnixMilli()
-	if old := cache.Load(); old != nil && old.file != nil && ms >= old.readAt && (old.recheck == 0 || ms < old.recheck) &&
+	if old := cache.Load(); old != nil && old.Schema == schema && old.file != nil && ms >= old.readAt && (old.recheck == 0 || ms < old.recheck) &&
 		os.SameFile(info, old.file) && info.Size() == old.file.Size() && info.ModTime().Equal(old.file.ModTime()) {
 		return old, "dmit_v2"
 	}
@@ -120,7 +124,7 @@ func readQualityHistory(ctx context.Context, now time.Time, cache *atomic.Pointe
 	f := qualityFile{file: opened, readAt: ms}
 	dec := common.NewJSONStreamDecoder(historyReader{ctx, io.LimitReader(fd, (64<<20)+1)})
 	dec.DisallowUnknownFields()
-	if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || f.Schema != 2 || f.Source != "dmit_v2" || f.Synced <= 0 || f.Synced > now.UnixMilli()+30000 || len(f.Bindings) > 2048 || len(f.Events) > 200000 {
+	if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || f.Schema != schema || f.Source != "dmit_v2" || f.Synced <= 0 || f.Synced > now.UnixMilli()+30000 || len(f.Bindings) > 2048 || len(f.Events) > 200000 {
 		return nil, "unavailable"
 	}
 	if ctx.Err() != nil || f.index(ms) != nil || ctx.Err() != nil {
@@ -153,6 +157,12 @@ func (f *qualityFile) index(now int64) error {
 		f.streams[b] = nil
 	}
 	slices.SortFunc(f.Events, func(a, b qualityProbe) int {
+		if f.Schema == replaySchema {
+			// A later fingerprint may finish before a drawing. At equal times
+			// process the result before its associated batch observation.
+			return cmp.Or(cmp.Compare(max(a.Observed, a.Available), max(b.Observed, b.Available)),
+				cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.Observed, b.Observed), cmp.Compare(a.ID, b.ID))
+		}
 		return cmp.Or(cmp.Compare(a.Observed, b.Observed), cmp.Compare(a.ID, b.ID))
 	})
 	type identity struct {
@@ -161,6 +171,13 @@ func (f *qualityFile) index(now int64) error {
 	}
 	seen := map[identity]int{}
 	for _, e := range f.Events {
+		if f.Schema == replaySchema {
+			if !e.validReplayShape() {
+				return bad
+			}
+		} else if e.replayEvidence != (replayEvidence{}) {
+			return bad
+		}
 		b := e.qualityBinding
 		line, ok := f.streams[b]
 		if !ok || !b.contains(e.Observed) || e.Observed >= f.Synced || e.Seen < e.Observed || e.ID == "" || len(e.ID) > 256 || e.Available != 0 && e.Available < e.Observed {

@@ -65,6 +65,8 @@ export function useText(zone = 'Asia/Shanghai') {
     stale_snapshot: t('Snapshot expired. Refresh history.'),
     severe: t('Severe pause'),
     waiting_full_scores: t('Waiting for perfect scores'),
+    awaiting_clearance: t('Waiting for upstream clearance'),
+    clearance_unknown: t('Alert status unknown'),
     fast_drop: t('Fast reduction'),
     ramp: t('Gradual recovery'),
     full: t('Full weight'),

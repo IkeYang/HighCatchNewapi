@@ -33,6 +33,7 @@ type shortPoint struct {
 	Feasible *float64 `json:"feasible,omitempty"`
 }
 type shortLane struct {
+	replaySignals
 	ID          string     `json:"id"`
 	Observed    bool       `json:"observed"`
 	Pelican     *bool      `json:"pelican,omitempty"`
@@ -180,7 +181,7 @@ func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel
 
 func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPolicy) (shortReplay, error) {
 	out := shortReplay{Seq: seq, ID: d.meta.ID, Digest: poolHash(d.meta.ID, policy), Gaps: slices.Clone(d.meta.Gaps), Moves: d.moves, Counts: d.counts, Faults: d.faults, Rows: make([]shortRow, 0, len(d.times))}
-	a, b := make([]qualityCursor, len(d.lines)), make([]qualityCursor, len(d.lines))
+	a, b := make([]replayCursor, len(d.lines)), make([]replayCursor, len(d.lines))
 	var plan *pools.Snapshot
 	pi, di := 0, 0
 	synthetic := d.meta.Source == "synthetic"
@@ -202,11 +203,21 @@ func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPo
 			if !line.contains(at) {
 				continue
 			}
-			observed := a[i].advance(d.current, d.probes[i], at)
-			b[i].advance(policy, d.probes[i], at)
-			lane := shortLane{ID: d.meta.Accounts[i].ID, Observed: observed, Current: a[i].point(at, observed), Adjusted: b[i].point(at, observed)}
-			if observed && a[i].last.valid() {
-				lane.Pelican, lane.Fingerprint = a[i].last.Pelican, a[i].last.Fingerprint
+			lane := shortLane{ID: d.meta.Accounts[i].ID}
+			if d.meta.DualCadence {
+				a[i].advanceCadence(d.current, d.probes[i], at)
+				b[i].advanceCadence(policy, d.probes[i], at)
+				a[i].signals(&lane, at)
+				lane.Current = a[i].cadencePoint(at, lane.Observed)
+				lane.Adjusted = b[i].cadencePoint(at, lane.Observed)
+			} else {
+				lane.Observed = a[i].advance(d.current, d.probes[i], at)
+				b[i].advance(policy, d.probes[i], at)
+				lane.Current = a[i].point(at, lane.Observed)
+				lane.Adjusted = b[i].point(at, lane.Observed)
+				if lane.Observed && a[i].last.valid() {
+					lane.Pelican, lane.Fingerprint = a[i].last.Pelican, a[i].last.Fingerprint
+				}
 			}
 			if plan != nil && plan.Plan != nil {
 				for _, l := range plan.Lanes {

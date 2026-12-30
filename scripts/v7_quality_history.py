@@ -115,6 +115,7 @@ class Reader:
             self.active_socket = conn.sock
             require(time.monotonic() < self.deadline, "sync_timeout")
             response = conn.getresponse()
+            require(response.status != 409, "revision_conflict")
             require(response.status == 200, "authorization_failed" if response.status in (401, 403)
                     else "read_failed")
             require(response.getheader("Content-Type", "").split(";")[0].strip().lower() == headers["Accept"]
@@ -231,10 +232,90 @@ def job_detail(row, key):
     return detail
 
 
-def observation(row, key, start, end, now):
+def replay_flags(row):
+    # Lack of a historic flag must not be interpreted as an all-clear.
+    flags = {k: row[k] for k in ("alert", "in_monitoring_window") if type(row.get(k)) is bool}
+    if row.get("mode") in ("normal", "watch", "alert", "review"):
+        flags["review"] = row["mode"] == "review"
+    return flags
+
+
+def replay_state(db, stream, row, stamp, stats):
+    # A batch describes the state at read time, never at the time of the
+    # possibly much older dual test. Keep transitions and confirmations of
+    # new dual probes only. Polls are not observations of another test.
+    flags = replay_flags(row)
+    if not flags:
+        return
+    probe = row.get("probe_id")
+    if probe:
+        require(isinstance(probe, str) and PROBE.fullmatch(probe), "invalid_probe")
+        flags["for_probe_id"] = probe
+    previous = db.execute("""SELECT body FROM evidence WHERE stream=? AND probe LIKE 'state-%'
+                              ORDER BY observed DESC LIMIT 1""", (stream,)).fetchone()
+    if previous:
+        old = json.loads(previous[0])
+        if all(old.get(k) == flags.get(k) for k in ("alert", "review", "in_monitoring_window", "for_probe_id")):
+            return
+    store(db, stream, dict(flags, probe_id=f"state-{stamp}", scope="state", status="unknown",
+                           observed_ms=stamp, available_ms=stamp, valid_until_ms=0), stats)
+
+
+def replay_observation(row, detail, fact):
+    scope = detail.get("scope") or "both"
+    require(scope in ("fp", "both"), "invalid_scope")
+    fact.update(scope=scope, **replay_flags(row))
+    policy = row.get("policy_version") or detail.get("policy")
+    if policy in ("pelican-final-v2", "continuous"):
+        fact["policy_version"] = "pelican-final-v2"
+    elif policy == "pelican80-fp20-v1":
+        fact["policy_version"] = policy
+    elif row.get("policy_version"):
+        fact["policy_version"] = "unknown"
+    if row.get("state") not in (None, "done"):
+        return dict(fact, reason="status_not_ok")
+    for name in (("fingerprint",) if scope == "fp" else ("fingerprint", "pelican")):
+        if name == "fingerprint" and row.get("fingerprint_probe_id") not in (None, fact["probe_id"]):
+            continue
+        value = row.get(name)
+        if isinstance(value, str):
+            value = {"pass": True, "alert": False}.get(value)
+        if type(value) is bool:
+            fact[name] = value
+    if scope == "fp":
+        return fact
+    if row.get("status") == "stale":
+        return dict(fact, status="stale", reason="invalid_expiry")
+    if row.get("status", "ok" if row.get("state") == "done" else None) != "ok":
+        return dict(fact, reason="status_not_ok")
+    if fact.get("policy_version") == "unknown":
+        return dict(fact, reason="unsupported_policy")
+    if max(fact["available_ms"], fact["observed_ms"]) >= fact["valid_until_ms"]:
+        return dict(fact, reason="invalid_expiry")
+    score = row.get("score")
+    if type(score) not in (int, decimal.Decimal) or score not in SCORES:
+        return dict(fact, reason="unsupported_score")
+    x = SCORES[score]
+    # Use the recorded score, never reconstruct one from the components.
+    # A differing fingerprint can be real for a passing v2 pelican.
+    if fact.get("policy_version") == "pelican-final-v2":
+        if x not in (0, 100):
+            return dict(fact, reason="unsupported_score")
+        if fact.get("pelican") is not (x == 100):
+            return dict(fact, reason="component_mismatch")
+    return dict(fact, status="ok", x=x)
+
+
+def observation(row, key, start, end, now, replay=False):
     detail = job_detail(row, key)
     probe = row["probe_id"]
-    observed = milliseconds(row["observed_at"])
+    stamp = row.get("observed_at")
+    if replay:
+        # Some fp-only jobs have no score timestamp. Prefer the time of the
+        # component this particular job actually measured.
+        field = "fingerprint_at" if detail.get("scope") == "fp" else "pelican_at"
+        stamp = row.get(field) or stamp or detail.get("finished")
+    observed = milliseconds(stamp)
     # DMIT filters jobs by creation time, not the time the result was observed.
     created = milliseconds(detail["created"]) if "created" in detail else observed
     require(start <= created < end and created <= observed <= now, "outside_window")
@@ -250,6 +331,15 @@ def observation(row, key, start, end, now):
         until = 0
     fact = dict(probe_id=probe, observed_ms=observed, available_ms=available,
                 valid_until_ms=until, status="unknown")
+    if replay:
+        if row.get("fingerprint_probe_id") in (None, probe) and row.get("fingerprint_at") is not None:
+            fp_at = milliseconds(row["fingerprint_at"])
+            require(fp_at <= now, "invalid_time")
+            if fp_at != observed:
+                fact["fp_ms"] = fp_at
+                if fp_at > max(available, observed):
+                    fact["available_ms"] = fp_at
+        return replay_observation(row, detail, fact)
     job = "state" in row
     if (job and row["state"] != "done") or row.get("status", "ok" if job else None) != "ok":
         return dict(fact, reason="status_not_ok")
@@ -272,7 +362,7 @@ def observation(row, key, start, end, now):
     return dict(fact, status="ok", x=x, **components)
 
 
-def history(reader, key, start, end, account, stats, db, stream, observed_end):
+def history(reader, key, start, end, account, stats, db, stream, observed_end, replay=False):
     while start < end:
         stop = min(start + DAY, end)
         query = dict(channel_id=key[0], actual_model=key[1], credential_revision=key[2],
@@ -287,14 +377,25 @@ def history(reader, key, start, end, account, stats, db, stream, observed_end):
         if len(rows) == 1500:
             require(stop - start > 1, "partial_page")
             mid = (start + stop) // 2
-            history(reader, key, start, mid, account, stats, db, stream, observed_end)
-            history(reader, key, mid, stop, account, stats, db, stream, observed_end)
+            history(reader, key, start, mid, account, stats, db, stream, observed_end, replay)
+            history(reader, key, mid, stop, account, stats, db, stream, observed_end, replay)
             start = stop
             continue
         for row in rows:
             if "account_id" in row:
                 require(str(row["account_id"]) == account, "account_mismatch")
-            if row.get("state") in ("skipped", "running", "queued") and row.get("observed_at") is None:
+            if replay and row.get("state") == "interrupted" and row.get("observed_at") is None:
+                detail = job_detail(row, key)
+                if detail.get("finished") is None:
+                    # No completion time to put on the timeline. Do not
+                    # backdate an unknown result to task creation.
+                    created = milliseconds(detail["created"])
+                    require(start <= created < stop and row.get("score") is None, "invalid_job")
+                    stats["unobserved"] = stats.get("unobserved", 0) + 1
+                    db.execute("DELETE FROM jobs WHERE stream=? AND probe=? AND checked IS NOT NULL",
+                               (stream, row["probe_id"]))
+                    continue
+            if row.get("state") in ("skipped", "running", "queued") and (replay or row.get("observed_at") is None):
                 detail = job_detail(row, key)
                 created = milliseconds(detail["created"])
                 require(start <= created < stop and row.get("score") is None, "invalid_job")
@@ -304,10 +405,10 @@ def history(reader, key, start, end, account, stats, db, stream, observed_end):
                                (stream, row["probe_id"]))
                     continue
             else:
-                fact = observation(row, key, start, stop, time.time_ns() // 10**6)
+                fact = observation(row, key, start, stop, time.time_ns() // 10**6, replay)
                 detail = row.get("detail") or {}
                 created = milliseconds(detail["created"]) if "created" in detail else None
-                if fact["observed_ms"] < observed_end:
+                if fact["observed_ms"] < observed_end and (not replay or fact["available_ms"] < observed_end):
                     store(db, stream, fact, stats, created)
                     continue
                 # The job completed during this read, after the snapshot boundary.
@@ -381,7 +482,7 @@ def repair_gap(db, stream, cutoff, start, end):
     return gap
 
 
-def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
+def collect(reader, db, bindings_and_accounts, end, days, backfill, check, replay=False):
     # The SQLite sidecar contains no application tables. One writer owns the entire sync.
     catalog = reader.request("channels")
     mapping, expected_accounts = bindings_and_accounts
@@ -414,6 +515,9 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
             and not any(response.get(field) for field in ("partial", "has_more", "truncated")), "invalid_batch")
     current = {identity(row): row for row in batch}
     require(len(current) == len(batch) and current.keys() == keys, "invalid_batch")
+    if replay:
+        batch_ms = time.time_ns() // 10**6
+        end = batch_ms + 1  # Half-open snapshot including this batch read.
     cutoff = end - days * DAY
     db.execute("DELETE FROM evidence WHERE observed < ?", (cutoff,))
     db.execute("DELETE FROM coverage WHERE stop < ?", (cutoff,))
@@ -421,7 +525,7 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
     db.execute("DELETE FROM jobs WHERE created < ?", (cutoff,))
     stats = dict(unmapped=len(keys - mapping.keys()), duplicates=0, inserted=0, skipped=0, pending=0)
     local, events, latest = [], [], {}
-    for key in sorted(keys | mapping.keys()):
+    for key in sorted(mapping if replay else keys | mapping.keys()):
         account = accounts.get(key, expected_accounts.get(key))
         stream = json.dumps((*key, account), separators=(",", ":"))
         water = db.execute("SELECT start,stop FROM coverage WHERE stream=?", (stream,)).fetchone()
@@ -432,7 +536,7 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
         if key not in keys and closed and backfill:
             lower = max(cutoff, min(b["from_ms"] for b in closed))
             upper = max(b["until_ms"] for b in closed)
-            history(reader, key, lower, upper, account, stats, db, stream, upper)
+            history(reader, key, lower, upper, account, stats, db, stream, upper, replay)
             water = (lower, upper)
             db.execute("INSERT OR REPLACE INTO coverage VALUES (?,?,?)", (stream, *water))
         if key in keys:
@@ -448,18 +552,23 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
                 db.execute("""UPDATE jobs SET checked=? WHERE stream=? AND checked IS NOT NULL
                               AND created>=? AND created<?""",
                            (end, stream, lower, upper))
-                history(reader, key, lower, upper, account, stats, db, stream, end)
-            gap = repair_gap(db, stream, cutoff, start, end) if start > cutoff else None
+                history(reader, key, lower, upper, account, stats, db, stream, end, replay)
+            # In replay a covered interval with no jobs can mean normal
+            # cadence or overnight rest. Retry known pending jobs above,
+            # never infer a missed test from a 450-second silence.
+            gap = repair_gap(db, stream, cutoff, start, end) if start > cutoff and not replay else None
             if gap:
                 history(reader, key, *gap, account, stats, db, stream, end)
-            history(reader, key, start, end, account, stats, db, stream, end)
+            history(reader, key, start, end, account, stats, db, stream, end, replay)
             if key in current:
                 row = current[key]
                 if "account_id" in row:
                     require(str(row["account_id"]) == account, "account_mismatch")
                 # Batch is a current projection. It masks expired scores with null.
                 # It must never erase a historical zero or create a second observation.
-                if row.get("status") == "ok":
+                if replay:
+                    replay_state(db, stream, row, batch_ms, stats)
+                elif row.get("status") == "ok":
                     now = time.time_ns() // 10**6
                     observed = milliseconds(row["observed_at"])
                     require(observed <= now, "invalid_time")
@@ -505,7 +614,7 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check):
     if check:
         stats.update(verify(reader, latest))
     events.sort(key=lambda e: (e["observed_ms"], e["probe_id"], e["channel_id"], e["model"]))
-    return dict(schema_version=2, source="dmit_v2", synced_ms=end, bindings=local,
+    return dict(schema_version=3 if replay else 2, source="dmit_v2", synced_ms=end, bindings=local,
                 events=events, duplicates=stats["duplicates"], unmapped=stats["unmapped"]), stats
 
 
@@ -524,15 +633,17 @@ def store(db, stream, fact, stats, created=None):
     stats["inserted"] += 1
 
 
-def sync(directory, reader, days=7, backfill=False, check=False):
+def sync(directory, reader, days=7, backfill=False, check=False, replay=False):
     require(1 <= days <= 8, "invalid_retention")
+    require(not (replay and check), "replay_does_not_read_images_or_trial")
     root = Path(__file__).resolve().parents[1]
     require(directory.is_absolute() and not directory.resolve().is_relative_to(root)
             and directory.is_dir() and not directory.is_symlink(), "private_directory_required")
     if os.name == "posix":
         require(directory.stat().st_uid == os.geteuid() and directory.stat().st_mode & 0o077 == 0,
                 "private_directory_required")
-    mapping_file, cache, snapshot = (directory / name for name in ("bindings.json", "history.sqlite", "history.json"))
+    prefix = "replay" if replay else "history"
+    mapping_file, cache, snapshot = (directory / name for name in ("bindings.json", prefix + ".sqlite", prefix + ".json"))
     for path in (mapping_file, cache, snapshot):
         require(not path.is_symlink() and (not path.exists() or stat.S_ISREG(path.stat().st_mode)), "unsafe_file")
     require(mapping_file.stat().st_size <= 2**20, "mapping_too_large")
@@ -559,7 +670,17 @@ def sync(directory, reader, days=7, backfill=False, check=False):
         previous, generation = db.execute("SELECT synced,generation FROM publication WHERE id=1").fetchone()
         require(end >= previous, "clock_moved_backwards")
         with network_budget(reader, 180 if backfill or check else 45):
-            data, stats = collect(reader, db, mapping, end, days, backfill, check)
+            if replay:
+                db.execute("SAVEPOINT roster")
+            try:
+                data, stats = collect(reader, db, mapping, end, days, backfill, check, replay)
+            except Invalid as exc:
+                if not replay or str(exc) not in ("revision_conflict", "invalid_batch", "identity_mismatch"):
+                    raise
+                # A revision may change mid-page. Retry once under the same
+                # budget, discarding every row and watermark from that read.
+                db.execute("ROLLBACK TO roster")
+                data, stats = collect(reader, db, mapping, end, days, backfill, check, replay)
         fd, temp = tempfile.mkstemp(dir=directory, prefix=".history-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -577,7 +698,7 @@ def sync(directory, reader, days=7, backfill=False, check=False):
             os.replace(temp, snapshot)
         finally:
             Path(temp).unlink(missing_ok=True)
-    return dict(stats, events=len(data["events"]), synced_ms=end)
+    return dict(stats, events=len(data["events"]), synced_ms=data["synced_ms"])
 
 
 def main():
@@ -586,13 +707,14 @@ def main():
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--backfill", action="store_true")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--replay", action="store_true", help="Write dual-cadence replay.sqlite and replay.json only")
     parser.add_argument("--prompt-token", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     try:
         warnings.simplefilter("error", getpass.GetPassWarning)
         token = getpass.getpass("Read token: ") if args.prompt_token else os.environ.pop("QUALITY_READ_TOKEN", "")
-        print(json.dumps(sync(args.state_dir, Reader(token), args.days, args.backfill, args.verify)))
+        print(json.dumps(sync(args.state_dir, Reader(token), args.days, args.backfill, args.verify, args.replay)))
         return 0
     except Invalid as exc:
         reason = str(exc)

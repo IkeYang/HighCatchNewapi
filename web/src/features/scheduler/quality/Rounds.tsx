@@ -23,6 +23,7 @@ import {
   StaticDataTable,
   type StaticDataTableColumn,
 } from '@/components/data-table'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
 import { Block, Pager } from '../pools/Fields'
@@ -31,6 +32,7 @@ import type { Account, Lane, Round, State } from './types'
 import { useText } from './use-text'
 
 type Props = {
+  dualCadence?: boolean
   accounts: Account[]
   rows: Round[]
   focus: string
@@ -62,6 +64,59 @@ export function Rounds(props: Props) {
     if (flag == null) return '—'
     return flag ? t('Passed') : t('Failed')
   }
+  function observation(l: Lane) {
+    if (l.observed) return t('Pelican')
+    if (l.fp_observed) return t('Fingerprint only')
+    if (l.state_observed) return t('Status update')
+    return t('No new probe')
+  }
+  function evidence(l: Lane) {
+    if (!props.dualCadence) {
+      return (
+        <>
+          <div>
+            {l.observed ? t('New probe') : t('No new probe')} · x{' '}
+            {decimal(l.adjusted.x)}
+          </div>
+          <div>
+            {t('Pelican / fingerprint')} · {component(l.pelican)} /{' '}
+            {component(l.fingerprint)}
+          </div>
+        </>
+      )
+    }
+    return (
+      <div className='space-y-1 text-xs'>
+        <div>
+          {observation(l)} ·{' '}
+          {l.adjusted.x == null
+            ? t('No valid score')
+            : `x ${decimal(l.adjusted.x)}`}
+        </div>
+        <div>
+          {t('Pelican')} · {component(l.pelican)} · {clock(l.pelican_ms)}
+        </div>
+        <div>
+          {t('Fingerprint')} · {component(l.fingerprint)} ·{' '}
+          {clock(l.fingerprint_ms)}
+        </div>
+        <div className='flex flex-wrap gap-1'>
+          {l.review && (
+            <Badge variant='destructive'>{t('Manual review required')}</Badge>
+          )}
+          {l.alert && (
+            <Badge variant='destructive'>{t('Alert still open')}</Badge>
+          )}
+          {!l.alert && !l.review && (l.alert == null || l.review == null) && (
+            <span>{t('Alert status unknown')}</span>
+          )}
+          {l.in_monitoring_window === false && (
+            <Badge variant='secondary'>{t('Overnight break')}</Badge>
+          )}
+        </div>
+      </div>
+    )
+  }
   function state(s: State) {
     return (
       <span className='space-y-1'>
@@ -89,14 +144,7 @@ export function Rounds(props: Props) {
       cell: (l) => (
         <div className='max-w-64 min-w-36 break-all whitespace-normal'>
           {names.get(l.id) ?? l.id}
-          <div>
-            {l.observed ? t('New probe') : t('No new probe')} · x{' '}
-            {decimal(l.adjusted.x)}
-          </div>
-          <div>
-            {t('Pelican / fingerprint')} · {component(l.pelican)} /{' '}
-            {component(l.fingerprint)}
-          </div>
+          {evidence(l)}
         </div>
       ),
     },
@@ -171,7 +219,16 @@ export function Rounds(props: Props) {
             {
               id: 'id',
               header: t('Account'),
-              cell: ({ l }) => names.get(l.id) ?? l.id,
+              cell: ({ l }) => (
+                <div>
+                  {names.get(l.id) ?? l.id}
+                  {props.dualCadence && (
+                    <div className='text-muted-foreground text-xs'>
+                      {observation(l)}
+                    </div>
+                  )}
+                </div>
+              ),
             },
             {
               id: 'x',
