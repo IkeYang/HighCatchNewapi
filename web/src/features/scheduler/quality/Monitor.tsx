@@ -392,7 +392,7 @@ function Snapshot(props: {
           const key = 'key' in stat ? stat.key : undefined
           const inner = (
             <>
-              <span className='text-muted-foreground flex w-full items-center gap-1.5 text-xs leading-4'>
+              <span className='text-muted-foreground flex w-full items-center gap-1.5 text-xs leading-4 wrap-anywhere'>
                 <Icon
                   aria-hidden='true'
                   className={cn('size-4 shrink-0', stat.color)}

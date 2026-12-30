@@ -99,17 +99,14 @@ export function Numeric(props: {
     props.value > (props.max ?? 100)
   return (
     <Field data-invalid={invalid} className='min-w-0 gap-1.5'>
-      <FieldLabel
-        className={cn(
-          'text-muted-foreground text-xs',
-          props.compact && 'sr-only'
-        )}
-        htmlFor={id}
-      >
-        {props.label}
-      </FieldLabel>
+      {!props.compact && (
+        <FieldLabel className='text-muted-foreground text-xs' htmlFor={id}>
+          {props.label}
+        </FieldLabel>
+      )}
       <Input
         id={id}
+        aria-label={props.compact ? props.label : undefined}
         type='number'
         inputMode='decimal'
         className='min-w-0 tabular-nums'

@@ -66,7 +66,7 @@ export function QualityLabLayout(props: {
             <span className='text-muted-foreground hidden font-mono text-xs lg:me-3 lg:inline'>
               {props.version}
             </span>
-            <LanguageSwitcher />
+            <LanguageSwitcher browserOnly />
             <ThemeSwitch />
             <Button
               size='icon'

@@ -294,6 +294,7 @@ export function History(props: Props) {
           />
           <Button
             variant='outline'
+            className='h-auto min-h-8 min-w-0 whitespace-normal'
             disabled={request.isFetching || (custom && !validDates)}
             onClick={refresh}
           >

@@ -542,3 +542,20 @@ it('opens a fresh model window without discarding edits or guessing an unsynced 
     vi.mocked(preview).mock.calls.filter(([key]) => key.endsWith('/history'))
   ).toHaveLength(count)
 })
+
+it('keeps compact controls named once and lets long translations wrap on narrow screens', async () => {
+  await setup(false, true)
+  expect(
+    screen.getByRole('spinbutton', { name: /Below 100/ })
+  ).toHaveAccessibleName('α · Below 100')
+  expect(screen.getAllByText('α · Below 100')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: 'Refresh history' })).toHaveClass(
+    'whitespace-normal',
+    'min-w-0'
+  )
+  expect(
+    screen.getByText('History reader not configured', {
+      selector: '[data-slot="badge"]',
+    })
+  ).toHaveClass('max-w-full', 'whitespace-normal')
+})

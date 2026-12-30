@@ -168,3 +168,10 @@ it('starts at the verified Pelican row when opened from monitoring', () => {
   expect(screen.getByText(/#3 ·/)).toHaveTextContent('10:20:00')
   expect(screen.getByRole('button', { name: 'Last round' })).toBeDisabled()
 })
+
+it('keeps the full time and duration of a simulated pause inside its row on small displays', () => {
+  draw()
+  const pause = screen.getByRole('button', { name: /Simulated pause/ })
+  expect(pause).toHaveClass('max-w-full', 'whitespace-normal')
+  expect(pause).toHaveTextContent('10:20:00')
+})

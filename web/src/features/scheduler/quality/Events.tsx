@@ -73,7 +73,7 @@ export function Events(props: Props) {
       <Button
         variant='ghost'
         size='sm'
-        className='h-auto whitespace-normal'
+        className='h-auto max-w-full whitespace-normal'
         onClick={() => props.select(i, id)}
       >
         {title} · {clock(at(i))}
@@ -166,7 +166,10 @@ export function Events(props: Props) {
               </span>
             )}
             {event.clearanceUnknown && (
-              <Badge variant='warning' className='h-auto whitespace-normal'>
+              <Badge
+                variant='warning'
+                className='h-auto max-w-full whitespace-normal'
+              >
                 {t(
                   'Clearance records are incomplete. Recovery times are simulated.'
                 )}

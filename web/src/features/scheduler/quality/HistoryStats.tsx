@@ -68,7 +68,7 @@ export function HistoryStats(props: {
             key={name}
             className='min-w-16 flex-1 border-s px-2 first:border-0 sm:px-4'
           >
-            <dt className='text-muted-foreground flex items-center gap-1.5 font-medium'>
+            <dt className='text-muted-foreground flex items-center gap-1.5 font-medium wrap-anywhere'>
               <Icon
                 className='text-primary hidden size-3.5 shrink-0 sm:inline'
                 aria-hidden='true'
@@ -83,6 +83,7 @@ export function HistoryStats(props: {
       </dl>
       <div className='text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1.5 leading-relaxed'>
         <Badge
+          className='h-auto max-w-full whitespace-normal'
           variant={
             estimate ||
             data.source === 'synthetic' ||
@@ -103,7 +104,12 @@ export function HistoryStats(props: {
           </span>
         )}
         {stale && (
-          <Badge variant='destructive'>{describe('stale_snapshot')}</Badge>
+          <Badge
+            variant='destructive'
+            className='h-auto max-w-full whitespace-normal'
+          >
+            {describe('stale_snapshot')}
+          </Badge>
         )}
         {props.actions && <div className='sm:ms-auto'>{props.actions}</div>}
         {props.change != null && (
