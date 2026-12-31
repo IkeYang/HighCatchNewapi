@@ -230,6 +230,56 @@ it('shows the restored curve and constraints before writing and keeps them on fu
   )
   expect(change).not.toHaveBeenCalled()
 })
+it('keeps each knot slider aligned with the graph and the numeric editor, including a flat segment', async () => {
+  const { user, apply } = await desk()
+  await user.click(screen.getByText('Advanced settings'))
+  // Base UI hides the range input until the browser measures the thumb.
+  function slider(name: string) {
+    const input = screen
+      .getAllByRole('slider', { hidden: true })
+      .find((el) => el.getAttribute('aria-label') === name)
+    if (!(input instanceof HTMLInputElement)) throw new Error(name)
+    return input
+  }
+  for (const [x, min, max] of [
+    [0, 1, 10],
+    [50, 2, 35],
+    [80, 10, 75],
+    [90, 35, 99],
+  ]) {
+    const input = slider(`C(${x}) %`)
+    expect(input).toHaveAttribute('min', String(min))
+    expect(input).toHaveAttribute('max', String(max))
+    expect(input).toBeEnabled()
+  }
+  const top = slider('Top · Full weight starts at')
+  expect(top).toHaveAttribute('min', '91')
+  expect(top).toHaveAttribute('max', '100')
+  const mid = slider('C(50) %')
+  mid.focus()
+  await user.keyboard('{ArrowRight}')
+  expect(screen.getByRole('spinbutton', { name: 'C(50) %' })).toHaveValue(11)
+  expect(screen.getByRole('slider', { name: 'C(50)' })).toHaveAttribute(
+    'aria-valuenow',
+    '11'
+  )
+  const low = screen.getByRole('spinbutton', { name: 'C(0) %' })
+  fireEvent.change(low, { target: { value: '11' } })
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'C(80) %' }), {
+    target: { value: '11' },
+  })
+  expect(mid).toBeDisabled()
+  await waitFor(() => expect(apply).toBeEnabled())
+  fireEvent.change(low, { target: { value: '' } })
+  expect(low).toHaveAttribute('aria-invalid', 'true')
+  expect(apply).toBeDisabled()
+  fireEvent.change(low, { target: { value: '5' } })
+  expect(mid).toBeEnabled()
+  expect(mid).toHaveAttribute('min', '5')
+  expect(mid).toHaveAttribute('max', '11')
+  expect(change).not.toHaveBeenCalled()
+})
+
 it('rejects a decreasing curve, allows undo and hands off the candidate without changing the group', async () => {
   const { user, apply, props } = await desk()
   await user.click(screen.getByText('Advanced settings'))

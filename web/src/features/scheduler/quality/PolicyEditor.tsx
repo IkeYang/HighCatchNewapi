@@ -215,17 +215,19 @@ export function PolicyEditor(props: Props) {
     label: string,
     min: number,
     max: number,
-    step = 1
+    step = 1,
+    range?: [number, number]
   ) => (
     <div className='grid grid-cols-[1fr_5rem] items-center gap-3' key={key}>
       <div className='space-y-2'>
         <p className='text-xs'>{label}</p>
         <Slider
           value={[Number.isFinite(p[key]) ? p[key] : min]}
-          min={min}
-          max={max}
+          min={range && range[0] < range[1] ? range[0] : min}
+          max={range && range[0] < range[1] ? range[1] : max}
+          disabled={range !== undefined && range[0] === range[1]}
           step={step}
-          aria-label={label}
+          aria-label={key === 'top' ? `Top · ${label}` : label}
           onValueChange={(v) =>
             props.edit(key, typeof v === 'number' ? v : v[0])
           }
@@ -237,8 +239,8 @@ export function PolicyEditor(props: Props) {
         value={p[key]}
         label={label}
         onChange={(v) => props.edit(key, v)}
-        min={min}
-        max={max}
+        min={range?.[0] ?? min}
+        max={range?.[1] ?? max}
         step={step}
       />
     </div>
@@ -281,23 +283,21 @@ export function PolicyEditor(props: Props) {
       {valid && <Curve {...props} />}
       {control('alpha', `α · ${t('Below 100')}`, 0.05, 1, 0.01)}
       {control('up', `β · ${t('Perfect score')}`, 0.05, 1, 0.01)}
-      <div className='grid grid-cols-2 gap-2'>
-        {knots.map((key) => (
-          <Numeric
-            key={key}
-            label={
-              key === 'top'
-                ? t('Full weight starts at')
-                : `C(${key.slice(1)}) %`
-            }
-            value={p[key]}
-            min={key === 'top' ? 91 : 1}
-            max={key === 'top' ? 100 : 99}
-            step={1}
-            onChange={(v) => props.edit(key, v)}
-          />
-        ))}
-      </div>
+      {knots.map((key) => {
+        if (key === 'top') {
+          return control(key, t('Full weight starts at'), 91, 100)
+        }
+        // While typing a precise value the input can be empty or invalid.
+        // Keep it editable without passing NaN or a reversed range to Base UI.
+        return control(
+          key,
+          `C(${key.slice(1)}) %`,
+          1,
+          99,
+          1,
+          valid ? bounds(p, key) : undefined
+        )
+      })}
       <p className='text-muted-foreground text-xs'>
         {t(
           'Each new valid score counts once. The timeline shows the actual time between matches.'
