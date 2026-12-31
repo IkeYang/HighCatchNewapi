@@ -37,6 +37,7 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	service.ObservePoolCacheUsage(c, body)
 	if oaiError := responsesResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
@@ -93,6 +94,9 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			break
 		}
 		if streamResp.Response != nil {
+			if streamResp.Type == "response.completed" || streamResp.Type == "response.done" {
+				service.ObservePoolCacheUsage(c, common.StringToByteSlice(data))
+			}
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
 		service.ObserveResponsesOutcome(info, &streamResp)
@@ -280,6 +284,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 
 		if streamResp.Response != nil {
+			if streamResp.Type == "response.completed" || streamResp.Type == "response.done" {
+				service.ObservePoolCacheUsage(c, common.StringToByteSlice(data))
+			}
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
 		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {

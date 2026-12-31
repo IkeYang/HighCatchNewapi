@@ -64,6 +64,7 @@ type qualityFile struct {
 	RemoteFeed    bool            `json:"remote_feed,omitempty"`
 	Remote        []remoteQuality `json:"streams,omitempty"`
 	strictTime    bool
+	directRates   map[gatewayRateKey]gatewayRate
 	matureSamples map[qualityBinding][]int64
 	research      bool
 	latest        map[qualityBinding]remoteStatus
@@ -323,7 +324,11 @@ func protectPlan(ctx context.Context, s *pools.Snapshot, cfg pools.Config, f *qu
 	s.ShortPolicy = &policy
 	// Retain the effective policy version even if a rescue period has no
 	// feasible mix. This does not mark the algorithm as applied.
-	if s.Plan == nil || s.Plan.Basis == nil || f == nil || f.research || f.MonitorCohort {
+	if f == nil || f.research || f.MonitorCohort {
+		return nil
+	}
+	project := s.Plan != nil && s.Plan.Basis != nil
+	if !project && (!f.strictTime || s.Status != "rescue") {
 		return nil
 	}
 	at := now.UnixMilli()
@@ -369,6 +374,17 @@ func protectPlan(ctx context.Context, s *pools.Snapshot, cfg pools.Config, f *qu
 		h[i] = state.H
 	}
 	if !anyEvidence {
+		return nil
+	}
+	if !project {
+		// Rescue has no basis for a projection. Keep incident holds visible
+		// in that historical plan without marking protection as applied.
+		for i, w := range weights {
+			if w.State != nil && (w.Held || w.State.Mode == "stop") {
+				s.Lanes[i].Short = &weights[i]
+			}
+		}
+		s.Digest = poolHash("held-rescue", s.Digest, policy, s.Lanes)
 		return nil
 	}
 	target := pools.QualityTarget(base, h)

@@ -48,6 +48,14 @@ bash deploy/gateway/manage.sh close
 
 `intake/` 传输只接受当前获授权的新增记录。一次性固定名单许可用完即撤销，不得把 `fixed.conf` 加入日常服务。不要直接执行凭据传输子程序或打印 socket 内容。排错只查服务状态、名单代次、问题状态和无敏感值的诊断信息。
 
+### 监测连接中断时的采购倍率
+
+新建正式网关的专用环境文件启用 `HC_V7_BILLING_FAILOVER=true`。旧实例在升级前单独备份 V7 的 runtime 文件，追加这项设置，仅在 V7 网关重新启动后生效。删除此项或设为 false 可停用备用直读。实验实例、非主节点、未分组、未确认映射和暂停的分组不主动读价。
+
+快照超过 2 分钟未同步、原倍率剩余不超过 3 分钟时，后台对仍有合格观测窗口的正常渠道，按相同凭据去重，仅读取上游 `GET /v1/sub2api/billing`。仅使用当前启用的单 Key OpenAI 渠道、HTTPS 443 端口、根路径或 /v1，拒绝重定向与私网地址。每轮最多 24 个不同凭据，单次 5 秒，整轮 20 秒。正常报价约 5 分钟重新核对，失败后至少间隔 90 秒再查。不会创建测试任务、发送模型请求或通过请求处理路径刷新报价。
+
+只有 Key 计费对象中明确的实际倍率才可用。观测时间不能早于请求前 60 秒或晚于本地 30 秒以上。报价上限 10 分钟，上游有更短有效期时取较早者。原倍率失效后才会在计划中标为供应商接口。重连后新批次立即替换备用数据。价格缺失时保持未知，已确认的暂停与复核不解除。智力窗口到期且没有其他可行输入时拒绝派发。此时检查调度就绪数、价格和来源，HTTP 存活检查不能说明可派发。
+
 ## 本地构建和隔离验证
 
 在干净的开发分支提交上执行，使用项目锁文件和 Go 模块版本。`offline_relay.py` 仅启动临时回环监听、专用测试用户和模拟上游。需要 Requests、argon2-cffi、cryptography，`--sdk` 另需支持 Responses API 的 OpenAI Python SDK。
@@ -63,10 +71,12 @@ GOMAXPROCS=4 go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$out/edge" 
 (cd "$out" && sha256sum highcatch > SHA256SUMS && sha256sum edge > edge.sum)
 go test -c -o "$out/hcv7edge.test" ./cmd/hcv7edge
 python3 -B deploy/gateway/offline_relay.py "$out/highcatch" --edge-test "$out/hcv7edge.test"
-for mode in sdk intake concurrent handoff migration expiry; do
+for mode in sdk intake concurrent handoff migration expiry cache; do
   python3 -B deploy/gateway/offline_relay.py "$out/highcatch" --edge-test "$out/hcv7edge.test" "--$mode"
 done
 ```
+
+`--cache` 通过三组、两种模型、两个接口和流式开关模拟 24 次交付，核对计费日志与六份统计。缓存命中率只统计同时报送输入量与缓存量的可信样本。明确返回的零计入，缺测不计入。没有可用计数时，已确认的监测账号仍按缓存下界求解，实际命中率保持为空。
 
 在 `--expiry` 中，六份回环计划的双测有效期落在同一秒。测试不再更新文件，并发请求须等待后台按实际有效期发布新计划。每笔都核对组、模型、新计划编号、实际派发和最终账本。正式服务不延长旧输入的有效期。临近截止时，固定分组入口最多等待至该整秒截止后的第 2 秒，未获得有效计划时拒绝请求。
 

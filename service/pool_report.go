@@ -97,6 +97,7 @@ func (d *poolData) events(name string, from, until time.Time) iter.Seq2[poolEven
 type laneMeasurements struct {
 	Attempts                  int64    `json:"attempts"`
 	Delivered                 int64    `json:"delivered"`
+	CacheSamples              int64    `json:"cache_samples"`
 	First                     int64    `json:"first"`
 	FirstShare                *float64 `json:"first_share"`
 	Success                   *float64 `json:"success_pct"`
@@ -130,6 +131,7 @@ func (m *laneMeasurements) observe(e poolEvent) {
 		}
 		m.Delivered++
 		if e.Input > 0 && e.Cached >= 0 && e.Cached <= e.Input {
+			m.CacheSamples++
 			m.input += e.Input
 			m.cached += e.Cached
 		}

@@ -176,6 +176,9 @@ func (d *poolData) prepare(v *poolView, cfg pools.Config, policy pools.Policy, n
 	var mapping []string
 	for _, m := range policy.Members {
 		l := d.evidence(v, cfg, policy, m, native, s.PricingBasis == rateUnit)
+		if l.CostStatus == "supplier_api" && d.quality != nil && len(d.quality.directRates) > 0 && !slices.Contains(s.Warnings, "direct_key_billing") {
+			s.Warnings = append(s.Warnings, "direct_key_billing")
+		}
 		if l.QualitySource == "dmit_window" && !slices.Contains(s.Warnings, "dmit_window") {
 			s.Warnings = append(s.Warnings, "dmit_window")
 		}

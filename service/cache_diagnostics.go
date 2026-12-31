@@ -3,11 +3,13 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	"net/http"
+	"strconv"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
-	"io"
-	"net/http"
 )
 
 type CacheDiagnostic struct {
@@ -53,9 +55,9 @@ func ObserveCacheUsage(c *gin.Context, raw []byte) {
 		return
 	}
 	root := gjson.ParseBytes(raw)
-	usage := root.Get("usage")
-	if !usage.Exists() {
-		usage = root.Get("response.usage")
+	usage := usageFromFrame(root)
+	if p := poolRequestFor(c); p != nil && p.strict() {
+		p.readPoolCache(root, usage)
 	}
 	d := cacheDiagnostic(c)
 	if !usage.IsObject() {
@@ -82,5 +84,65 @@ func ObserveCacheOutboundHeaders(c *gin.Context, headers http.Header) {
 	}
 	for _, key := range []string{"Thread_id", "Thread-Id"} {
 		d.OutboundThreadHeader = d.OutboundThreadHeader || headers.Get(key) != ""
+	}
+}
+
+// The upstream DTO represents a missing count and an explicit zero with
+// the same Go value. Keep the original pair only for the current attempt.
+type poolCacheReading struct {
+	attempt       *poolEvent
+	input, cached int64
+}
+
+func usageFromFrame(root gjson.Result) gjson.Result {
+	if usage := root.Get("usage"); usage.Exists() {
+		return usage
+	}
+	return root.Get("response.usage")
+}
+
+func cacheCounter(usage gjson.Result, paths ...string) (int64, bool) {
+	var n int64
+	found := false
+	for _, path := range paths {
+		v := usage.Get(path)
+		if !v.Exists() {
+			continue
+		}
+		value, err := strconv.ParseInt(v.Raw, 10, 32)
+		if v.Type != gjson.Number || err != nil || value < 0 || found && value != n {
+			return 0, false
+		}
+		n, found = value, true
+	}
+	return n, found
+}
+
+func (p *poolRequest) readPoolCache(root, usage gjson.Result) {
+	if p.attempt == nil {
+		return
+	}
+	switch root.Get("type").String() {
+	case "", "response", "response.completed", "response.done":
+	default:
+		return // intermediate updates are not final usage
+	}
+	p.cacheReading = poolCacheReading{}
+	input, ok := cacheCounter(usage, "prompt_tokens", "input_tokens")
+	if !ok || input == 0 {
+		return
+	}
+	cached, ok := cacheCounter(usage, "prompt_tokens_details.cached_tokens", "input_tokens_details.cached_tokens", "prompt_cache_hit_tokens")
+	if ok && cached <= input {
+		p.cacheReading = poolCacheReading{attempt: p.attempt, input: input, cached: cached}
+	}
+}
+
+// ObservePoolCacheUsage reads an original Chat or converted Responses frame
+// before any re-encoding can introduce default counters. No body is retained.
+func ObservePoolCacheUsage(c *gin.Context, raw []byte) {
+	if p := poolRequestFor(c); p != nil && p.strict() {
+		root := gjson.ParseBytes(raw)
+		p.readPoolCache(root, usageFromFrame(root))
 	}
 }

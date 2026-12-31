@@ -47,7 +47,7 @@ type Lane struct {
 }
 
 // ColdCache marks a lower bound only for admission of a verified account
-// that has no delivered input yet. Cache stays nil in records and the UI.
+// with no measured input/cache pair. Cache stays nil in records and the UI.
 const ColdCache = "cold_lower_bound"
 
 func (l Lane) HasCacheBound() bool {

@@ -267,7 +267,9 @@
     "Avoid consecutive weak channels": "避免连续使用低智力渠道",
     "Base / Protection": "基础份额 / 保护权重",
     "Cache / Success": "缓存 / 成功率",
-    "Cache has not been measured on some accounts. The solver uses a lower bound until traffic arrives.": "部分账号尚无缓存实测值。收到业务样本前，求解器按缓存下界计算。",
+    "Cache samples": "缓存样本",
+    "Deliveries with cache data / Total deliveries": "有缓存计数的交付笔数 / 总交付笔数",
+    "Some accounts have no cache data. The solver uses a lower bound until the upstream reports cache counts.": "部分账号尚无缓存实测值。上游返回有效缓存计数前，求解器按缓存下界计算。",
     "Close previous binding": "解除旧绑定",
     "Confirm account mappings": "确认账号映射",
     "Confirm both credentials and the actual model before binding. Each change creates a new effective period.": "绑定前请核实双方凭据和实际模型。每次修改都会创建新的生效时段。",
@@ -452,6 +454,7 @@
     "Same account confirmed after a plan refresh": "计划刷新后重新选中了同一账号",
     "Placements under earlier plans": "按旧计划首派的请求",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "这些首派已计入实发统计。未绑定账号的首派只计入全组总数。",
-    "Next plan handover": "下一次计划交接"
+    "Next plan handover": "下一次计划交接",
+    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "监测同步延迟，部分倍率由上游直接返回。没有据此补算智力分。"
   }
 }

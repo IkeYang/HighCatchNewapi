@@ -45,6 +45,7 @@ type poolRequest struct {
 	reservation           *pools.Reservation
 	last                  *poolEvent
 	attempt               *poolEvent
+	cacheReading          poolCacheReading
 	shadow                *pools.Reservation
 	selection             string
 	source                string

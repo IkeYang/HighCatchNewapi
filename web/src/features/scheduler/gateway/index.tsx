@@ -185,7 +185,12 @@ export default function GatewayDesk(props: Props) {
     const times = (dir.isEnabled ? (dir.data?.streams ?? []) : [])
       .flatMap((s) => [s.latest.valid_until, s.latest.rate_valid_until])
       .map((s) => Date.parse(s ?? ''))
-    if (published) times.push(published.valid_until * 1000)
+    if (published) {
+      times.push(published.valid_until * 1000)
+      for (const lane of published.lanes ?? []) {
+        if (lane.cost_until) times.push(lane.cost_until * 1000)
+      }
+    }
     const upcoming = times.filter((n) => Number.isFinite(n) && n > now)
     if (!upcoming.length) return
     const tick = () => setNow(Date.now())

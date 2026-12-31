@@ -22,6 +22,7 @@ from pathlib import Path
 import secrets,json,sys
 directory=Path(sys.argv[1])
 with (directory/'runtime').open('x') as f:
+    print('HC_V7_BILLING_FAILOVER=true', file=f)
     print('HC_V7_TENANT_SECRET='+json.loads((directory/'approved.json').read_text())['tenant'], file=f)
     for k in ('SESSION_SECRET', 'CRYPTO_SECRET'):
         print(k+'='+secrets.token_hex(32), file=f)

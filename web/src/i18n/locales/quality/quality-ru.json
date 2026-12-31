@@ -267,7 +267,9 @@
     "Avoid consecutive weak channels": "Избегать слабых каналов подряд",
     "Base / Protection": "База / Защита",
     "Cache / Success": "Кэш / Успех",
-    "Cache has not been measured on some accounts. The solver uses a lower bound until traffic arrives.": "Для аккаунтов без замеров кэша используется нижняя граница.",
+    "Cache samples": "Данные кеша",
+    "Deliveries with cache data / Total deliveries": "Ответы с данными кеша / Все доставленные ответы",
+    "Some accounts have no cache data. The solver uses a lower bound until the upstream reports cache counts.": "Для некоторых аккаунтов нет данных кеша. Пока провайдер не сообщит их, в расчёте используется нижняя граница.",
     "Close previous binding": "Закрыть старую связь",
     "Confirm account mappings": "Подтвердить связи",
     "Confirm both credentials and the actual model before binding. Each change creates a new effective period.": "Проверьте обе версии учётных данных и модель. Каждое изменение начинает новый период.",
@@ -452,6 +454,7 @@
     "Same account confirmed after a plan refresh": "После обновления плана снова выбран тот же аккаунт",
     "Placements under earlier plans": "Первые назначения по предыдущим планам",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "Эти назначения уже включены в фактическую статистику. Назначения без привязки учтены только в общем числе по группе.",
-    "Next plan handover": "Следующая смена плана"
+    "Next plan handover": "Следующая смена плана",
+    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Мониторинг отстаёт. Часть коэффициентов получена напрямую от поставщика. Новые оценки качества не вычислялись."
   }
 }

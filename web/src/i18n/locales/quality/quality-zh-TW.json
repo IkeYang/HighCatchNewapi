@@ -267,7 +267,9 @@
     "Avoid consecutive weak channels": "避免連續使用低智力渠道",
     "Base / Protection": "基礎比例 / 保護權重",
     "Cache / Success": "快取 / 成功率",
-    "Cache has not been measured on some accounts. The solver uses a lower bound until traffic arrives.": "部分帳號尚無快取實測值，收到業務樣本前依快取下限計算。",
+    "Cache samples": "快取樣本",
+    "Deliveries with cache data / Total deliveries": "有快取計數的交付筆數 / 總交付筆數",
+    "Some accounts have no cache data. The solver uses a lower bound until the upstream reports cache counts.": "部分帳號尚無快取實測值。上游回傳有效快取計數前，求解器採用快取下限。",
     "Close previous binding": "解除舊綁定",
     "Confirm account mappings": "確認帳號對應",
     "Confirm both credentials and the actual model before binding. Each change creates a new effective period.": "綁定前請核實雙方憑證和實際模型。每次修改都會建立新的生效時段。",
@@ -452,6 +454,7 @@
     "Same account confirmed after a plan refresh": "計畫更新後重新選中了同一帳號",
     "Placements under earlier plans": "按舊計畫首次派送的請求",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "這些派送已計入實際統計。未綁定帳號的派送只計入全組總數。",
-    "Next plan handover": "下一次計畫交接"
+    "Next plan handover": "下一次計畫交接",
+    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監測同步延遲，部分倍率由上游直接回傳。未據此補算智力分。"
   }
 }

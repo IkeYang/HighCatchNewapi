@@ -32,28 +32,29 @@ type remoteQuality struct {
 }
 
 type remoteStatus struct {
-	Channel     int        `json:"channel_id"`
-	Model       string     `json:"actual_model"`
-	Name        string     `json:"name"`
-	Score       *float64   `json:"score"`
-	Rate        *float64   `json:"rate"`
-	Status      string     `json:"status"`
-	Mode        string     `json:"mode"`
-	Alert       bool       `json:"alert"`
-	Active      bool       `json:"active"`
-	InWindow    *bool      `json:"in_monitoring_window"`
-	Policy      string     `json:"policy_version"`
-	FP          string     `json:"fingerprint"`
-	Pelican     string     `json:"pelican"`
-	Probe       string     `json:"probe_id"`
-	FPProbe     string     `json:"fingerprint_probe_id"`
-	FPAt        *time.Time `json:"fingerprint_at"`
-	PelicanAt   *time.Time `json:"pelican_at"`
-	NextFP      *time.Time `json:"next_fingerprint_at"`
-	NextPelican *time.Time `json:"next_pelican_at"`
-	RateUntil   *time.Time `json:"rate_valid_until"`
-	Until       *time.Time `json:"valid_until"`
-	RateChange  *struct {
+	remoteRevision string
+	Channel        int        `json:"channel_id"`
+	Model          string     `json:"actual_model"`
+	Name           string     `json:"name"`
+	Score          *float64   `json:"score"`
+	Rate           *float64   `json:"rate"`
+	Status         string     `json:"status"`
+	Mode           string     `json:"mode"`
+	Alert          bool       `json:"alert"`
+	Active         bool       `json:"active"`
+	InWindow       *bool      `json:"in_monitoring_window"`
+	Policy         string     `json:"policy_version"`
+	FP             string     `json:"fingerprint"`
+	Pelican        string     `json:"pelican"`
+	Probe          string     `json:"probe_id"`
+	FPProbe        string     `json:"fingerprint_probe_id"`
+	FPAt           *time.Time `json:"fingerprint_at"`
+	PelicanAt      *time.Time `json:"pelican_at"`
+	NextFP         *time.Time `json:"next_fingerprint_at"`
+	NextPelican    *time.Time `json:"next_pelican_at"`
+	RateUntil      *time.Time `json:"rate_valid_until"`
+	Until          *time.Time `json:"valid_until"`
+	RateChange     *struct {
 		From      float64   `json:"from"`
 		To        float64   `json:"to"`
 		Direction string    `json:"direction"`
@@ -159,6 +160,11 @@ func (r *poolRuntime) readEvidence(ctx context.Context, now time.Time, v *poolVi
 	if err != nil {
 		return nil, "unavailable"
 	}
+	if r.requireActive && file.Synced <= now.Add(-gatewayFeedDelay).UnixMilli() {
+		if rates := r.billing.Load(); rates != nil && rates.synced == file.Synced {
+			projected.directRates = rates.byBinding
+		}
+	}
 	return projected, status
 }
 
@@ -200,7 +206,9 @@ func (f *qualityFile) mapped(v *poolView, ms int64) (*qualityFile, error) {
 				}
 				entry := v.Catalog[b.Channel]
 				if stream.Latest != nil && b.contains(ms) && b.Revision == entry.Revision && b.Actual == entry.Actual(b.Model) && cfg.Allowed(b.Model, b.Channel, true) {
-					out.latest[b] = stream.Latest.current(time.UnixMilli(ms))
+					current := stream.Latest.current(time.UnixMilli(ms))
+					current.remoteRevision = stream.Revision
+					out.latest[b] = current
 					linked = true
 				}
 				// The initial, owner-confirmed pair has an older, independently
@@ -389,25 +397,32 @@ func qualityLinkAnchor(v *poolView, e mappingEdit) (pools.QualityMapping, string
 // Recheck both ends in the write transaction. Neither an old dropdown nor
 // a delayed catalogue refresh may join a replacement credential to history.
 func (r *poolRuntime) matchesStoredLink(tx *gorm.DB, v *poolView, id int, group, name, actual string) bool {
+	return r.verifiedStoredChannel(tx, v, id, group, name, actual) != nil
+}
+
+func (r *poolRuntime) verifiedStoredChannel(tx *gorm.DB, v *poolView, id int, group, name, actual string) *model.Channel {
 	var ch model.Channel
 	if tx.Select("id", "key", "base_url", "type", "status", "channel_info", "group", "models", "model_mapping").Where("id = ?", id).Take(&ch).Error != nil ||
 		ch.Status != common.ChannelStatusEnabled || ch.ChannelInfo.IsMultiKey || ch.Key == "" || !slices.Contains(ch.GetGroups(), group) ||
 		!slices.Contains(ch.GetModels(), name) || r.pseudonym("credential", id, schedulerCredentialFingerprint(&ch)) != v.Markers[id] {
-		return false
+		return nil
 	}
 	if proof := v.equivalent[id]; proof != "" && (ch.BaseURL == nil || !strings.HasPrefix(*ch.BaseURL, "https://") ||
 		r.pseudonym("equal-source-v1", ch.Type, schedulerCredentialFingerprint(&ch)) != proof) {
-		return false
+		return nil
 	}
 	mapping := map[string]string{}
 	if raw := ch.GetModelMapping(); raw != "" && common.UnmarshalJsonStr(raw, &mapping) != nil {
-		return false
+		return nil
 	}
 	value := mapping[name]
 	if value == "" {
 		value = name
 	}
-	return value == actual
+	if value != actual {
+		return nil
+	}
+	return &ch
 }
 
 // MonitorOnly describes a credential revision, never just a provider name.
@@ -472,6 +487,18 @@ func (r *poolRuntime) qualityDirectory(v *poolView, cfg pools.Config) any {
 	return map[string]any{"version": cfg.Version, "synced_ms": synced, "fresh": synced >= now.Add(-3*time.Minute).UnixMilli(), "streams": streams, "links": cfg.QualityMappings, "suggestions": suggestions}
 }
 
+func (e qualityProbe) windowDeadline() int64 {
+	end := e.UntilMS + 45*60_000
+	boundary := monitoringBoundary(e.Observed)
+	if monitoringOpen(e.Observed) && boundary <= end || !monitoringOpen(e.Observed) {
+		if monitoringOpen(e.Observed) {
+			boundary = monitoringBoundary(boundary)
+		}
+		end = boundary + 45*60_000
+	}
+	return end
+}
+
 // Long-window Q is a statistic of independent, valid-at-receipt observations,
 // never a reuse of H or the count of times a summary happened to be fetched.
 // Expiry always clears the instantaneous score. A separate, labeled rolling
@@ -502,6 +529,12 @@ func (d *poolData) applyGatewayEvidence(l *pools.Lane, cfg pools.Config, model s
 			l.Cost = common.GetPointer(int64(math.Ceil(*status.Rate*1e6 - 1e-8)))
 			l.CostStatus = "dmit_key_rate"
 			l.CostUntil = status.RateUntil.Unix()
+		}
+		if q, ok := f.directRates[gatewayRateKey{b, status.Channel, status.remoteRevision}]; ok && rateMode && live && l.Cost == nil && q.received <= now && q.expires > d.now.Unix() && q.micros > 0 {
+			l.Cost, l.CostUntil, l.CostStatus = common.GetPointer(q.micros), q.expires, "supplier_api"
+		}
+		if rateMode && live && l.Cost == nil && status.RateUntil != nil && !status.RateUntil.After(d.now) {
+			l.CostStatus = "expired"
 		}
 		if l.QualitySource == "manual" || l.Bad || l.Quality == "once" {
 			return
@@ -545,14 +578,7 @@ func (d *poolData) applyGatewayEvidence(l *pools.Lane, cfg pools.Config, model s
 			source = "dmit_window"
 			// A normal 7-hour break plus the first staggered cycle. During
 			// monitoring hours tolerate only one missing dual cycle.
-			end := latest.UntilMS + 45*60_000
-			boundary := monitoringBoundary(latest.Observed)
-			if monitoringOpen(latest.Observed) && boundary <= end || !monitoringOpen(latest.Observed) {
-				if monitoringOpen(latest.Observed) {
-					boundary = monitoringBoundary(boundary)
-				}
-				end = boundary + 45*60_000
-			}
+			end := latest.windowDeadline()
 			until = min(until, end/1000)
 		} else {
 			until = min(until, latest.UntilMS/1000)
@@ -575,7 +601,10 @@ func (d *poolData) applyGatewayEvidence(l *pools.Lane, cfg pools.Config, model s
 		}
 		l.QualityN, l.QualitySource, l.New, l.LastQuality = count, source, l.MaturityN < settings.MinQuality, latest.Observed/1000
 		l.Quality, l.QualityUntil = "normal", until
-		if l.Cache == nil && l.LowSample && l.Cost != nil && live && f.strictTime {
+		// Delivery count proves reliability, not that an upstream reports
+		// cache counters. Retain the same lower bound when a mature lane
+		// still has no measured cache pair. Never fill l.Cache with zero.
+		if l.Cache == nil && l.Cost != nil && live && f.strictTime {
 			l.CacheSource = pools.ColdCache
 		}
 		return

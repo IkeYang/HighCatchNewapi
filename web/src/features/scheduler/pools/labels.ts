@@ -159,6 +159,7 @@ export function usePoolText() {
     started: t('Started'),
     claimed: t('Claimed'),
     manual_rate: t('Manual rate'),
+    direct_key_billing: t('Supplier API'),
     supplier_api: t('Supplier API'),
     verified_rate: t('Verified rate'),
     approved_fallback: t('Confirmed fallback'),

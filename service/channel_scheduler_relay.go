@@ -614,6 +614,15 @@ func observeScheduledUsage(c *gin.Context, usage *dto.Usage, rateMode string) {
 		splitCreated := int64(min(math.MaxInt32, max(0, usage.ClaudeCacheCreation5mTokens))) + int64(min(math.MaxInt32, max(0, usage.ClaudeCacheCreation1hTokens)))
 		prompt = min(int64(math.MaxInt32), prompt+cached+max(created, splitCreated))
 	}
+	if p := poolRequestFor(c); p != nil && p.strict() {
+		// These two counters are a paired measurement for the scheduler.
+		// Usage used by billing and the delivery outcome are independent.
+		state.inputTokens, state.cacheTokens = 0, 0
+		r := p.cacheReading
+		if r.attempt == nil || r.attempt != p.attempt || r.input != prompt || r.cached != cached {
+			return
+		}
+	}
 	state.inputTokens, state.cacheTokens = prompt, min(cached, prompt)
 }
 

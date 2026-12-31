@@ -143,6 +143,7 @@ export type Lane = Member & {
   share: number
   cost_micros: Money
   cost_status: string
+  cost_until?: number
   cache_pct: number | null
   first_pct: number | null
   final_pct: number | null
@@ -271,6 +272,8 @@ export type Stats = Volume & {
 }
 export type Measurement = {
   attempts: number
+  delivered?: number
+  cache_samples?: number
   first_share: number | null
   cache_pct: number | null
   success_pct: number | null

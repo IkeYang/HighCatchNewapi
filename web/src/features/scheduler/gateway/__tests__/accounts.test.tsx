@@ -267,6 +267,8 @@ it('displays measured account cache and success while keeping planner thresholds
   row.lane.final_pct = 99
   row.volume = {
     attempts: 17,
+    delivered: 16,
+    cache_samples: 12,
     cache_pct: 82,
     success_pct: 93,
     latency_p95_ms: 373,
@@ -280,6 +282,68 @@ it('displays measured account cache and success while keeping planner thresholds
   expect(cells.getByText(/^93(?:\.0+)?%$/)).toBeVisible()
   expect(cells.queryByText(/^97(?:\.0+)?%$/)).not.toBeInTheDocument()
   expect(cells.getByText('373 ms')).toBeVisible()
+  expect(cells.getByText(/Cache samples.*12\s*\/\s*16/)).toBeVisible()
+})
+
+it('separates unavailable cache data from an explicit zero on delivered requests', () => {
+  const { props, refresh, button } = accounts()
+  const row = props.rows[0]
+  row.volume = {
+    attempts: 2,
+    delivered: 2,
+    cache_samples: 0,
+    cache_pct: null,
+    success_pct: 100,
+    latency_p95_ms: 21,
+    first_share: 100,
+  }
+  refresh()
+  const current = button(/^#17/).closest('tr')
+  if (!current) throw new Error('Missing account row')
+  const cells = within(current)
+  const info = cells.getByText(/Cache samples.*0\s*\/\s*2/).closest('td')
+  expect(info).toHaveTextContent('—')
+  row.volume.cache_samples = 1
+  row.volume.cache_pct = 0
+  refresh()
+  const reported = cells.getByText(/Cache samples.*1\s*\/\s*2/).closest('td')
+  expect(reported).toHaveTextContent(/^0(?:\.0+)?%/)
+  row.volume.delivered = 0
+  row.volume.cache_samples = 0
+  row.volume.cache_pct = null
+  refresh()
+  expect(cells.queryByText(/Cache samples/)).not.toBeInTheDocument()
+})
+
+it('keeps the cache coverage denominator visible in the group statistics', () => {
+  const props = {
+    id: 'F',
+    userId: 10,
+    name: 'alias',
+    tab: 'records',
+    group: { catalog: [] },
+    summary: {
+      stats: {
+        hc: { accepted: 9 },
+        delivered: 8,
+        trusted: 5,
+        window: '60m',
+        cache_pct: 90,
+        final_pct: 89,
+        latency_p95_ms: 219,
+      },
+    },
+  } as unknown as View
+  vi.mocked(read).mockResolvedValue({ items: [], complete: true })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <Dispatch {...props} />
+    </QueryClientProvider>
+  )
+  expect(screen.getByText(/Cache samples.*5\s*\/\s*8/)).toBeVisible()
 })
 
 function openDesk(expired = false) {
@@ -675,4 +739,30 @@ it('does not prompt on loss of the monitoring connection', async () => {
   await waitFor(() => expect(read).toHaveBeenCalled())
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(change).not.toHaveBeenCalled()
+})
+
+it('distinguishes a live supplier quote from an expired monitoring price', async () => {
+  const { props, button, refresh, user } = accounts()
+  const row = props.rows[0]
+  if (!row.lane || !row.remote) throw new Error('missing lane')
+  props.published = {
+    pricing_basis: 'sub_rate_5',
+    score_scale_micros: 1_000_000,
+    warnings: ['direct_key_billing'],
+  } as unknown as View['published']
+  row.remote.latest.rate = null
+  Object.assign(row.lane, {
+    cost_status: 'supplier_api',
+    cost_micros: 81000,
+    cost_until: Math.floor(Date.now() / 1000) + 180,
+  })
+  refresh()
+  const tr = button(/^#17/).closest('tr')
+  if (!tr) throw new Error('missing row')
+  expect(within(tr).getByText(/Supplier API/)).toBeVisible()
+  await user.click(button(/^#17/))
+  expect(screen.getByText('Supplier API · 0.081×')).toBeVisible()
+  Object.assign(row.lane, { cost_until: 1 })
+  refresh()
+  expect(screen.queryByText(/0\.081×/)).not.toBeInTheDocument()
 })

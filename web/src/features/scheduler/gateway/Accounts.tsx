@@ -120,7 +120,8 @@ export function Accounts(props: View) {
     if (
       plan?.pricing_basis !== 'sub_rate_5' ||
       !plan.score_scale_micros ||
-      row.lane?.cost_micros == null
+      row.lane?.cost_micros == null ||
+      (row.lane.cost_until != null && row.lane.cost_until * 1000 <= Date.now())
     ) {
       return null
     }
@@ -235,7 +236,16 @@ export function Accounts(props: View) {
     {
       id: 'cost',
       header: t('Effective rate / Cost'),
-      cell: (r) => two(rate(r.remote?.latest.rate), rate(purchase(r))),
+      cell: (r) => {
+        const value = purchase(r)
+        if (r.lane?.cost_status === 'supplier_api') {
+          return two(
+            rate(value),
+            value == null ? t('Expired') : word('supplier_api')
+          )
+        }
+        return two(rate(r.remote?.latest.rate), rate(value))
+      },
     },
     {
       id: 'purchase',
@@ -256,7 +266,24 @@ export function Accounts(props: View) {
     {
       id: 'cache',
       header: t('Cache / Success'),
-      cell: (r) => two(pct(r.volume?.cache_pct), pct(r.volume?.success_pct)),
+      cell: ({ volume }) =>
+        two(
+          <>
+            <span>{pct(volume?.cache_pct)}</span>
+            {volume?.delivered != null &&
+              volume.delivered > 0 &&
+              volume.cache_samples != null && (
+                <span
+                  className='text-muted-foreground ms-2 text-xs font-normal'
+                  title={t('Deliveries with cache data / Total deliveries')}
+                >
+                  {t('Cache samples')} {number(volume.cache_samples)} /{' '}
+                  {number(volume.delivered)}
+                </span>
+              )}
+          </>,
+          pct(volume?.success_pct)
+        ),
     },
     {
       id: 'weight',
@@ -422,8 +449,8 @@ export function Accounts(props: View) {
             clock(time(q?.pelican_at))
           )}
           {two(
-            `${word(selected.lane?.cost_status)} · ${rate(q?.rate)}`,
-            `${t('Valid until')} ${clock(time(q?.rate_valid_until))}`
+            `${word(selected.lane?.cost_status)} · ${rate(selected.lane?.cost_until ? purchase(selected) : q?.rate)}`,
+            `${t('Valid until')} ${clock(selected.lane?.cost_until || time(q?.rate_valid_until))}`
           )}
           <AccountHistory selected={selected} view={props} />
           <div className='col-span-full flex flex-wrap gap-2'>
@@ -495,13 +522,20 @@ export function Accounts(props: View) {
           )}
         </p>
       )}
+      {plan?.warnings?.includes('direct_key_billing') && (
+        <p role='status' className='text-xs text-amber-800 dark:text-amber-300'>
+          {t(
+            'Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.'
+          )}
+        </p>
+      )}
       {plan?.warnings?.includes('dmit_window') && (
         <p role='status'>{t('Rolling quality during monitoring breaks')}</p>
       )}
       {plan?.warnings?.includes('cold_lower_bound') && (
         <p className='text-xs text-amber-800 dark:text-amber-300'>
           {t(
-            'Cache has not been measured on some accounts. The solver uses a lower bound until traffic arrives.'
+            'Some accounts have no cache data. The solver uses a lower bound until the upstream reports cache counts.'
           )}
         </p>
       )}

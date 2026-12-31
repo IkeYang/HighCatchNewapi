@@ -41,6 +41,7 @@ type poolRuntime struct {
 
 	operational   bool
 	inputs        atomic.Pointer[automaticInputs]
+	billing       atomic.Pointer[gatewayBilling]
 	directKeys    bool
 	requireActive bool
 	sources       sourceFeed
@@ -335,6 +336,9 @@ func (r *poolRuntime) run(ctx context.Context) {
 	if r.operational && !common.QualityLab {
 		if r.requireActive {
 			jobs.Go(func() { r.watchGatewayFeed(ctx) })
+			if os.Getenv("HC_V7_BILLING_FAILOVER") == "true" {
+				jobs.Go(func() { r.watchGatewayBilling(ctx) })
+			}
 			jobs.Go(func() { r.watchRoster(ctx) })
 		} else {
 			jobs.Go(func() { r.automaticLoop(ctx) })

@@ -391,6 +391,12 @@ export default function Dispatch(props: View) {
           <span>
             {t('Cache')} {pct(stats.cache_pct)}
           </span>
+          {stats.delivered > 0 && stats.trusted != null && (
+            <span title={t('Deliveries with cache data / Total deliveries')}>
+              {t('Cache samples')} {number(stats.trusted)} /{' '}
+              {number(stats.delivered)}
+            </span>
+          )}
           <span>P95 {number(stats.latency_p95_ms)} ms</span>
         </div>
       )}

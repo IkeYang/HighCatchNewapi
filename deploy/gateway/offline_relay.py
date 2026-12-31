@@ -154,12 +154,14 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         def send(data):
             self.wfile.write(('data: '+encode(data)+'\n\n').encode())
             self.wfile.flush()
+        cached = getattr(self.server, 'reported_cache', 90)
         if self.path == '/v1/chat/completions':
             msg = dict(role='assistant', content='fixture-ok')
             data = dict(id='chatcmpl-'+uuid.uuid4().hex, model=model, created=int(time.time()),
                         object='chat.completion', choices=[dict(index=0, message=msg, finish_reason='stop')],
-                        usage=dict(prompt_tokens=100, completion_tokens=5, total_tokens=105,
-                                   prompt_tokens_details=dict(cached_tokens=90)))
+                        usage=dict(prompt_tokens=100, completion_tokens=5, total_tokens=105))
+            if cached is not None:
+                data['usage']['prompt_tokens_details'] = dict(cached_tokens=cached)
             if stream:
                 data['object'] = 'chat.completion.chunk'
                 send(dict(data, choices=[dict(index=0, delta=msg, finish_reason=None)], usage=None))
@@ -170,14 +172,75 @@ class Upstream(http.server.BaseHTTPRequestHandler):
             data = dict(id='resp_'+uuid.uuid4().hex, object='response', model=model, created_at=int(time.time()),
                         status='completed', output=[dict(type='message', role='assistant',
                             content=[dict(type='output_text', text='fixture-ok', annotations=[])])],
-                        usage=dict(input_tokens=100, output_tokens=5, total_tokens=105,
-                                   input_tokens_details=dict(cached_tokens=90)))
+                        usage=dict(input_tokens=100, output_tokens=5, total_tokens=105))
+            if cached is not None:
+                data['usage']['input_tokens_details'] = dict(cached_tokens=cached)
             if stream:
                 send(dict(type='response.created', response=dict(data, output=[], status='in_progress')))
                 send(dict(type='response.output_text.delta', delta='fixture-ok', output_index=0, content_index=0))
                 send(dict(type='response.completed', response=data))
                 return
         self.wfile.write(encode(data).encode())
+
+
+def verify_cache(base, scope, db, mock):
+    """Exercise the same relay, journal and account report used in production."""
+    relay, trust = scope
+    end = time.monotonic()+15
+    checks, expected = {}, {}
+    with requests.Session() as client:
+        client.trust_env = False
+        while time.monotonic() < end:
+            try:
+                ready = client.get(base+'/api/status', timeout=2).json()['data']['v7_readiness']
+                if ready['routable'] == ready['armed'] == 6:
+                    break
+            except requests.ConnectionError:
+                pass
+            time.sleep(.1)
+        else:
+            raise AssertionError('six isolated plans were not ready')
+        api = administrator(base)
+        client.verify = trust
+        for group, key in keys.items():
+            for name in MODELS:
+                mixed = name == MODELS[1]
+                cases = [None, 0, 30, 90] if mixed else [{'R': None, 'F': 0, 'K': 90}[group]]*4
+                expected[group, name] = [v for v in cases if v is not None]
+                for i, value in enumerate(cases):
+                    mock.reported_cache = value
+                    chat = i < 2
+                    route = 'chat/completions' if chat else 'responses'
+                    payload = dict(model=name, stream=bool(i%2))
+                    if chat:
+                        payload['messages'] = [dict(role='user', content='fixture')]
+                    else:
+                        payload['input'] = 'fixture'
+                    resp = client.post(relay+'/v1/'+route, headers={'Authorization':'Bearer sk-'+key},
+                                       json=payload, timeout=10)
+                    assert resp.status_code == 200 and 'fixture-ok' in resp.text
+                    checks[resp.headers['X-Oneapi-Request-Id']] = (group, name, value)
+    assert len(checks) == len(visits) == 24
+    end = time.monotonic()+8
+    while db.execute("select count(*) from pool_records where kind='final'").fetchone()[0] < len(checks):
+        assert time.monotonic() < end
+        time.sleep(.1)
+    for rid, (group, name, value) in checks.items():
+        doc, = db.execute("select document from pool_records where kind='final' and request_id=?", (rid,)).fetchone()
+        row = json.loads(doc)
+        assert row['pool_id'] == group and row['model'] == name and row['user_outcome'] == 'completed'
+        assert row['input_tokens'] == (0 if value is None else 100)
+        assert row['cache_read_tokens'] == (value or 0)
+        assert db.execute('select count(*) from logs where type=2 and quota>0 and request_id=?', (rid,)).fetchone() == (1,)
+    for (group, name), values in expected.items():
+        stats = api(group, '/summary?window=60m&model='+name)['stats']
+        assert stats['delivered'] == 4 and stats['trusted'] == len(values)
+        assert sum(m['cache_samples'] for m in stats['measurements'].values()) == len(values)
+        assert stats['usage_coverage_pct'] == len(values)*25
+        assert stats['cache_pct'] == (sum(values)/len(values) if values else None)
+        if not values:
+            assert all(m.get('cache_pct') is None for m in stats['measurements'].values())
+    print('24 cache samples: absent, zero, positive and mixed coverage matched final records, quota logs and six summaries')
 
 
 def assert_scopes(client, base, db, group, index):
@@ -682,6 +745,7 @@ def main():
     parser.add_argument('binary', type=Path)
     parser.add_argument('--edge-test',type=Path)
     parser.add_argument('--sdk', action='store_true', help='Optional OpenAI Python 2.x client and --edge-test integration')
+    parser.add_argument('--cache', action='store_true', help='Verify reported, zero and missing cache counters')
     parser.add_argument('--concurrent', action='store_true', help='Exercise all 24 public inference combinations concurrently')
     parser.add_argument('--migration', action='store_true', help='Exercise affinity and same-pool quality migration')
     parser.add_argument('--intake', action='store_true', help='Verify the private account inbox against an isolated socket')
@@ -726,9 +790,11 @@ def main():
             try:
                 base = 'http://127.0.0.1:'+str(port)
                 with edge_fixture(args.edge_test, port, folder) as scope:
-                    if args.handoff or args.migration or args.concurrent or args.sdk or args.expiry:
+                    if args.handoff or args.migration or args.concurrent or args.sdk or args.expiry or args.cache:
                         try:
-                            if args.expiry:
+                            if args.cache:
+                                verify_cache(base, scope or (base, True), db, mock)
+                            elif args.expiry:
                                 verify_expiry(MODELS, db, scope or (base, True), keys, visits, cutoff)
                             elif args.sdk:
                                 from offline_recovery import verify_sdk
