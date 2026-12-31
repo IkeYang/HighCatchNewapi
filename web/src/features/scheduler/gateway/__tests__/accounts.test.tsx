@@ -161,6 +161,31 @@ it('searches, sorts, filters and opens the selected account history with the sam
   expect(props.navigateTab).toHaveBeenCalledWith('replay', 'alias', 17)
 })
 
+it('finds active incidents on demand and separates the fingerprint from the pelican verdict', async () => {
+  const { user, props, refresh, button } = accounts()
+  const stream = props.rows[0].remote
+  if (!stream) throw new Error('Missing linked fixture')
+  Object.assign(stream.latest, {
+    fingerprint: 'pass',
+    pelican: 'alert',
+    mode: 'review',
+    alert: true,
+    score: 0,
+  })
+  refresh()
+  const toggle = screen.getByRole('checkbox', { name: /Needs attention/ })
+  await user.click(toggle)
+  expect(screen.queryByRole('button', { name: /^#26/ })).toBeNull()
+  const table = within(screen.getAllByRole('table')[0])
+  const first = within(table.getByRole('row', { name: /#17 Rapid A/ }))
+  expect(first.getByText('Failed')).toBeVisible()
+  expect(first.getByText('Manual review')).toBeVisible()
+  expect(first.getByText(/Passed/)).toBeVisible()
+  await user.click(toggle)
+  expect(button(/^#26/)).toBeVisible()
+  expect(change).not.toHaveBeenCalled()
+})
+
 it('restores the original selection by stable identity after the remote row is refreshed', async () => {
   const { user, choose, button } = accounts()
   await user.click(screen.getByText(/^Account mappings/))

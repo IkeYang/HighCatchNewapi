@@ -25,14 +25,21 @@ import {
 } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 
 import { Pick } from '../pools/Fields'
 import { usePoolText } from '../pools/labels'
+import type { Outcome } from '../quality/monitor-data'
+import { OutcomeText } from '../quality/MonitorDetails'
 import { useText } from '../quality/use-text'
 import { AccountHistory } from './AccountHistory'
 import { Mappings } from './Mappings'
-import { accountMatches, accountStatus as status } from './readings'
+import {
+  accountMatches,
+  accountStatus as status,
+  needsAttention,
+} from './readings'
 import type { Row, View } from './types'
 
 function time(v?: string | null) {
@@ -48,6 +55,7 @@ export function Accounts(props: View) {
   const { describe } = useText()
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [onlyAttention, setOnlyAttention] = useState(false)
   const [by, sort] = useState('target')
   const [reverse, flip] = useState(false)
   const [detail, open] = useState(props.channel)
@@ -81,9 +89,11 @@ export function Accounts(props: View) {
     cache: (r) => r.volume?.cache_pct ?? -1,
     channel: (r) => r.entry.channel_id,
   }
+  const attention = props.rows.filter(needsAttention).length
   const visible = props.rows
     .filter(
       (r) =>
+        (!onlyAttention || needsAttention(r)) &&
         accountMatches(r, filter) &&
         [
           r.entry.name,
@@ -104,8 +114,7 @@ export function Accounts(props: View) {
       </div>
     )
   }
-  const verdict = (v?: string | null) =>
-    v === 'pass' ? t('Pass') : word(v ?? undefined)
+  const verdict = (v?: Outcome) => (v == null ? '—' : <OutcomeText value={v} />)
   const plan = props.published
   function purchase(row: Row) {
     if (
@@ -216,9 +225,10 @@ export function Accounts(props: View) {
       header: t('Fingerprint / Pelican'),
       cell: (r) =>
         two(
-          `${verdict(r.remote?.latest.fingerprint)} · ${verdict(
-            r.remote?.latest.pelican
-          )}`,
+          <>
+            {verdict(r.remote?.latest.fingerprint)} ·{' '}
+            {verdict(r.remote?.latest.pelican)}
+          </>,
           clock(time(r.remote?.latest.pelican_at))
         ),
     },
@@ -309,8 +319,15 @@ export function Accounts(props: View) {
           : undefined,
       cell: (r) =>
         two(
-          rate(r.remote?.latest.rate_change?.from),
-          rate(r.remote?.latest.rate_change?.to)
+          r.remote?.latest.rate_change ? (
+            <>
+              {rate(r.remote.latest.rate_change.from)} →{' '}
+              {rate(r.remote.latest.rate_change.to)}
+            </>
+          ) : (
+            '—'
+          ),
+          clock(time(r.remote?.latest.rate_change?.observed_at))
         ),
     },
     {
@@ -363,6 +380,16 @@ export function Accounts(props: View) {
         <Button variant='outline' size='sm' onClick={() => flip(!reverse)}>
           {reverse ? t('Ascending') : t('Descending')}
         </Button>
+        <label className='flex items-center gap-2'>
+          <Checkbox
+            checked={onlyAttention}
+            onCheckedChange={setOnlyAttention}
+          />
+          {t('Needs attention')}
+          <Badge variant={attention ? 'destructive' : 'secondary'}>
+            {number(attention)}
+          </Badge>
+        </label>
         <span className='text-muted-foreground ms-auto text-xs'>
           {t('Linked for this model')} {counts}/{supported.length} ·{' '}
           {t('Beijing time')}
@@ -383,11 +410,15 @@ export function Accounts(props: View) {
             `${t('Valid until')} ${clock(time(q?.valid_until))}`
           )}
           {two(
-            `${t('Fingerprint')} · ${verdict(q?.fingerprint)}`,
+            <>
+              {t('Fingerprint')} · {verdict(q?.fingerprint)}
+            </>,
             clock(time(q?.fingerprint_at))
           )}
           {two(
-            `${t('Pelican')} · ${verdict(q?.pelican)}`,
+            <>
+              {t('Pelican')} · {verdict(q?.pelican)}
+            </>,
             clock(time(q?.pelican_at))
           )}
           {two(
@@ -446,6 +477,7 @@ export function Accounts(props: View) {
           ) {
             return 'bg-destructive/5'
           }
+          if (needsAttention(r)) return 'bg-amber-500/5'
         }}
       />
       <p className='text-muted-foreground text-xs'>

@@ -61,6 +61,21 @@ it('keeps a valid final zero but excludes fingerprint, rate change and detail id
     rate: null,
   })
   expect(row.fingerprint_probe_id).toBe('old')
+  const change = { from: 0.12, to: 0.14, observed_at: until }
+  expect(
+    boundReading(
+      { ...row, rate_change: change },
+      Date.parse(fp),
+      Date.parse(dual)
+    ).rate_change
+  ).toBeNull()
+  expect(
+    boundReading(
+      { ...row, rate_change: change },
+      Date.parse(fp),
+      Date.parse(until)
+    ).rate_change
+  ).toEqual(change)
   expect(
     boundReading(
       { ...row, policy_version: 'pelican80-fp20-v1' },

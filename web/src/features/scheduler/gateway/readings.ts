@@ -31,8 +31,9 @@ export function boundReading(raw: Reading, from: number, now: number): Reading {
     score: validScore(raw, now),
     rate: effectiveRate(raw, now),
   }
-  if (q.rate_change && !(Date.parse(q.rate_change.observed_at) >= from)) {
-    q.rate_change = null
+  if (q.rate_change) {
+    const changed = Date.parse(q.rate_change.observed_at)
+    if (!(changed >= from && changed <= now)) q.rate_change = null
   }
   const fp = Date.parse(raw.fingerprint_at ?? '')
   const dual = Date.parse(raw.pelican_at ?? '')
@@ -74,6 +75,23 @@ export function accountStatus(r: Row) {
   if (r.lane?.share === 0) return 'zero'
   if (!r.lane?.share) return 'pending'
   return 'selected'
+}
+
+export function needsAttention(row: Row) {
+  return [
+    'fault',
+    'paused',
+    'review',
+    'alert',
+    'low',
+    'fast',
+    'watch',
+    'recovery',
+    'revision',
+    'price',
+    'expired',
+    'missing',
+  ].includes(accountStatus(row))
 }
 
 // The badge has a single priority. Independent filters must still find

@@ -115,7 +115,7 @@ export function AccountHistory({
     ]
   })
   const series = [
-    { key: 'q', label: t('Intelligence'), color: 'var(--chart-1)' },
+    { key: 'q', label: 'Q', color: 'var(--chart-1)' },
     { key: 'h', label: 'H', color: 'var(--chart-2)' },
     { key: 'base', label: t('Base'), color: 'var(--chart-3)' },
     { key: 'share', label: t('Target share'), color: 'var(--chart-4)' },
