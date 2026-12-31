@@ -175,3 +175,54 @@ func TestGatewayStandbyHonorsEligibilityAndLimits(t *testing.T) {
 	_, err = p.ProjectQuality(t.Context(), p.Plan.Shares, []float64{0, 100})
 	require.ErrorIs(t, err, ErrNoPlan)
 }
+
+func TestGatewayRecordsOnlyCommittedPlacements(t *testing.T) {
+	s, b := DefaultSettings(), NewBook()
+	p := testPlan(Flagship, .6, .4)
+	p.ShortApplied = true
+	reserve := func() *Reservation {
+		t.Helper()
+		r := b.Reserve(p, []int{1, 2}, "user", false, s, instant)
+		require.NotNil(t, r)
+		require.True(t, r.Normal)
+		return r
+	}
+	persist := func(r *Reservation, write func(Exposure) bool) bool {
+		return b.CommitRecorded(r, p, r.ID, p.Pool, "user", s, instant, write)
+	}
+	orphan := reserve()
+	p.ID = "paused-during-precharge"
+	require.False(t, persist(orphan, func(Exposure) bool {
+		t.Fatal("obsolete selection reached the journal")
+		return false
+	}))
+	b.Cancel(orphan)
+	failed := reserve()
+	require.Equal(t, orphan.ID, failed.ID)
+	require.False(t, persist(failed, func(Exposure) bool { return false }))
+	require.Zero(t, b.Pending())
+	slow := reserve()
+	require.Equal(t, failed.ID, slow.ID, "a failed record must not spend a placement")
+	var earlier, later Exposure
+	require.True(t, persist(slow, func(e Exposure) bool {
+		earlier = e
+		// A second placement completes while the first one is still being
+		// recorded. Journal I/O cannot hold the allocator lock.
+		require.Equal(t, 1, b.Pending())
+		fast := reserve()
+		require.NotEqual(t, slow.ID, fast.ID)
+		return persist(fast, func(next Exposure) bool {
+			later = next
+			return true
+		})
+	}))
+	require.Zero(t, b.Pending())
+	require.Less(t, earlier.Seq, later.Seq)
+	b.Restore([]Exposure{later, earlier}, s, instant)
+	totals, user := b.counts(Flagship, "user", false, s, instant, nil)
+	require.Equal(t, 2, totals.n)
+	require.Equal(t, totals, user)
+	retry := reserve()
+	require.Equal(t, slow.ID, retry.ID)
+	b.Cancel(retry)
+}

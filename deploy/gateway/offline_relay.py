@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from authorize import encode, marker
 from business import transact
-from offline_recovery import verify_interruption, verify_recovery, verify_handoff, verify_migration
+from offline_recovery import verify_interruption, verify_recovery, verify_handoff, verify_migration, verify_concurrency
 from seed import users, GROUPS
 
 MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra']
@@ -116,6 +116,12 @@ def seed(folder, source, tenant):
                                            remote_feed=True, streams=feeds)))
     (folder/'scheduler.json').write_text(encode(dict(schema=1, config=dict(mode='auto', probe_models=[]))))
     return db
+
+
+class MockServer(http.server.ThreadingHTTPServer):
+    # The default Python listen queue holds five connections, which can
+    # turn the 24-way matrix into an unrelated TCP retry exercise.
+    request_queue_size = 32
 
 
 class Upstream(http.server.BaseHTTPRequestHandler):
@@ -565,6 +571,17 @@ def verify(base, db, folder, scope=None):
         if db.execute("select count(*) from pool_records where kind='dispatch'").fetchone()[0] == len(visits):
             break
         time.sleep(.25)
+    retried_id = result.headers['X-Oneapi-Request-Id']
+    retried = sorted((json.loads(value) for value, in db.execute(
+        "select document from pool_records where kind='dispatch' and request_id=?", (retried_id,))),
+        key=lambda ev: ev['attempt_no'])
+    assert [e['attempt_no'] for e in retried]==[1,2,3]
+    assert [e['channel_id'] for e in retried]==[v[0] for v in visits[before:]]
+    assert all(e['pool_id']=='R' and e['mode']=='active' and e['plan_id'] for e in retried)
+    assert all(e['decision']=='retry' for e in retried[1:])
+    billed = db.execute("select channel_id,token_id,quota from logs where type=2 and request_id=?",(retried_id,)).fetchall()
+    assert len(billed)==1 and billed[0][:2]==(retried[-1]['channel_id'],11) and billed[0][2]>0
+    print('Two upstream 503s, three same-pool attempts, only the completed retry was billed')
     assert_real_replay(api, db)
     assert_policy_change(api, db)
     version = assert_mapping_periods(api, db)
@@ -629,19 +646,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('--edge-test',type=Path)
+    parser.add_argument('--sdk', action='store_true', help='Optional OpenAI Python 2.x client and --edge-test integration')
+    parser.add_argument('--concurrent', action='store_true', help='Exercise all 24 public inference combinations concurrently')
     parser.add_argument('--migration', action='store_true', help='Exercise affinity and same-pool quality migration')
     parser.add_argument('--intake', action='store_true', help='Verify the private account inbox against an isolated socket')
     parser.add_argument('--handoff',action='store_true',help='Run the concentrated delivery test in a fresh fixture')
     args = parser.parse_args()
     binary = args.binary.resolve()
-    with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as mock:
+    with tempfile.TemporaryDirectory() as tmp, MockServer(('127.0.0.1', 0), Upstream) as mock:
         folder = Path(tmp)
         threading.Thread(target=mock.serve_forever, daemon=True).start()
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
         tenant = secrets.token_hex(32)
-        env = dict(PORT=str(port), BIND_ADDRESS='127.0.0.1', GOMAXPROCS='3', MEMORY_CACHE_ENABLED='true', SQLITE_PATH=str(folder/'gateway.sqlite'),
+        env = dict(PORT=str(port), BIND_ADDRESS='127.0.0.1', GOMAXPROCS='2', MEMORY_CACHE_ENABLED='true',
+                   SQLITE_PATH=str(folder/'gateway.sqlite')+'?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)',
+                   SQLITE_MAX_OPEN_CONNS='5', SQLITE_BUSY_TIMEOUT_MS='3500',
                    CHANNEL_SCHEDULER_STATE_PATH=str(folder/'scheduler.json'), SESSION_SECRET=secrets.token_hex(32),
                    PASSWORD_LOGIN_ENCRYPTION_ENABLED='true',
                    UPSTREAM_QUARANTINE_STATE_PATH=str(folder/'quarantine.json'), HC_V7_DISABLE_PROBES='true',
@@ -667,9 +688,14 @@ def main():
             try:
                 base = 'http://127.0.0.1:'+str(port)
                 with edge_fixture(args.edge_test, port, folder) as scope:
-                    if args.handoff or args.migration:
+                    if args.handoff or args.migration or args.concurrent or args.sdk:
                         try:
-                            if args.migration:
+                            if args.sdk:
+                                from offline_recovery import verify_sdk
+                                verify_sdk(MODELS, db, scope, keys, visits)
+                            elif args.concurrent:
+                                verify_concurrency(MODELS, db, scope or (base, True), keys, visits)
+                            elif args.migration:
                                 verify_migration(folder, MODELS[1], db, scope or (base, True), keys, visits, lambda: administrator(base))
                             else:
                                 verify_handoff(folder, MODELS[1], db, scope or (base, True), keys['F'], visits)

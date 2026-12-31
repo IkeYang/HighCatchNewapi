@@ -66,7 +66,25 @@ func TestPoolAllocationStorageInterruption(t *testing.T) {
 	require.NoError(t, os.WriteFile(j.dir, []byte("test"), 0600))
 	ev.RequestID = "second"
 	ev.DispatchID = "second-dispatch"
-	require.False(t, j.append(ev))
+	// A failed dispatch write must reject both a protected new placement
+	// and an owner continuation, even if the intent was already durable.
+	plan := &pools.Snapshot{ID: "failed-write", Pool: "R", Model: ev.Model, Version: 3,
+		ShortApplied: true, Rules: pools.Defaults("R").Rules, Revenue: common.GetPointer(int64(100000)),
+		ValidUntil: now.Add(time.Minute).Unix(), Lanes: []pools.Lane{{
+			Member: pools.Member{ID: 9, Revision: "revision", Role: "primary", Source: "local"},
+			Share:  1, Cost: common.GetPointer(int64(50000)), Q: common.GetPointer(100.),
+			Cache: common.GetPointer(90.), Final: common.GetPointer(100.), First: common.GetPointer(100.),
+		}}}
+	settings := r.view.Load().Settings
+	p := &poolRequest{tenant: VerifiedSubTenant{pool: "R", customer: "owner"}, runtime: r}
+	p.reservation = r.book.Reserve(plan, []int{9}, "owner", false, settings, now)
+	require.NotNil(t, p.reservation)
+	require.Equal(t, 9, p.reservation.ID)
+	placement := ev
+	placement.Fresh = true
+	require.False(t, p.recordDispatch(&placement, plan, settings, now))
+	require.Zero(t, r.book.Pending())
+	require.False(t, p.recordDispatch(&ev, plan, settings, now))
 	require.False(t, j.ready())
 	require.Equal(t, 1, count())
 	j.dir = prior

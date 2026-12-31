@@ -248,7 +248,18 @@ func BeforePoolDispatch(c *gin.Context, req *http.Request, info *relaycommon.Rel
 		return errPoolChanged
 	}
 	now := r.now()
-	if ev.Fresh {
+	if p.strict() {
+		// The intent may have overlapped a new plan or loss of leadership.
+		// Recheck even an owner or migration before entering the transport.
+		plan := p.plan()
+		if plan == nil || plan.ID != ev.PlanID || p.mode(current) != pools.Active ||
+			!p.permittedLane(current, ch.Id, p.isOwner(c, ch.Id)) || !p.recordDispatch(&ev, plan, view.Settings, now) {
+			ev.Phase, ev.Exposure = "canceled", nil
+			r.ledger.append(ev)
+			r.signal()
+			return errPoolChanged
+		}
+	} else if ev.Fresh {
 		exposure, ok := r.book.Commit(p.reservation, p.plan(), ch.Id, p.tenant.pool, p.tenant.customer, false, view.Settings, now)
 		if !ok {
 			ev.Phase = "canceled"
@@ -264,9 +275,11 @@ func BeforePoolDispatch(c *gin.Context, req *http.Request, info *relaycommon.Rel
 		}
 	}
 	cancelPoolReservation(c)
-	ev.Phase = "dispatch"
-	ev.Stamp = now.UnixMilli()
-	r.ledger.append(ev)
+	if !p.strict() {
+		ev.Phase = "dispatch"
+		ev.Stamp = now.UnixMilli()
+		r.ledger.append(ev)
+	}
 	if c.Request.URL.Path == "/v1/responses" {
 		p.trackTurn()
 	}
@@ -274,6 +287,20 @@ func BeforePoolDispatch(c *gin.Context, req *http.Request, info *relaycommon.Rel
 	p.attempt = &ev
 	p.last = &ev
 	return nil
+}
+
+// The strict gateway can never send upstream on an intent alone. This also
+// covers owner turns, migrations and retries that have no new exposure.
+func (p *poolRequest) recordDispatch(ev *poolEvent, plan *pools.Snapshot, settings pools.Settings, now time.Time) bool {
+	ev.Phase, ev.Stamp = "dispatch", now.UnixMilli()
+	if !ev.Fresh {
+		return p.runtime.ledger.append(*ev)
+	}
+	return p.runtime.book.CommitRecorded(p.reservation, plan, ev.ChannelID, p.tenant.pool, p.tenant.customer, settings, now,
+		func(e pools.Exposure) bool {
+			ev.Exposure = &e
+			return p.runtime.ledger.append(*ev)
+		})
 }
 
 func finishPoolAttempt(c *gin.Context, sample scheduler.AttemptSample) {

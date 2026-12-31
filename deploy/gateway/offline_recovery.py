@@ -322,3 +322,142 @@ def verify_migration(folder, model, db, scope, keys, visits, login):
             policy=cfg['group'], profile=cfg['profile'], seq=1))
     assert any(m['session'] == move['session'] and m['rebound_ms'] == move['rebound_ms'] for m in replay['moves'])
     print('Private references and turn state held. Completed same-group quality migration, replay and next-turn rebinding matched.')
+
+
+def verify_concurrency(models, db, scope, keys, visits):
+    """All 24 combinations enter together. Pair each result with exactly one debit."""
+    relay, cert = scope
+    deadline = time.monotonic()+18
+    while time.monotonic() < deadline:
+        if db.execute("select count(*) from pool_records where kind='plan'").fetchone()[0] >= 6:
+            break
+        time.sleep(.1)
+    assert db.execute('pragma journal_mode').fetchone()[0] == 'wal'
+    matrix = [(pool, model, endpoint, sse) for pool in keys for model in models
+              for endpoint in ('chat/completions', 'responses') for sse in (False, True)]
+    together = threading.Barrier(len(matrix), timeout=10)
+
+    def attempt(item):
+        pool, model, endpoint, sse = item
+        data = dict(model=model, stream=sse)
+        if endpoint == 'responses':
+            data['input'] = 'Isolated simultaneous first turn'
+        else:
+            data['messages'] = [dict(role='user', content='Isolated simultaneous first turn')]
+        with requests.Session() as client:
+            client.trust_env = False
+            client.verify = cert
+            together.wait()
+            before = time.monotonic()
+            result = client.post(relay+'/v1/'+endpoint,
+                                 headers={'Authorization': 'Bearer sk-'+keys[pool]}, json=data, timeout=16)
+            dt = 1000*(time.monotonic()-before)
+            if result.ok:
+                assert 'fixture-ok' in result.text
+                assert sse == ('text/event-stream' in result.headers.get('Content-Type', ''))
+            return item, result.status_code, result.headers.get('X-Oneapi-Request-Id'), dt
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(matrix)) as executor:
+        results = list(executor.map(attempt, matrix, timeout=32))
+    print('Concurrent local OpenAI matrix', dict(Counter(r[1] for r in results)),
+          'upstream attempts', len(visits), 'max ms', round(max(r[3] for r in results), 1))
+    failures = [(item, status) for item, status, _, _ in results if status != 200]
+    assert not failures, failures
+    receipts = {r[2] for r in results}
+    assert None not in receipts and len(receipts)==len(visits)==len(matrix)
+    deadline = time.monotonic()+8
+    while time.monotonic() < deadline:
+        if db.execute("select count(*) from pool_records where kind='final'").fetchone()[0] == len(results):
+            break
+        time.sleep(.1)
+    actual_visits = Counter(visits)
+    phases = dict(db.execute("select kind,count(*) from pool_records group by kind"))
+    print('Ledger phases', phases)
+    if phases.get('dispatch') != len(results):
+        attempts = [json.loads(doc) for doc, in db.execute("select document from pool_records where kind='outcome'")]
+        print('Attempt breakdown', dict(Counter((e['attempt_no'], e.get('user_outcome'),
+              e.get('attribution'), e.get('health_outcome')) for e in attempts)))
+        print('Consumer receipts', db.execute("select count(*),count(distinct request_id) from logs where type=2").fetchone())
+        print('Balance reconciliation', db.execute("""
+              select id, remain_quota+used_quota,used_quota=(select sum(quota) from logs where token_id=t.id and type=2)
+              from tokens t where id>10 order by id""").fetchall())
+    assert all(phases.get(k)==len(results) for k in ('intent','dispatch','outcome','final'))
+    billed = Counter()
+    for (pool, model, path, stream), _, rid, _ in results:
+        events = {k:json.loads(doc) for k,doc in db.execute(
+            'select kind,document from pool_records where request_id=?',(rid,))}
+        assert {'intent','dispatch','outcome','final'} == events.keys()
+        event = events['dispatch']
+        channel = event['channel_id']
+        assert channel//10 == {'R':1,'F':2,'K':3}[pool] and event['pool_id']==pool
+        assert event['mode']=='active' and event['decision']=='normal'
+        assert event['actual_model']==model and event['model']==model
+        plan = json.loads(db.execute("select document from pool_records where kind='plan' and plan_id=?",
+                                     (event['plan_id'],)).fetchone()[0])
+        assert plan['config_version'] == event['config_version'] and plan['short_quality_applied']
+        assert any(l['channel_id']==channel and l['share']>0 for l in plan['lanes'])
+        actual_visits[channel, '/v1/'+path, model, stream] -= 1
+        rows = db.execute('select channel_id,quota,token_id from logs where type=2 and request_id=?',(rid,)).fetchall()
+        assert len(rows)==1 and rows[0][0]==channel and rows[0][1]>0 and rows[0][2]==10+channel//10
+        billed[rows[0][2]] += rows[0][1]
+    assert not any(actual_visits.values())
+    assert len(billed)==3
+    for token, total in billed.items():
+        balance = db.execute('select t.used_quota,t.remain_quota,u.used_quota,u.quota from tokens t '
+                             'join users u on u.id=t.user_id where t.id=?',(token,)).fetchone()
+        assert balance==(total,50_000_000-total,total,50_000_000-total), (token,total,balance)
+    assert db.execute('pragma quick_check').fetchone()[0]=='ok'
+    print('All grouped request IDs, upstream visits, plans, quotas and consumption logs matched')
+
+def verify_sdk(models, db, scope, keys, visits):
+    """Optional official client test. Uses the disposable TLS fixture and its own CA."""
+    import logging
+    import ssl
+    logging.disable(logging.CRITICAL)
+    import openai
+    import httpx
+
+    if not scope or not scope[0].startswith('https://127.0.0.1:'):
+        raise ValueError('SDK test requires the local --edge-test listener')
+    base, issuer = scope
+    trust = ssl.create_default_context(cafile=issuer)
+    deadline = time.monotonic()+18
+    while time.monotonic() < deadline:
+        if db.execute("select count(*) from pool_records where kind='plan'").fetchone()[0] >= 6:
+            break
+        time.sleep(.1)
+    print('Official OpenAI Python SDK', openai.__version__, 'loopback TLS')
+    for position, pool in enumerate(keys, 1):
+        with httpx.Client(verify=trust, trust_env=False, follow_redirects=False) as http:
+            client = openai.OpenAI(base_url=base+'/v1', api_key='sk-'+keys[pool],
+                                   http_client=http, organization='', project='', max_retries=0, timeout=10)
+            assert sorted(m.id for m in client.models.list().data)==models
+            for model in models:
+                start = len(visits)
+                msg = dict(role='user', content='Local test')
+                chat = client.chat.completions.create(model=model, messages=[msg])
+                assert chat.choices[0].message.content=='fixture-ok'
+                stream = client.chat.completions.create(model=model, messages=[msg], stream=True)
+                assert ''.join(c.choices[0].delta.content or '' for c in stream if c.choices)=='fixture-ok'
+                answer = client.responses.create(model=model, input='Local test')
+                assert answer.output_text=='fixture-ok' and answer.id
+                continued = client.responses.create(model=model, input='Local followup', previous_response_id=answer.id)
+                assert continued.id != answer.id and continued.output_text=='fixture-ok'
+                events = list(client.responses.create(model=model, input='Local SSE', stream=True))
+                assert ''.join(e.delta for e in events if e.type=='response.output_text.delta')=='fixture-ok'
+                assert events[-1].type=='response.completed'
+                sent = visits[start:]
+                assert len(sent)==5 and all(hit[0]//10==position and hit[2]==model for hit in sent)
+                assert sent[2][0]==sent[3][0]
+                print('Verified', pool, model, 'Chat + Responses, stream, non-stream and continuation')
+    deadline = time.monotonic()+8
+    while time.monotonic() < deadline:
+        if db.execute("select count(*) from pool_records where kind='final'").fetchone()[0] == len(visits):
+            break
+        time.sleep(.1)
+    events = [json.loads(s) for s, in db.execute("select document from pool_records where kind='dispatch'")]
+    assert len(events)==len(visits)==30
+    assert all(e['mode']=='active' and e['plan_id'] for e in events)
+    assert Counter(e['decision'] for e in events)=={'owner':6,'normal':24}
+    assert db.execute("select count(distinct request_id),count(*) from logs where type=2").fetchone()==(30,30)
+    print('30 active V7 dispatches, six owner continuations, 30 distinct usage records')

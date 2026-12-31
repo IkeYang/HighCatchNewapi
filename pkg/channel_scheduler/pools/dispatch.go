@@ -167,6 +167,7 @@ type Reservation struct {
 	exposure          Exposure
 	deltas            []delta
 	active            bool
+	recording         bool
 }
 
 type delta struct {
@@ -245,7 +246,17 @@ func exposureForLane(l Lane, pool, user string, shadow bool, now time.Time) Expo
 
 func (b *Book) remember(e Exposure, s Settings) {
 	for _, key := range []population{{e.Pool, "", e.Shadow}, {e.Pool, e.User, e.Shadow}} {
-		h := append(b.history[key], e)
+		h := b.history[key]
+		// Journal appends and recovery pages may complete out of sequence.
+		if len(h) == 0 || h[len(h)-1].Seq < e.Seq {
+			h = append(h, e)
+		} else {
+			i, found := slices.BinarySearchFunc(h, e.Seq, func(a Exposure, seq uint64) int { return cmp.Compare(a.Seq, seq) })
+			if found || i == 0 && len(h) >= s.Window {
+				continue
+			}
+			h = slices.Insert(h, i, e)
+		}
 		b.history[key] = h[max(0, len(h)-s.Window):]
 	}
 }
@@ -271,18 +282,8 @@ func (b *Book) Restore(events []Exposure, s Settings, now time.Time) {
 		}
 		if e.Seq > b.seq {
 			b.seq = e.Seq
-			b.remember(e, s)
-			continue
 		}
-		for _, key := range []population{{e.Pool, "", e.Shadow}, {e.Pool, e.User, e.Shadow}} {
-			h := b.history[key]
-			i, found := slices.BinarySearchFunc(h, e.Seq, func(a Exposure, seq uint64) int { return cmp.Compare(a.Seq, seq) })
-			if found || i == 0 && len(h) >= s.Window {
-				continue
-			}
-			h = slices.Insert(h, i, e)
-			b.history[key] = h[max(0, len(h)-s.Window):]
-		}
+		b.remember(e, s)
 	}
 }
 
@@ -365,9 +366,13 @@ func (b *Book) Cancel(r *Reservation) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !r.active {
+	if !r.active || r.recording {
 		return
 	}
+	b.cancelLocked(r)
+}
+
+func (b *Book) cancelLocked(r *Reservation) {
 	for _, d := range r.deltas {
 		d.bucket.amount -= d.value
 	}
@@ -379,12 +384,55 @@ func (b *Book) Pending() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.pe
 func (b *Book) Commit(r *Reservation, p *Snapshot, id int, pool, user string, shadow bool, s Settings, now time.Time) (Exposure, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	e, ok := b.prepareLocked(r, p, id, pool, user, shadow, s, now)
+	if !ok {
+		return Exposure{}, false
+	}
+	if r != nil && r.ID != 0 {
+		r.active = false
+		delete(b.pending, r)
+	}
+	b.remember(e, s)
+	return e, true
+}
+
+// CommitRecorded keeps the reservation pending until the gateway has recorded
+// the dispatch. No I/O under the allocator lock. A failed append must neither
+// create exposure nor spend the channel's share of the next first placement.
+func (b *Book) CommitRecorded(r *Reservation, p *Snapshot, id int, pool, user string, s Settings, now time.Time, record func(Exposure) bool) (recorded bool) {
+	if r == nil || r.ID == 0 || record == nil {
+		return false
+	}
+	b.mu.Lock()
+	e, ok := b.prepareLocked(r, p, id, pool, user, false, s, now)
+	if !ok {
+		b.mu.Unlock()
+		return false
+	}
+	r.recording = true
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		r.recording = false
+		if !recorded {
+			b.cancelLocked(r)
+			return
+		}
+		r.active = false
+		delete(b.pending, r)
+		b.remember(e, s)
+	}()
+	return record(e)
+}
+
+func (b *Book) prepareLocked(r *Reservation, p *Snapshot, id int, pool, user string, shadow bool, s Settings, now time.Time) (Exposure, bool) {
 	if b.recovering {
 		return Exposure{}, false
 	}
 	e := exposureOf(p, id, pool, user, shadow, now)
 	if r != nil && r.ID != 0 {
-		if !r.active || p == nil || id != r.ID || r.Version != p.Version || r.exposure.User != user || r.exposure.Shadow != shadow || p.Pool != pool {
+		if !r.active || r.recording || !b.pending[r] || p == nil || id != r.ID || r.Version != p.Version || r.exposure.User != user || r.exposure.Shadow != shadow || p.Pool != pool {
 			return Exposure{}, false
 		}
 		lane, found := p.lane(id)
@@ -397,12 +445,9 @@ func (b *Book) Commit(r *Reservation, p *Snapshot, id int, pool, user string, sh
 				return Exposure{}, false
 			}
 		}
-		r.active = false
-		delete(b.pending, r)
 	}
 	b.seq++
 	e.Seq = b.seq
-	b.remember(e, s)
 	return e, true
 }
 
