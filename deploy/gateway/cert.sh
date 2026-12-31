@@ -8,10 +8,12 @@ issuer=${3:-$PWD}
 [[ "$issuer" = /* && "$ip" =~ ^[0-9.]+$ ]]
 if [[ "$issuer" = "$PWD" && ! -e ca.key && ! -e highcatch-v7-ca.pem ]]
 then
+  # The leaf uses one IP SAN. Intersect a permitted and excluded reserved
+  # DNS subtree to allow no DNS names. A bare "." is rejected by Go x509.
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 -days 3650 \
    -keyout ca.key -out highcatch-v7-ca.pem -subj '/CN=HighCatch V7 Private CA' \
    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
-   -addext "nameConstraints=critical,permitted;IP:$ip/255.255.255.255,excluded;DNS:."
+   -addext "nameConstraints=critical,permitted;IP:$ip/255.255.255.255,permitted;DNS:v7.invalid,excluded;DNS:v7.invalid"
 fi
 test -f "$issuer/ca.key" && test -f "$issuer/highcatch-v7-ca.pem" || exit 1
 if [[ ! -e server.key && ! -e server.crt ]]

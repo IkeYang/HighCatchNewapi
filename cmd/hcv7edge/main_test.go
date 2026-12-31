@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -9,6 +11,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +31,41 @@ func edgeTestHandler(t *testing.T, slots int, f http.HandlerFunc) http.Handler {
 	address, err := url.Parse(backend.URL)
 	require.NoError(t, err)
 	return publicAPI(address, slots)
+}
+
+// Test the issuance script with the same standard library as a Go relay.
+// OpenSSL verification alone cannot catch malformed DNS constraints in Go.
+func TestPrivateIssuerWithGoRelay(t *testing.T) {
+	for _, tool := range []string{"bash", "openssl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip("requires the Linux certificate tools")
+		}
+	}
+	dir := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "bash", "../../deploy/gateway/cert.sh", dir, "127.0.0.1")
+	require.NoError(t, cmd.Run())
+	root, err := os.ReadFile(filepath.Join(dir, "highcatch-v7-ca.pem"))
+	require.NoError(t, err)
+	trust := x509.NewCertPool()
+	require.True(t, trust.AppendCertsFromPEM(root))
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"))
+	require.NoError(t, err)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: trust, MinVersion: tls.VersionTLS12},
+	}}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get(server.URL)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+	require.NotEmpty(t, resp.TLS.VerifiedChains)
+	require.Error(t, resp.TLS.PeerCertificates[0].VerifyHostname("127.0.0.2"))
 }
 
 func TestPublicContract(t *testing.T) {
