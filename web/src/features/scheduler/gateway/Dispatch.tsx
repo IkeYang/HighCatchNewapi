@@ -622,12 +622,13 @@ export default function Dispatch(props: View) {
                 variant='outline'
                 title={row.selected_plan_id}
                 onClick={() => {
-                  if (row.selected_plan_id)
-                    {props.followPlan(
+                  if (row.selected_plan_id) {
+                    props.followPlan(
                       'quality',
                       { id: row.selected_plan_id, at: eventTime(row) },
                       row.channel_id
-                    )}
+                    )
+                  }
                 }}
               >
                 {t('Initial plan')} · {row.selected_plan_id.slice(0, 12)}
