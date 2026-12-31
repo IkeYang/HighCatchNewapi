@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	scheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
@@ -355,6 +358,91 @@ func TestGatewayRefreshDuringDispatch(t *testing.T) {
 			require.Equal(t, next.ID, saved.PlanID)
 			require.NotNil(t, saved.Exposure)
 			require.Equal(t, id, saved.ChannelID)
+		})
+	}
+}
+
+// A fixed key reaching the boundary must use the next committed version,
+// never an expired plan, even if a different pool publishes first.
+func TestFixedGatewayPlanExpiry(t *testing.T) {
+	old := channelSchedulerEngine
+	channelSchedulerEngine = scheduler.New(filepath.Join(t.TempDir(), "native.json"))
+	t.Cleanup(func() { channelSchedulerEngine = old })
+	_, err := channelSchedulerEngine.PatchConfig(common.GetPointer("auto"), nil)
+	require.NoError(t, err)
+	for _, stage := range []string{"renewed", "unavailable", "group changed", "timeout", "client left"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newPoolRuntime(nil)
+				r.operational, r.requireActive = true, true
+				r.ledger = &poolJournal{}
+				r.ledger.replayed.Store(true)
+				now := r.now()
+				r.until.Store(now.Unix() + 24)
+				_, v := gatewaySample(now.UnixMilli())
+				cfg := v.Configs["F"]
+				policy := cfg.Models["alias"]
+				policy.Mode = pools.Mode{Mode: pools.Active, RolloutBP: 10000}
+				policy.OnEvidence = true
+				cfg.Models["alias"] = policy
+				v.Configs["F"] = cfg
+				expired, fresh := evidencePlan(), evidencePlan()
+				expired.ValidUntil, fresh.ValidUntil = now.Unix(), now.Unix()+300
+				for _, plan := range []*pools.Snapshot{expired, fresh} {
+					plan.Version, plan.SettingsVersion, plan.Status = cfg.RoutingVersion, v.Settings.Version, "ready"
+					for i := range plan.Lanes {
+						l := &plan.Lanes[i]
+						l.ValidUntil = plan.ValidUntil
+						v.Catalog[l.ID] = pools.CatalogEntry{ID: l.ID, Revision: l.Revision, Enabled: true}
+					}
+				}
+				expired.Lanes[0].Short = &pools.ShortWeight{UntilMS: now.UnixMilli() + 190}
+				expired.Lanes[1].Short = &pools.ShortWeight{UntilMS: now.UnixMilli() + 705}
+				publish := func(plan *pools.Snapshot) {
+					r.publishPlans(&poolPlanSet{Updated: now.Add(-time.Minute), Plans: map[poolKey]*pools.Snapshot{{"F", "alias"}: plan}})
+				}
+				r.view.Store(v)
+				publish(expired)
+				at := r.plans.Load().nextExpiry(now.Add(-time.Minute))
+				require.Equal(t, expired.Lanes[1].Short.UntilMS, at.UnixMilli())
+				require.True(t, r.plans.Load().nextExpiry(at).IsZero())
+				p := &poolRequest{runtime: r, localToken: 22, tenant: VerifiedSubTenant{
+					pool: "F", group: "flagship", generation: 1, customer: "affe0031"}}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c.Request = httptest.NewRequestWithContext(ctx, "POST", "/v1/chat/completions", strings.NewReader(`{"model":"alias","messages":[]}`))
+				c.Set(poolContextKey, p)
+				c.Set("token_model_limit", map[string]bool{"alias": true})
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "flagship")
+				done := make(chan error, 1)
+				go func() { done <- PreparePoolRequest(c, "alias") }()
+				synctest.Wait()
+				publish(expired)
+				synctest.Wait()
+				require.Empty(t, done)
+				switch stage {
+				case "renewed":
+					publish(fresh)
+					require.NoError(t, <-done)
+					require.Same(t, fresh, p.plan())
+				case "unavailable":
+					fresh.Plan = nil
+					publish(fresh)
+					require.ErrorIs(t, <-done, ErrFixedPlanUnavailable)
+				case "group changed":
+					next := *v
+					next.Configs = map[string]pools.Config{}
+					r.view.Store(&next)
+					publish(fresh)
+					require.ErrorIs(t, <-done, ErrFixedPlanUnavailable)
+				case "client left":
+					cancel()
+					require.ErrorIs(t, <-done, context.Canceled)
+				case "timeout":
+					require.ErrorIs(t, <-done, ErrFixedPlanUnavailable)
+				}
+			})
 		})
 	}
 }

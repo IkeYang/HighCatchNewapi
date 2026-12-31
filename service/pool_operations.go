@@ -540,7 +540,7 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 	if staged != nil {
 		// Readers check routing versions across both immutable snapshots.
 		// No DB lookup or interval with the old policy on a new plan.
-		r.plans.Store(finalPlans)
+		r.publishPlans(finalPlans)
 		r.view.Store(finalView)
 		r.signal()
 		return output, nil

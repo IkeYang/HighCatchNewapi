@@ -671,7 +671,7 @@ func (r *poolRuntime) publishIntake(ctx context.Context, actor int, cmd intakeCo
 	}
 	if cmd.Action != "keep" {
 		if plans != nil && len(changes) > 0 {
-			r.plans.Store(plans)
+			r.publishPlans(plans)
 		}
 		r.view.Store(next)
 	}

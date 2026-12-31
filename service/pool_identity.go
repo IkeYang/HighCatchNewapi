@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -363,6 +364,44 @@ func poolPayload(c *gin.Context) (text, private, unproven bool) {
 	return
 }
 
+// At an evidence boundary, use only the next committed batch. A new
+// request may wait briefly for the planner's timer, but can never extend a
+// TTL, start its own solve, or fall back to an unscoped channel.
+func (p *poolRequest) awaitRollover(ctx context.Context) error {
+	r := p.runtime
+	set := r.plans.Load()
+	if set == nil || set.replaced == nil {
+		return nil
+	}
+	key := poolKey{p.tenant.pool, p.model}
+	current := set.Plans[key]
+	if current == nil || current.Plan == nil {
+		return nil
+	}
+	until := time.Unix(current.ValidUntil, 0)
+	left := until.Sub(r.now())
+	if left > 100*time.Millisecond || left <= -2*time.Second {
+		return nil
+	}
+	timer := time.NewTimer(left + 2*time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-r.done:
+			return ErrFixedPlanUnavailable
+		case <-timer.C:
+			return ErrFixedPlanUnavailable
+		case <-set.replaced:
+			set = r.plans.Load()
+			if set == nil || set.Plans[key] == nil || set.Plans[key].ValidUntil != current.ValidUntil {
+				return nil
+			}
+		}
+	}
+}
+
 // Called before plugins or ordinary selection can bypass the scheduler.
 // Opaque references are never forwarded merely because a session key matched.
 func PreparePoolRequest(c *gin.Context, name string) error {
@@ -382,7 +421,11 @@ func PreparePoolRequest(c *gin.Context, name string) error {
 		if !names[name] || cfg.Policy(name) == nil {
 			return errPoolIdentity
 		}
-		if p.mode(cfg) != pools.Active || !autoPlanReady(p.runtime.view.Load(), cfg, name, p.plan(), p.runtime.now()) {
+		if err := p.awaitRollover(c.Request.Context()); err != nil {
+			return err
+		}
+		cfg, ok = p.current()
+		if !ok || cfg.RoutingVersion != p.configVersion || p.mode(cfg) != pools.Active || !autoPlanReady(p.runtime.view.Load(), cfg, name, p.plan(), p.runtime.now()) {
 			return ErrFixedPlanUnavailable
 		}
 	}

@@ -21,6 +21,7 @@ import (
 // The policy preview and the active plans must observe the same committed
 // evidence. Publication swaps the entire immutable set after the DB commit.
 type poolPlanSet struct {
+	replaced chan struct{}
 	evidence *qualityFile
 	Plans    map[poolKey]*pools.Snapshot
 	Updated  time.Time
@@ -531,16 +532,79 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	r.plans.Store(next)
+	r.publishPlans(next)
 	return nil
 }
+
+// Publication follows a successful ledger transaction. Readers at the
+// expiry boundary can wait for the next immutable batch without triggering
+// a solver, holding the write lock or using expired evidence.
+func (r *poolRuntime) publishPlans(next *poolPlanSet) {
+	if r.requireActive {
+		next.replaced = make(chan struct{})
+	}
+	if old := r.plans.Swap(next); old != nil && old.replaced != nil {
+		close(old.replaced)
+	}
+}
+
+// Published TTLs have whole-second precision. A probe can expire partway
+// through that second. Recompute once the last such probe is actually stale,
+// never extrapolate a score or synthesize a new observation. A missed or
+// failed deadline is retried by the existing feed and minute ticks.
+func (set *poolPlanSet) nextExpiry(after time.Time) time.Time {
+	if set == nil {
+		return time.Time{}
+	}
+	var next time.Time
+	consider := func(at time.Time) {
+		if !at.After(after) || !at.After(set.Updated) {
+			return
+		}
+		if next.IsZero() || at.Unix() < next.Unix() || at.Unix() == next.Unix() && at.After(next) {
+			next = at
+		}
+	}
+	// A feed or policy update can also arrive in the fractional second
+	// between the whole-second cutoff and actual expiry. Preserve that
+	// wake-up even if the intervening batch has no feasible plan.
+	if set.evidence != nil {
+		for _, status := range set.evidence.latest {
+			if status.Until != nil && status.Score != nil {
+				consider(*status.Until)
+			}
+		}
+	}
+	for _, plan := range set.Plans {
+		if plan == nil || plan.Plan == nil || plan.ValidUntil <= 0 {
+			continue
+		}
+		stamp := plan.ValidUntil * 1000
+		for i := range plan.Lanes {
+			if w := plan.Lanes[i].Short; w != nil && w.UntilMS/1000 == plan.ValidUntil {
+				stamp = max(stamp, w.UntilMS)
+			}
+		}
+		consider(time.UnixMilli(stamp))
+	}
+	return next
+}
+
 func (r *poolRuntime) planningLoop(ctx context.Context, minutes <-chan time.Time) {
-	var last time.Time
+	var last, attempted time.Time
 	for {
+		var expiry <-chan time.Time
+		if r.requireActive {
+			if at := r.plans.Load().nextExpiry(attempted); !at.IsZero() {
+				expiry = time.After(at.Sub(r.now()))
+			}
+		}
 		force := false
 		select {
 		case <-ctx.Done():
 			return
+		case <-expiry:
+			force = true
 		case <-minutes:
 			if r.leader() {
 				_ = r.transaction(func(tx *gorm.DB) error { return r.expireReservations(tx, r.now()) })
@@ -551,10 +615,12 @@ func (r *poolRuntime) planningLoop(ctx context.Context, minutes <-chan time.Time
 				select {
 				case <-ctx.Done():
 					return
+				case <-expiry:
 				case <-time.After(delay):
 				}
 			}
 		}
+		attempted = r.now()
 		if !r.leader() {
 			continue
 		}
