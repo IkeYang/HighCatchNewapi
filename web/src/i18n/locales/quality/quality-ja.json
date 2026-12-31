@@ -455,6 +455,6 @@
     "Placements under earlier plans": "以前の計画による初回割り当て",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "実績に集計済みです。未紐付けのアカウントはグループ全体の件数にのみ含まれます。",
     "Next plan handover": "次の計画切り替え",
-    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監視の同期が遅れています。一部の倍率は上流から直接取得しています。新しい知能スコアは推定していません。"
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監視側の倍率データに欠損または遅延があります。一部の倍率は上流から直接取得しています。新しい知能スコアは推定していません。"
   }
 }

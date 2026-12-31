@@ -546,8 +546,17 @@ func (r *poolRuntime) publishPlans(next *poolPlanSet) {
 	if r.requireActive {
 		next.replaced = make(chan struct{})
 	}
-	if old := r.plans.Swap(next); old != nil && old.replaced != nil {
+	old := r.plans.Swap(next)
+	if old != nil && old.replaced != nil {
 		close(old.replaced)
+	}
+	if r.requireActive && next.evidence != nil && (old.quality() == nil || old.evidence.Synced != next.evidence.Synced) {
+		// Coalesce with the periodic billing tick. Never wait for an
+		// upstream price to publish holds or a new monitoring generation.
+		select {
+		case r.billingWake <- struct{}{}:
+		default:
+		}
 	}
 }
 

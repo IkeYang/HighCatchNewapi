@@ -455,6 +455,6 @@
     "Placements under earlier plans": "Affectations selon des plans antérieurs",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "Ces requêtes sont déjà incluses dans les décomptes réels. Les affectations sans correspondance ne comptent que dans le total du groupe.",
     "Next plan handover": "Prochain changement de plan",
-    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "La synchronisation du suivi est retardée. Certains taux proviennent directement du fournisseur. Aucun nouveau score n’a été déduit."
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Certains taux de suivi sont absents ou en retard. Certains taux proviennent directement du fournisseur. Aucun nouveau score n’a été déduit."
   }
 }

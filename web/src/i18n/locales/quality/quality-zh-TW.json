@@ -455,6 +455,6 @@
     "Placements under earlier plans": "按舊計畫首次派送的請求",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "這些派送已計入實際統計。未綁定帳號的派送只計入全組總數。",
     "Next plan handover": "下一次計畫交接",
-    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監測同步延遲，部分倍率由上游直接回傳。未據此補算智力分。"
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監測倍率缺少或延遲，部分倍率由上游直接回傳。未據此補算智力分。"
   }
 }

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
-	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -21,19 +20,36 @@ import (
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 )
 
-// Only the active V7 leader may read the free key billing endpoint during a
-// feed interruption. The recovery cache is scoped to that exact publication.
-// A fresh monitor snapshot supersedes the cache even when it omits a price.
+// A collector can remain current while its price source is unavailable.
+// Prefetch before expiry only during a feed delay. A missing price may be
+// verified independently without waiting for a healthy feed to go stale.
 const gatewayFeedDelay = 2 * time.Minute
 
 type gatewayRate struct {
 	micros, received, expires, retryAfter int64
+	refused                               bool
 }
 
 type gatewayRateKey struct {
 	qualityBinding
-	remote   int
-	revision string
+	remote       int
+	revision     string
+	primaryUntil int64
+}
+
+// A supplier price belongs to one pair of credentials, one binding and one
+// primary price window. Consecutive empty batches share the same deadline
+// and retry budget. A change of window cannot revive an older quote.
+func (s remoteStatus) billingKey(b qualityBinding) gatewayRateKey {
+	k := gatewayRateKey{qualityBinding: b, remote: s.Channel, revision: s.remoteRevision}
+	if s.RateUntil != nil {
+		k.primaryUntil = s.RateUntil.UnixMilli()
+	}
+	return k
+}
+
+func (s remoteStatus) acceptsSupplierRate() bool {
+	return !s.Alert && s.Mode == "normal" && (s.Status == "ok" || s.Status == "stale")
 }
 
 type gatewayBilling struct {
@@ -104,6 +120,7 @@ func (r *poolRuntime) keyBilling(ctx context.Context, client *http.Client, ch *m
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		bad.refused = resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden
 		return bad
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
@@ -139,8 +156,9 @@ func (r *poolRuntime) watchGatewayBilling(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			r.refreshGatewayBilling(ctx, client)
+		case <-r.billingWake:
 		}
+		r.refreshGatewayBilling(ctx, client)
 	}
 }
 
@@ -149,28 +167,39 @@ func (r *poolRuntime) refreshGatewayBilling(ctx context.Context, client *http.Cl
 		return
 	}
 	f, v, now := r.plans.Load().quality(), r.view.Load(), r.now()
-	if f == nil || !f.strictTime || v == nil || v.Settings.Stop || f.Synced > now.Add(-gatewayFeedDelay).UnixMilli() {
+	if f == nil || !f.strictTime || v == nil || v.Settings.Stop || f.Synced > now.UnixMilli() {
 		r.billing.Store(nil)
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	next := &gatewayBilling{synced: f.Synced, byBinding: map[gatewayRateKey]gatewayRate{}}
-	if prev := r.billing.Load(); prev != nil && prev.synced == f.Synced {
-		next.byBinding = maps.Clone(prev.byBinding)
+	var previous map[gatewayRateKey]gatewayRate
+	if prev := r.billing.Load(); prev != nil && prev.synced <= f.Synced {
+		previous = prev.byBinding
 	}
+	delayed := f.Synced <= now.Add(-gatewayFeedDelay).UnixMilli()
 	// One bounded pass per leader. Equal credentials across pools and models
 	// have a single lookup; neither the memo nor the key is persisted.
 	fetched := map[string]gatewayRate{}
 	lookups := 0
 	for b, s := range f.latest {
-		key := gatewayRateKey{b, s.Channel, s.remoteRevision}
-		if ctx.Err() != nil || !r.leader() {
-			break
+		if !r.leader() {
+			return
 		}
-		if !b.contains(now.UnixMilli()) || next.byBinding[key].retryAfter > now.Unix() ||
-			s.Alert || s.Mode != "normal" || s.Status != "ok" && s.Status != "stale" ||
-			s.Rate != nil && s.RateUntil != nil && s.RateUntil.After(now.Add(3*time.Minute)) {
+		if !b.contains(now.UnixMilli()) || !s.acceptsSupplierRate() {
+			continue
+		}
+		if s.RateUntil != nil && s.RateUntil.After(now) &&
+			(s.Rate == nil || !delayed || s.RateUntil.After(now.Add(3*time.Minute))) {
+			continue
+		}
+		key := s.billingKey(b)
+		old := previous[key]
+		if old.expires > now.Unix() || old.retryAfter > now.Unix() {
+			next.byBinding[key] = old
+		}
+		if old.retryAfter > now.Unix() || ctx.Err() != nil || lookups >= 96 {
 			continue
 		}
 		cfg := v.Configs[b.Pool]
@@ -191,9 +220,6 @@ func (r *poolRuntime) refreshGatewayBilling(ctx context.Context, client *http.Cl
 		}) {
 			continue
 		}
-		if lookups >= 96 {
-			break
-		}
 		lookups++
 		ch := r.verifiedStoredChannel(r.db.WithContext(ctx), v, b.Channel, cfg.Binding.Group, b.Model, b.Actual)
 		if ch == nil {
@@ -208,14 +234,22 @@ func (r *poolRuntime) refreshGatewayBilling(ctx context.Context, client *http.Cl
 			q = r.keyBilling(ctx, client, ch)
 			fetched[fingerprint] = q
 		}
-		if old := next.byBinding[key]; q.micros == 0 && old.expires > now.Unix() {
+		if q.micros == 0 && !q.refused && old.expires > now.Unix() {
 			old.retryAfter = q.retryAfter
 			q = old
 		}
 		next.byBinding[key] = q
 	}
-	if len(fetched) > 0 && r.leader() {
-		r.billing.Store(next)
+	// Drop obsolete rates even when every primary price has recovered.
+	// Never attach a lookup to a different publication while it is in flight.
+	if !r.leader() {
+		return
+	}
+	if current := r.plans.Load().quality(); current == nil || current.Synced != f.Synced {
+		return
+	}
+	r.billing.Store(next)
+	if len(fetched) > 0 {
 		r.signal()
 	}
 }

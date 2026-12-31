@@ -455,6 +455,6 @@
     "Placements under earlier plans": "Lượt phân phối đầu tiên theo kế hoạch trước",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "Các lượt này đã được tính vào số liệu thực tế. Lượt chưa liên kết chỉ được tính vào tổng của nhóm.",
     "Next plan handover": "Lần chuyển kế hoạch tiếp theo",
-    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Đồng bộ giám sát chậm. Một số hệ số được lấy trực tiếp từ nhà cung cấp. Không suy đoán điểm trí tuệ mới."
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Thiếu hệ số từ hệ thống giám sát hoặc dữ liệu đến chậm. Một số hệ số được lấy trực tiếp từ nhà cung cấp. Không suy đoán điểm trí tuệ mới."
   }
 }

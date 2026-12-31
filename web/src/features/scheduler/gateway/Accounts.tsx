@@ -525,7 +525,7 @@ export function Accounts(props: View) {
       {plan?.warnings?.includes('direct_key_billing') && (
         <p role='status' className='text-xs text-amber-800 dark:text-amber-300'>
           {t(
-            'Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.'
+            'Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.'
           )}
         </p>
       )}

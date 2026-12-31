@@ -47,7 +47,7 @@ func TestGatewayLostSourceRetainsIncidentAndExplainsMissingPrice(t *testing.T) {
 	assert.Equal(t, "expired", lane.CostStatus)
 }
 
-func TestGatewayBillingFailoverUsesBoundKeyOnlyDuringOutage(t *testing.T) {
+func TestGatewayBillingFailoverUsesBoundKeyOnlyForUnavailableRates(t *testing.T) {
 	start := time.Date(2026, 12, 31, 17, 20, 0, 0, time.UTC)
 	raw, v := gatewaySample(start.UnixMilli())
 	raw.Remote[0].Latest.Active = false // normal overnight pause
@@ -91,13 +91,13 @@ func TestGatewayBillingFailoverUsesBoundKeyOnlyDuringOutage(t *testing.T) {
 		d.applyGatewayEvidence(&l, cfg, "alias", true, v.Settings)
 		return l
 	}
-	calls := 0
+	calls, code := 0, http.StatusOK
 	client := &http.Client{Transport: quarantineOAuthRoundTripper(func(req *http.Request) (*http.Response, error) {
 		calls++
 		require.Equal(t, "GET", req.Method)
 		require.Equal(t, "https://supplier.example/v1/sub2api/billing", req.URL.String())
 		require.Equal(t, "Bearer test-only", req.Header.Get("Authorization"))
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","effective_rate_multiplier":0.081,"observed_at":"` + now.Format(time.RFC3339Nano) + `"}`))}, nil
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","effective_rate_multiplier":0.081,"observed_at":"` + now.Format(time.RFC3339Nano) + `"}`))}, nil
 	})}
 	publish()
 	assert.Nil(t, lane().Cost)
@@ -145,6 +145,71 @@ func TestGatewayBillingFailoverUsesBoundKeyOnlyDuringOutage(t *testing.T) {
 	r.refreshGatewayBilling(t.Context(), client)
 	assert.Nil(t, lane().Cost, "fresh source without a confirmed price must not inherit the emergency quote")
 	assert.Equal(t, 2, calls)
+
+	// A freshly delivered batch can lose just the billing data while
+	// keeping the same confirmed credential and overnight quality history.
+	now = now.Add(time.Minute)
+	raw.Synced = now.UnixMilli()
+	s := raw.Remote[0].Latest
+	s.RateUntil = nil
+	publish()
+	assert.Nil(t, lane().Cost, "no price from the preceding outage")
+	r.refreshGatewayBilling(t.Context(), client)
+	require.Equal(t, 3, calls, "the two groups need one new supplier quote")
+	l = lane()
+	require.NotNil(t, l.Cost)
+	assert.Equal(t, int64(81000), *l.Cost)
+	assert.Equal(t, "dmit_window", l.QualitySource)
+	assert.Equal(t, "supplier_api", l.CostStatus)
+	until := l.CostUntil
+	now = now.Add(time.Minute)
+	raw.Synced = now.UnixMilli()
+	publish()
+	l = lane()
+	assert.Equal(t, "supplier_api", l.CostStatus)
+	assert.Equal(t, until, l.CostUntil, "an empty batch cannot extend the independent quote")
+	r.refreshGatewayBilling(t.Context(), client)
+	assert.Equal(t, 3, calls, "a missing field is not a polling clock")
+	s.Mode, s.Alert = "review", true
+	publish()
+	assert.Nil(t, lane().Cost)
+	assert.Nil(t, lane().Q)
+	r.refreshGatewayBilling(t.Context(), client)
+	assert.Equal(t, 3, calls)
+	s.Mode, s.Alert = "normal", false
+	s.Rate, s.RateUntil = common.GetPointer(.084), common.GetPointer(now.Add(6*time.Minute))
+	publish()
+	l = lane()
+	require.NotNil(t, l.Cost)
+	assert.Equal(t, int64(84000), *l.Cost)
+	assert.Equal(t, "dmit_key_rate", l.CostStatus)
+	r.refreshGatewayBilling(t.Context(), client)
+	assert.Equal(t, 3, calls, "no extra reads when the source is healthy")
+	now = now.Add(time.Minute)
+	raw.Synced, s.Rate, s.RateUntil = now.UnixMilli(), nil, nil
+	publish()
+	assert.Nil(t, lane().Cost, "a new loss must not reuse an overridden quote")
+	code = http.StatusServiceUnavailable
+	r.refreshGatewayBilling(t.Context(), client)
+	assert.Nil(t, lane().Cost)
+	assert.Nil(t, lane().Q)
+	assert.Equal(t, 4, calls)
+	now = now.Add(time.Minute)
+	raw.Synced = now.UnixMilli()
+	publish()
+	code = http.StatusOK
+	r.refreshGatewayBilling(t.Context(), client)
+	assert.Nil(t, lane().Cost)
+	assert.Equal(t, 4, calls, "backoff continues across collector batches")
+	now = now.Add(31 * time.Second)
+	r.refreshGatewayBilling(t.Context(), client)
+	assert.Equal(t, 5, calls)
+	assert.Equal(t, "supplier_api", lane().CostStatus)
+	now = now.Add(5 * time.Minute)
+	code = http.StatusForbidden
+	r.refreshGatewayBilling(t.Context(), client)
+	assert.Equal(t, 6, calls)
+	assert.Nil(t, lane().Cost, "an explicitly refused key invalidates the independent price")
 }
 
 func TestGatewayBillingRejectsUnverifiedOrExpiredQuotes(t *testing.T) {

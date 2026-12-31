@@ -759,6 +759,9 @@ it('distinguishes a live supplier quote from an expired monitoring price', async
   refresh()
   const tr = button(/^#17/).closest('tr')
   if (!tr) throw new Error('missing row')
+  expect(
+    screen.getByText(/Monitoring rates are missing or delayed/)
+  ).toBeVisible()
   expect(within(tr).getByText(/Supplier API/)).toBeVisible()
   await user.click(button(/^#17/))
   expect(screen.getByText('Supplier API · 0.081×')).toBeVisible()

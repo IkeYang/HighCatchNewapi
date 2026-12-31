@@ -455,6 +455,6 @@
     "Placements under earlier plans": "按旧计划首派的请求",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "这些首派已计入实发统计。未绑定账号的首派只计入全组总数。",
     "Next plan handover": "下一次计划交接",
-    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "监测同步延迟，部分倍率由上游直接返回。没有据此补算智力分。"
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "监测倍率缺失或延迟，部分倍率由上游直接返回。没有据此补算智力分。"
   }
 }

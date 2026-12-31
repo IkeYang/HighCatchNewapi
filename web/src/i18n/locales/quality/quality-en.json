@@ -455,6 +455,6 @@
     "Placements under earlier plans": "Placements under earlier plans",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "Already included in the actual counts. Unmapped placements affect only the pool total.",
     "Next plan handover": "Next plan handover",
-    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred."
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred."
   }
 }

@@ -160,8 +160,8 @@ func (r *poolRuntime) readEvidence(ctx context.Context, now time.Time, v *poolVi
 	if err != nil {
 		return nil, "unavailable"
 	}
-	if r.requireActive && file.Synced <= now.Add(-gatewayFeedDelay).UnixMilli() {
-		if rates := r.billing.Load(); rates != nil && rates.synced == file.Synced {
+	if r.requireActive && file.Synced <= now.UnixMilli() {
+		if rates := r.billing.Load(); rates != nil && rates.synced <= file.Synced {
 			projected.directRates = rates.byBinding
 		}
 	}
@@ -530,7 +530,8 @@ func (d *poolData) applyGatewayEvidence(l *pools.Lane, cfg pools.Config, model s
 			l.CostStatus = "dmit_key_rate"
 			l.CostUntil = status.RateUntil.Unix()
 		}
-		if q, ok := f.directRates[gatewayRateKey{b, status.Channel, status.remoteRevision}]; ok && rateMode && live && l.Cost == nil && q.received <= now && q.expires > d.now.Unix() && q.micros > 0 {
+		if q, ok := f.directRates[status.billingKey(b)]; ok && rateMode && live && status.acceptsSupplierRate() && l.Cost == nil &&
+			(status.RateUntil == nil || !status.RateUntil.After(d.now)) && q.received <= now && q.expires > d.now.Unix() && q.micros > 0 {
 			l.Cost, l.CostUntil, l.CostStatus = common.GetPointer(q.micros), q.expires, "supplier_api"
 		}
 		if rateMode && live && l.Cost == nil && status.RateUntil != nil && !status.RateUntil.After(d.now) {

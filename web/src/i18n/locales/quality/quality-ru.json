@@ -455,6 +455,6 @@
     "Placements under earlier plans": "Первые назначения по предыдущим планам",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "Эти назначения уже включены в фактическую статистику. Назначения без привязки учтены только в общем числе по группе.",
     "Next plan handover": "Следующая смена плана",
-    "Monitoring is delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Мониторинг отстаёт. Часть коэффициентов получена напрямую от поставщика. Новые оценки качества не вычислялись."
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Часть коэффициентов мониторинга отсутствует или запаздывает. Часть коэффициентов получена напрямую от поставщика. Новые оценки качества не вычислялись."
   }
 }
