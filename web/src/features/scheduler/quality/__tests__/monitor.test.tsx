@@ -380,3 +380,58 @@ it('opens the exact dual round, never a standalone fingerprint or a model withou
   await user.click(enabled[0])
   expect(jump).toHaveBeenCalledWith('A', dual)
 })
+
+it('uses the revision-checked group snapshot even without a detail id, with global data available separately', async () => {
+  vi.mocked(read).mockResolvedValue(
+    snapshot([{ ...row, name: 'Global roster' }], true)
+  )
+  const user = setup(
+    <Monitor
+      userId={7}
+      group={[
+        {
+          ...row,
+          name: 'Bound without details',
+          probe_id: null,
+          fingerprint_probe_id: null,
+          score: null,
+          status: 'missing',
+          alert: true,
+        },
+      ]}
+    />
+  )
+  expect(await screen.findByText('Bound without details')).toBeVisible()
+  expect(screen.getByText('No valid score')).toBeVisible()
+  expect(screen.getByText('Alert still open')).toBeVisible()
+  expect(screen.queryByText('Global roster')).not.toBeInTheDocument()
+  await user.click(
+    screen.getByRole('button', { name: 'All monitored channels' })
+  )
+  expect(screen.getByText('Global roster')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Bound accounts in this model' })
+  )
+  expect(screen.getByText('Bound without details')).toBeVisible()
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('opens the revision-matched source from a gateway account and lets the operator clear the focus', async () => {
+  vi.mocked(read).mockResolvedValue(snapshot([], true))
+  const user = setup(
+    <Monitor
+      userId={7}
+      initialUpstream={88}
+      group={[
+        { ...row, name: 'First' },
+        { ...row, channel_id: 88, name: 'Selected' },
+      ]}
+    />
+  )
+  expect(
+    await screen.findByRole('combobox', { name: 'Upstream' })
+  ).toHaveTextContent('Selected')
+  expect(screen.queryByText('First')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(screen.getByText('First')).toBeVisible()
+})

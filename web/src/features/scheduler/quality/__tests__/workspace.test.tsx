@@ -223,6 +223,12 @@ it('defaults to real history, uses a frozen dataset while tuning and confirms on
 
 it('moves a curve point from the keyboard and prevents saving a decreasing curve', async () => {
   const user = await setup()
+  // Base UI hides the thumb until layout measurement, which jsdom lacks.
+  const alpha = screen
+    .getAllByRole('slider', { hidden: true })
+    .find((el) => el.getAttribute('aria-label')?.includes('Below 100'))
+  expect(alpha).toHaveAttribute('type', 'range')
+  expect(alpha).toBeEnabled()
   const node = screen.getByRole('slider', { name: 'C(50)' })
   node.focus()
   await user.keyboard('{ArrowUp}')

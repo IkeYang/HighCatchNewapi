@@ -275,7 +275,7 @@ func PoolQualityWrite(ctx context.Context, actor int, action, key string, raw []
 	if r == nil {
 		return nil, model.ErrPoolStandby
 	}
-	if !r.operational {
+	if !r.operational || r.requireActive {
 		return nil, errQualityRefreshDisabled
 	}
 	if actor <= 0 || !pools.ValidID(key) || len(key) < 8 || len(raw) == 0 || len(raw) > 2048 {

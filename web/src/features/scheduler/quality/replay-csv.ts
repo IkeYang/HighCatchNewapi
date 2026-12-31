@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { toCsvLine } from '@/lib/csv'
 
 import type { PoolId } from '../pools/types'
-import type { Policy, Replay, Snapshot, State } from './types'
+import type { Policy, Replay, Snapshot, State, TrialRules } from './types'
 
 const parameters = [
   'alpha',
@@ -48,13 +48,20 @@ export function replayCsv(
   result: Replay,
   policy: Policy,
   pool: PoolId,
-  modelNumber: number
+  modelNumber: number,
+  profile?: string,
+  constraints?: TrialRules
 ) {
   if (
     snapshot.data_id !== result.data_id ||
-    !['monitor', 'lab_estimate', 'archive', 'synthetic'].includes(
-      snapshot.source
-    )
+    ![
+      'monitor',
+      'lab_estimate',
+      'archive',
+      'synthetic',
+      'dmit_v2',
+      'estimate',
+    ].includes(snapshot.source)
   ) {
     return []
   }
@@ -83,7 +90,17 @@ export function replayCsv(
       ...metrics.map((m) => `adjusted_${m}`),
       'clearance_unknown',
       'actual_pct',
+      'config_version',
+      'profile',
+      'candidate_profile',
+      'base_pct',
+      'candidate_base_pct',
+      'planned_pct',
+      'plan_at_ms',
+      'cost_rate',
+      'cache_pct',
       ...parameters,
+      ...(constraints ? ['rules_scope', 'rules_json'] : []),
     ]),
   ]
   const aliases = new Map(snapshot.accounts.map((a, i) => [a.id, `L${i + 1}`]))
@@ -120,7 +137,26 @@ export function replayCsv(
             ...numbers(lane.adjusted),
             lane.adjusted.why === 'clearance_unknown',
             lane.total > 0 ? (100 * lane.sent) / lane.total : undefined,
+            row.routing_version,
+            ['balanced', 'conservative', 'aggressive', 'original'].find(
+              (p) => p === row.profile
+            ),
+            ['balanced', 'conservative', 'aggressive', 'original'].find(
+              (p) => p === profile
+            ),
+            lane.base,
+            lane.candidate_base,
+            lane.planned,
+            row.plan_at_ms,
+            lane.cost_rate,
+            lane.cache_pct,
             ...values,
+            ...(constraints
+              ? [
+                  constraints.rules_scope,
+                  i === 0 ? JSON.stringify(constraints.rules) : '',
+                ]
+              : []),
           ].map((v) => (v == null ? '' : String(v)))
         )
       )

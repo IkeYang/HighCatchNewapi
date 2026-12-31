@@ -59,6 +59,7 @@ import { InputDesk } from './InputDesk'
 import { ReplayPanel } from './ReplayPanel'
 import { selectable, type SourceSnapshot } from './types'
 
+const GatewayDesk = lazy(() => import('../gateway'))
 const QualityDesk = lazy(() => import('../quality/QualityDesk'))
 
 export function SourceGroup() {
@@ -97,11 +98,17 @@ export function GroupDesk(props: {
   lab?: boolean
   id: PoolId
   userId: number
-  tab?: 'inputs' | 'replay' | 'allocation' | 'quality'
+  tab?: 'inputs' | 'replay' | 'allocation' | 'quality' | 'monitor' | 'records'
   model?: string
   channel?: number
   navigateTab: (
-    next?: 'inputs' | 'replay' | 'allocation' | 'quality',
+    next?:
+      | 'inputs'
+      | 'replay'
+      | 'allocation'
+      | 'quality'
+      | 'monitor'
+      | 'records',
     model?: string,
     channel?: number
   ) => void
@@ -122,8 +129,11 @@ export function GroupDesk(props: {
   const detail = useQuery({
     queryKey: ['scheduler', props.userId, 'v7', props.id, 'group-desk'],
     queryFn: ({ signal }) => read<Pool>(path, signal),
-    refetchInterval:
-      !props.lab && (tab === 'inputs' || tab === 'allocation') ? 15000 : false,
+    refetchInterval: (query) => {
+      if (props.lab) return false
+      if (tab === 'inputs' || tab === 'allocation') return 15000
+      return query.state.data?.fixed_gateway ? 30000 : false
+    },
     refetchIntervalInBackground: false,
     retry: false,
     meta: { errorToast: false },
@@ -170,6 +180,18 @@ export function GroupDesk(props: {
           initialModel={props.model}
           channel={props.channel}
           disabled={!props.sensitive || detail.isError}
+        />
+      </Suspense>
+    )
+  }
+  if (group?.fixed_gateway) {
+    return (
+      <Suspense fallback={<LoadingState message={t('Loading scheduler...')} />}>
+        <GatewayDesk
+          {...props}
+          group={group}
+          unavailable={detail.isError}
+          reload={() => void detail.refetch()}
         />
       </Suspense>
     )

@@ -1,0 +1,21 @@
+[Unit]
+Description=HighCatch V7 limited local read-only monitor bridge
+Requires=highcatch-v7-monitor.socket
+After=highcatch-v7-monitor.socket
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=6 /run/highcatch-v7/monitor.sock
+User=hcv7lab
+Group=hcv7lab
+Slice=hcv7.slice
+MemoryMax=32M
+TasksMax=6
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=/var/lib/highcatch-v7 /etc/highcatch-v7/private
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+LimitCORE=0

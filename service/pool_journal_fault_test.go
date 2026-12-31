@@ -51,9 +51,15 @@ func TestPoolAllocationStorageInterruption(t *testing.T) {
 		require.NoError(t, err)
 		return seen.Count
 	}
+	// A process can exit before renaming a partly written intent. It was
+	// never dispatched, and must neither enter the ledger nor keep it busy.
+	partial := filepath.Join(j.dir, "interrupted.json.part")
+	require.NoError(t, os.WriteFile(partial, []byte("{"), 0600))
 	require.True(t, j.append(ev))
 	require.True(t, j.flush(t.Context()))
 	require.Equal(t, 1, count())
+	require.Zero(t, j.pending.Load())
+	require.FileExists(t, partial)
 	// Simulate failed disk append using a non-directory parent inside t.TempDir.
 	prior := j.dir
 	j.dir = filepath.Join(prior, "cannot-append")
@@ -68,6 +74,8 @@ func TestPoolAllocationStorageInterruption(t *testing.T) {
 	j.replay(t.Context())
 	require.True(t, j.ready())
 	require.True(t, j.append(ev))
+	// On a new process the queue must be recovered from disk.
+	j.pending.Store(0)
 	// Interrupt the SQLite write after a successful, synced append.
 	require.NoError(t, r.db.Exec("PRAGMA query_only=ON").Error)
 	require.False(t, j.flush(t.Context()))
@@ -91,6 +99,7 @@ func testPoolRecoveryMatrix(t *testing.T, run *poolRuntime) {
 	tx := run.db.Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
+	testGatewayDispatchAttemptResults(t, tx)
 	r := newPoolRuntime(tx)
 	now := run.now()
 	r.now = func() time.Time { return now }

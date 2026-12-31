@@ -38,7 +38,8 @@ import {
 type CardsProps = {
   data: Allocation
   pick: (key: Profile) => void
-  selected: Profile
+  selected: Profile | ''
+  currentCustom?: boolean
   disabled: boolean
 }
 
@@ -110,7 +111,9 @@ export function ProfileCards(props: CardsProps) {
                   {names[profile.name]}
                 </span>
                 {current === profile.name && (
-                  <Badge variant='secondary'>{t('Configured')}</Badge>
+                  <Badge variant='secondary'>
+                    {props.currentCustom ? t('Custom') : t('Configured')}
+                  </Badge>
                 )}
                 <RadioGroupItem
                   className='ml-auto'
@@ -165,7 +168,12 @@ export function ProfileCards(props: CardsProps) {
                       amount(props.data.plan, profile.metrics.cost),
                     ],
                     [t('Projected intelligence'), pct(profile.metrics.q)],
-                    [t('Projected cache hit rate'), pct(profile.metrics.cache)],
+                    [
+                      t('Projected cache hit rate'),
+                      props.data.plan?.warnings.includes('cold_lower_bound')
+                        ? '—'
+                        : pct(profile.metrics.cache),
+                    ],
                   ].map(([label, value]) => (
                     <span key={label} className='flex flex-col gap-1.5'>
                       <span className='text-muted-foreground text-[11px] leading-snug'>

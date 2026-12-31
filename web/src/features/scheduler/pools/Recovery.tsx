@@ -179,7 +179,7 @@ export default function Recovery(props: Panel) {
                 {(technical.soft_admission_percent ?? 100) < 25 ? 3 : 5} ·{' '}
                 {t('Quiet period')} {number(left)} s
               </p>
-              {blocked && (
+              {blocked && !cfg.fixed_gateway && (
                 <ManualProbeButton
                   channelId={entry.channel_id}
                   model={technical.model}
@@ -222,18 +222,36 @@ export default function Recovery(props: Panel) {
           <div className='grid grid-cols-2 gap-3 text-sm'>
             <span>{t('Last check')}</span>
             <span>{clock(lane?.last_quality)} UTC+8</span>
-            <span>{t('Hold until')}</span>
-            <span>{clock(lane?.hold_until)} UTC+8</span>
-            <span>{t('Distinct test sets')}</span>
-            <span>{number(lane?.pass_sets)} / 2</span>
+            {cfg.fixed_gateway ? (
+              <>
+                <span>{t('Short-term protection')}</span>
+                <span>
+                  H ·{' '}
+                  {plan?.short_quality_applied
+                    ? pct(lane?.short_quality?.state?.h)
+                    : t('Waiting for data')}
+                </span>
+              </>
+            ) : (
+              <>
+                <span>{t('Hold until')}</span>
+                <span>{clock(lane?.hold_until)} UTC+8</span>
+                <span>{t('Distinct test sets')}</span>
+                <span>{number(lane?.pass_sets)} / 2</span>
+              </>
+            )}
             <span>{t('Source ID')}</span>
             <span className='break-all'>{word(lane?.source_id)}</span>
           </div>
           <Recheck {...props} entry={entry} />
           <p className='text-muted-foreground text-xs'>
-            {t(
-              'Two failures in three checks start a hold. Two different test sets must pass, with the last pass after the hold.'
-            )}
+            {cfg.fixed_gateway
+              ? t(
+                  'DMIT1 controls retests. Recovery requires clearance and enough independent passing results.'
+                )
+              : t(
+                  'Two failures in three checks start a hold. Two different test sets must pass, with the last pass after the hold.'
+                )}
           </p>
         </Block>
       </div>

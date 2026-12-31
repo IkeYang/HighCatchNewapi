@@ -577,6 +577,7 @@ func TestPoolSourceMatrix(t *testing.T) {
 			testDirectPoolKeys(t, run, db)
 			testOperatingInputs(t, run, db, importedID)
 			testPoolQualityRefresh(t, run, db)
+			testIntakeMatrix(t, run)
 			testBudgetContentionAndLease(t, run, db, importedID)
 		})
 	}

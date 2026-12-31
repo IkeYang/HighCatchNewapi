@@ -127,7 +127,7 @@ export default function Integrations(props: Panel) {
               {links.probes_disabled && (
                 <span>{t('Paid probes are disabled on this instance.')}</span>
               )}
-              {!b.enabled && (
+              {!b.enabled && !links.probes_disabled && (
                 <span>
                   {t(
                     'Budget enforcement is off. The original probe policy remains in effect.'

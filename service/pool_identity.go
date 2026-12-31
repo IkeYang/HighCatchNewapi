@@ -206,6 +206,8 @@ func IsPoolToken(id int) bool {
 	return false
 }
 
+var ErrFixedPlanUnavailable = errors.New("v7_plan_unavailable")
+
 var errPoolIdentity = errors.New("invalid_relay_identity")
 
 func VerifyPoolToken(c *gin.Context, tok *model.Token, claims http.Header) error {
@@ -294,6 +296,24 @@ func poolPayload(c *gin.Context) (text, private, unproven bool) {
 		return false, true, true
 	}
 	root := gjson.ParseBytes(data)
+	if p := poolRequestFor(c); p != nil && p.strict() {
+		if !qualityTurnFieldsUnique(root) {
+			return false, true, true
+		}
+		// No request-level routing controls on ordinary fixed-group keys.
+		// User-supplied tool schemas and metadata are not routing controls.
+		override := false
+		root.ForEach(func(key, _ gjson.Result) bool {
+			switch strings.ToLower(key.String()) {
+			case "group", "token_group", "channel", "channel_id", "pool", "pool_id", "auto_groups", "cross_group_retry":
+				override = true
+			}
+			return !override
+		})
+		if override {
+			return false, true, true
+		}
+	}
 	text = true
 	var walk func(gjson.Result, int)
 	walk = func(node gjson.Result, depth int) {
@@ -356,6 +376,16 @@ func PreparePoolRequest(c *gin.Context, name string) error {
 	}
 	p.model = name
 	p.configVersion = cfg.RoutingVersion
+	if p.strict() {
+		limits, _ := c.Get("token_model_limit")
+		names, _ := limits.(map[string]bool)
+		if !names[name] || cfg.Policy(name) == nil {
+			return errPoolIdentity
+		}
+		if p.mode(cfg) != pools.Active || !autoPlanReady(p.runtime.view.Load(), cfg, name, p.plan(), p.runtime.now()) {
+			return ErrFixedPlanUnavailable
+		}
+	}
 	text, private, unknown := poolPayload(c)
 	p.text = text && !private
 	if private || unknown {
@@ -377,7 +407,7 @@ func poolSelectionFilters(c *gin.Context, name string, filters []dto.ChannelFilt
 	allowed := map[int]bool{}
 	if ok {
 		for id, entry := range p.runtime.view.Load().Catalog {
-			if entry.Enabled && entry.Supported && cfg.Allowed(name, id, false) && (p.owner == 0 || p.owner == id) {
+			if entry.Enabled && entry.Supported && cfg.Allowed(name, id, false) && p.permittedLane(cfg, id, p.owner == id) && (p.owner == 0 || p.owner == id) {
 				allowed[id] = true
 			}
 		}
@@ -396,7 +426,7 @@ func poolChannelAllowed(c *gin.Context, name, group string, ch *model.Channel, o
 	}
 	view := p.runtime.view.Load()
 	entry := view.Catalog[ch.Id]
-	if !entry.Enabled || !entry.Supported || !cfg.Allowed(name, ch.Id, owner) || !slices.Contains(entry.Groups, group) {
+	if !entry.Enabled || !entry.Supported || !cfg.Allowed(name, ch.Id, owner) || !p.permittedLane(cfg, ch.Id, owner) || !slices.Contains(entry.Groups, group) {
 		return false
 	}
 	if p.owner > 0 && p.owner != ch.Id {

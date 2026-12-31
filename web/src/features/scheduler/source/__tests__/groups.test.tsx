@@ -538,3 +538,75 @@ it('distinguishes missing usage from a simulated pick and labels assumed quality
   expect(screen.getByText('Maple')).toBeVisible()
   expect(screen.queryByText('Cedar')).toBeNull()
 })
+
+it('shows the shared snapshot on a fixed gateway without offering a second collector', async () => {
+  const user = userEvent.setup()
+  const retry = vi.fn()
+  const data = {
+    ...operationData(),
+    fixed_gateway: true,
+    model: 'test-1',
+    quality_at: 1730000100,
+  }
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Editor
+          data={data}
+          loading={false}
+          failed={false}
+          change={() => {}}
+          retry={retry}
+          path='/pools/F/inputs'
+          userId={42}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  expect(screen.queryByText(/six-hour account average/)).not.toBeInTheDocument()
+  expect(screen.getByText(/DMIT1/)).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Pull all now' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Start automatic routing' })
+  ).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(retry).toHaveBeenCalledTimes(1)
+  expect(read).not.toHaveBeenCalled()
+})
+
+it('brings an account selected in the gateway to the first editable row without changing other inputs', () => {
+  const { Wrapper } = fixture()
+  const data = operationData()
+  data.fixed_gateway = true
+  data.entries.push({
+    ...data.entries[0],
+    name: 'Other',
+    cost_rate: 0.5,
+    channel_id: 512,
+    credential_revision: 'new',
+  })
+  render(
+    <Editor
+      initialChannel={512}
+      data={data}
+      loading={false}
+      failed={false}
+      change={() => {}}
+      retry={() => {}}
+      path='/pools/F/inputs'
+    />,
+    { wrapper: Wrapper }
+  )
+  const rows = screen.getAllByRole('row')
+  expect(
+    within(rows[1]).getByRole('textbox', { name: 'Purchase rate #512' })
+  ).toBeVisible()
+  expect(
+    within(rows[2]).getByRole('textbox', { name: 'Purchase rate #184' })
+  ).toHaveValue('')
+})

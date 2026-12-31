@@ -1,0 +1,44 @@
+[Unit]
+Description=HighCatch V7 HTTPS API
+After=network-online.target hcv7prod.service
+Wants=network-online.target hcv7prod.service
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+User=hcv7edge
+Group=hcv7edge
+Environment=GOMAXPROCS=2 GOMEMLIMIT=112MiB
+LoadCredential=server.crt:/etc/hcv7prod/server.crt
+LoadCredential=server.key:/etc/hcv7prod/server.key
+ExecStart=/opt/hcv7prod/edge/edge
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=135s
+CPUQuota=35%
+MemoryHigh=160M
+MemoryMax=224M
+MemorySwapMax=0
+TasksMax=32
+LimitCORE=0
+LimitNOFILE=1024
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:13389
+SocketBindAllow=ipv6:tcp:13389
+InaccessiblePaths=/var/lib/hcv7prod /etc/hcv7prod /var/lib/highcatch-v7 /var/lib/new-api-v7
+
+[Install]
+WantedBy=multi-user.target

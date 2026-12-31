@@ -322,13 +322,18 @@ function Execution(
 ) {
   const { t } = useTranslation()
   const { pools, word, pct } = usePoolText()
-  const [mode, setMode] = useState('shadow')
-  const [percent, setPercent] = useState(5)
+  const [mode, setMode] = useState<string>(
+    props.pool.fixed_gateway && props.modelSettings?.mode === 'active'
+      ? 'active'
+      : 'shadow'
+  )
+  const [percent, setPercent] = useState(props.pool.fixed_gateway ? 100 : 5)
   const [allow, setAllow] = useState('')
   const customers = allow.trim() ? allow.trim().split(/\s+/) : []
   const invalid =
     customers.length > 200 || customers.some((s) => !/^[0-9a-f]{64}$/.test(s))
-  const manual = props.pool.pool_id === 'K' && mode === 'active'
+  const manual =
+    !props.pool.fixed_gateway && props.pool.pool_id === 'K' && mode === 'active'
   const ready =
     props.sensitive &&
     !props.disabled &&
@@ -340,9 +345,15 @@ function Execution(
   return (
     <Block
       title={t('Execution mode')}
-      description={t(
-        'Shadow records a comparison without sending an extra request. Rollout uses a stable customer cohort.'
-      )}
+      description={
+        props.pool.fixed_gateway
+          ? t(
+              'Shadow only calculates the plan. Fixed keys can forward requests in active mode with a valid plan.'
+            )
+          : t(
+              'Shadow records a comparison without sending an extra request. Rollout uses a stable customer cohort.'
+            )
+      }
       actions={
         <State value={props.pool.effective_modes[props.model] ?? 'off'} />
       }
@@ -357,7 +368,7 @@ function Execution(
           }))}
           onChange={setMode}
         />
-        {mode === 'active' && (
+        {mode === 'active' && !props.pool.fixed_gateway && (
           <div className='w-40'>
             <Numeric
               label={t('Rollout (%)')}
@@ -380,11 +391,16 @@ function Execution(
             props.confirm({
               title: t('Change execution mode'),
               sensitive: true,
-              danger: mode === 'active',
+              danger: props.pool.fixed_gateway || mode === 'active',
               detail: [
                 pools[props.pool.pool_id],
                 props.model,
                 word(mode),
+                props.pool.fixed_gateway && mode === 'shadow'
+                  ? t(
+                      'Fixed keys will stop routing this model. They cannot fall back to native routing.'
+                    )
+                  : '',
                 mode === 'active' ? pct(percent) : '',
                 manual ? `${t('Customers')} · ${customers.length}` : '',
               ]

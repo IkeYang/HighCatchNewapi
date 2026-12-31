@@ -61,9 +61,15 @@ type StatusFilter = 'valid' | 'alerts' | 'review' | 'running' | 'attention'
 type Selection = 'costs' | { id: string; kind: ProbeKind }
 
 export default function Monitor(props: {
+  group?: Reading[]
+  initialUpstream?: number
+  groupAsOf?: number
+  refreshGroup?: () => void
   userId: number
   replay?: MonitorReplay
 }) {
+  const { t } = useTranslation()
+  const [global, setGlobal] = useState(false)
   const query = useMonitorData<MonitorSummary>(props.userId, '/summary')
   const [reloading, setReloading] = useState(false)
   if (query.isPending || reloading) return <LoadingState />
@@ -72,19 +78,74 @@ export default function Monitor(props: {
       <MonitorError error={query.error} retry={() => void query.refetch()} />
     )
   }
+  let data = query.data
+  if (props.group && !global) {
+    // Only the gateway directory has both credential revisions and the
+    // binding interval. A missing probe must not hide a fault or an alert.
+    const scores = [
+      ...new Map(
+        props.group.map((row) => [
+          JSON.stringify([row.channel_id, row.actual_model]),
+          row,
+        ])
+      ).values(),
+    ]
+    data = {
+      ...data,
+      as_of: props.groupAsOf
+        ? new Date(props.groupAsOf).toISOString()
+        : data.as_of,
+      scores,
+      channels: new Set(scores.map((s) => s.channel_id)).size,
+      combinations: scores.length,
+      open_alerts: scores.filter((s) => s.alert || s.mode === 'alert').length,
+      in_progress: scores.filter((s) => s.active).length,
+    }
+  }
   return (
-    <Snapshot
-      userId={props.userId}
-      replay={props.replay}
-      data={query.data}
-      busy={query.isFetching}
-      refresh={() => void query.refetch()}
-      onRevision={() => {
-        // Unmount the stale table, dialog and image until both reads agree.
-        setReloading(true)
-        void query.refetch().finally(() => setReloading(false))
-      }}
-    />
+    <>
+      {props.group && (
+        <div className='mb-3 flex flex-wrap items-center gap-2'>
+          <Button
+            size='sm'
+            variant={global ? 'outline' : 'default'}
+            aria-pressed={!global}
+            onClick={() => setGlobal(false)}
+          >
+            {t('Bound accounts in this model')}
+          </Button>
+          <Button
+            size='sm'
+            variant={global ? 'default' : 'outline'}
+            aria-pressed={global}
+            onClick={() => setGlobal(true)}
+          >
+            {t('All monitored channels')}
+          </Button>
+          <span className='text-muted-foreground text-xs'>
+            {t('Monitoring costs cover all channels.')}
+          </span>
+        </div>
+      )}
+      <Snapshot
+        key={JSON.stringify([global, props.initialUpstream])}
+        initialUpstream={!global ? props.initialUpstream : undefined}
+        userId={props.userId}
+        replay={props.replay}
+        data={data}
+        busy={query.isFetching}
+        refresh={() => {
+          props.refreshGroup?.()
+          void query.refetch()
+        }}
+        onRevision={() => {
+          // Unmount the stale table, dialog and image until both reads agree.
+          props.refreshGroup?.()
+          setReloading(true)
+          void query.refetch().finally(() => setReloading(false))
+        }}
+      />
+    </>
   )
 }
 
@@ -173,6 +234,7 @@ function Conclusion(props: {
 }
 
 function Snapshot(props: {
+  initialUpstream?: number
   userId: number
   replay?: MonitorReplay
   data: MonitorSummary
@@ -187,7 +249,9 @@ function Snapshot(props: {
   const now = useSnapshotTime(data)
   const [selected, select] = useState<Selection>()
   const [page, setPage] = useState(0)
-  const [upstream, setUpstream] = useState('*')
+  const [upstream, setUpstream] = useState(
+    props.initialUpstream ? String(props.initialUpstream) : '*'
+  )
   const [model, setModel] = useState('*')
   const [filter, setFilter] = useState<StatusFilter>()
   function toggle(next: StatusFilter) {

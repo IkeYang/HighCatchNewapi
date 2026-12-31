@@ -527,7 +527,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 
 func TokenAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		original := c.GetHeader("Authorization")
 		claims := service.TakeSubHeaders(c.Request.Header)
+		reserved := claims != nil
+		for k := range c.Request.Trailer {
+			reserved = reserved || service.IsSubHeader(k)
+		}
 		service.StripSubHeaders(c.Request.Trailer)
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
@@ -622,6 +627,10 @@ func TokenAuth() func(c *gin.Context) {
 		userCache.WriteContext(c)
 
 		userGroup := userCache.Group
+		if !service.ValidGatewayBearer(c, token, userCache.Role, userGroup, parts, original, reserved) {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenInvalid), types.ErrorCodeAccessDenied)
+			return
+		}
 		tokenGroup := token.Group
 		if tokenGroup != "" {
 			// check common.UserUsableGroups[userGroup]

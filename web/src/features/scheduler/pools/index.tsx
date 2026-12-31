@@ -95,16 +95,24 @@ export function PoolPage(props: Desk) {
   const [window, setWindow] = useState('60m')
   const [action, setAction] = useState<Action>()
   const data = detail.data
-  const models = [
-    ...new Set([
-      ...(data?.catalog ?? []).flatMap((e) => e.models),
-      ...Object.keys(data?.models ?? {}),
-    ]),
-  ].sort()
-  const model =
-    props.route.model ?? Object.keys(data?.models ?? {})[0] ?? models[0] ?? ''
+  const models = data?.fixed_gateway
+    ? (data.gateway_models ?? [])
+    : [
+        ...new Set([
+          ...(data?.catalog ?? []).flatMap((e) => e.models),
+          ...Object.keys(data?.models ?? {}),
+        ]),
+      ].sort()
+  const initial = data?.fixed_gateway
+    ? models[0]
+    : Object.keys(data?.models ?? {})[0]
+  const requested = props.route.model
+  const outsideScope = Boolean(
+    data?.fixed_gateway && requested && !models.includes(requested)
+  )
+  const model = outsideScope ? '' : (requested ?? initial ?? models[0] ?? '')
   const entries = (data?.catalog ?? []).filter((e) => e.models.includes(model))
-  const missing = Boolean(data && model && entries.length === 0)
+  const missing = outsideScope || Boolean(data && model && entries.length === 0)
   const stats = usePoolQuery<Summary>(
     props,
     `/pools/${id}/summary?model=${encodeURIComponent(model)}&window=${window}`,
@@ -141,9 +149,13 @@ export function PoolPage(props: Desk) {
       detail: [
         pools[id],
         model,
-        t(
-          'Return to the original scheduler. Keep identity checks, drains and history.'
-        ),
+        data?.fixed_gateway
+          ? t(
+              'Fixed keys will stop routing this model. They cannot fall back to native routing.'
+            )
+          : t(
+              'Return to the original scheduler. Keep identity checks, drains and history.'
+            ),
       ].join(' · '),
       url: `/pools/${id}/mode`,
       body: { base_version: data?.version, model, mode: 'off', rollout_bp: 0 },
@@ -285,7 +297,7 @@ export function PoolPage(props: Desk) {
               {missing && (
                 <Alert variant='destructive'>
                   <AlertDescription>
-                    {model} ·{' '}
+                    {requested ?? model} ·{' '}
                     {t('Model unavailable. Choose a model in this pool.')}
                   </AlertDescription>
                 </Alert>
@@ -296,16 +308,24 @@ export function PoolPage(props: Desk) {
                 (active && current === 'off')) && (
                 <Alert>
                   <AlertDescription>
-                    {t(
-                      'New selection is inactive. Check the original engine, global stop and ledger.'
-                    )}
+                    {data.fixed_gateway
+                      ? t(
+                          'Routing is inactive. Check evidence, enabled scope, leader and ledger.'
+                        )
+                      : t(
+                          'New selection is inactive. Check the original engine, global stop and ledger.'
+                        )}
                   </AlertDescription>
                 </Alert>
               )}
               {plan && plan.valid_until <= Date.now() / 1000 && (
                 <Alert variant='destructive'>
                   <AlertDescription>
-                    {t('Plan expired. Eligible backups take priority.')}
+                    {data.fixed_gateway
+                      ? t(
+                          'Plan expired. Fixed keys require a valid active plan.'
+                        )
+                      : t('Plan expired. Eligible backups take priority.')}
                   </AlertDescription>
                 </Alert>
               )}

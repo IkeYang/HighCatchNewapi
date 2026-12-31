@@ -118,6 +118,7 @@ func testRollingPlanTraffic(t *testing.T, run *poolRuntime) {
 	defer tx.Rollback()
 	r := newPoolRuntime(tx)
 	r.operational = false
+	r.requireActive = true
 	r.view.Store(run.view.Load())
 	cfg := pools.Empty(pools.Rapid)
 	now := run.now().Truncate(time.Minute).Add(13*time.Second + 17*time.Millisecond)

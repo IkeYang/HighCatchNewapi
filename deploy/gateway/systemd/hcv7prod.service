@@ -1,0 +1,65 @@
+[Unit]
+Description=HighCatch V7 gateway and private New API console
+After=network-online.target hcv7proxy.socket
+Wants=network-online.target hcv7proxy.socket
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+User=hcv7prod
+Group=hcv7prod
+WorkingDirectory=/var/lib/hcv7prod
+EnvironmentFile=/etc/hcv7prod/runtime
+Environment=PORT=19207 BIND_ADDRESS=127.0.0.1 DEFAULT_LANGUAGE=zh-CN
+Environment=SQLITE_PATH=/var/lib/hcv7prod/gateway.sqlite?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)
+Environment=SQLITE_MAX_OPEN_CONNS=5 SQLITE_BUSY_TIMEOUT_MS=3500
+Environment=CHANNEL_SCHEDULER_STATE_PATH=/var/lib/hcv7prod/channel-scheduler.json
+Environment=UPSTREAM_QUARANTINE_STATE_PATH=/var/lib/hcv7prod/quarantine.json
+Environment=HC_V7_JOURNAL=/var/lib/hcv7prod/journal
+Environment=HC_V7_DISABLE_PROBES=true HC_V7_OPERATIONS=true HC_V7_DIRECT_GROUP_KEYS=true HC_V7_REQUIRE_ACTIVE=true
+Environment=HC_V7_SHORT_QUALITY_POOLS=R,F,K HC_V7_QUALITY_MIGRATION_POOLS=R,F,K
+Environment=QUALITY_REPLAY_PATH=/var/lib/hcv7-feed/gateway.json
+Environment=QUALITY_GATEWAY_ARCHIVE_PATH=/var/lib/hcv7prod/legacy.json
+Environment=QUALITY_MONITOR_SOCKET=/run/hcv7proxy/monitor.sock
+Environment=QUALITY_PRESSURE_PATH=/var/lib/hcv7prod/pressure
+Environment=MEMORY_CACHE_ENABLED=true SYNC_FREQUENCY=60
+Environment=GOMAXPROCS=2 GOMEMLIMIT=850MiB TRUSTED_PROXIES=none GIN_MODE=release
+Environment=PASSWORD_LOGIN_ENCRYPTION_ENABLED=true
+Environment=GLOBAL_API_RATE_LIMIT=900 GLOBAL_WEB_RATE_LIMIT=900
+Environment=SHUTDOWN_TIMEOUT_SECONDS=120
+ExecStart=/opt/hcv7prod/current/highcatch --log-dir=
+Restart=on-failure
+RestartSec=25
+TimeoutStopSec=135
+CPUQuota=140%
+CPUWeight=65
+IOWeight=60
+MemoryHigh=1200M
+MemoryMax=1536M
+MemorySwapMax=0
+TasksMax=72
+LimitNOFILE=4096
+LimitCORE=0
+UMask=0077
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=150
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:19207
+ReadWritePaths=/var/lib/hcv7prod
+ReadOnlyPaths=/var/lib/hcv7-feed
+InaccessiblePaths=/etc/hcv7prod /etc/highcatch-v7/private /var/lib/highcatch-v7 /var/lib/new-api-v7
+
+[Install]
+WantedBy=multi-user.target

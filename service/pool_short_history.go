@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -18,6 +19,7 @@ import (
 )
 
 type historyWindow struct {
+	Cohort      bool      `json:"monitor_cohort,omitempty"`
 	Model       string    `json:"model"`
 	From        time.Time `json:"from"`
 	To          time.Time `json:"to"`
@@ -60,22 +62,23 @@ type historyMeta struct {
 	Accounts     []historyAccount `json:"accounts"`
 }
 type frozenQuality struct {
-	meta        historyMeta
-	actor       int
-	pool, model string
-	generation  int64
-	expires     time.Time
-	current     pools.ShortPolicy
-	lines       []qualityBinding
-	probes      [][]qualityProbe
-	times       []int64
-	plans       []*pools.Snapshot
-	estimate    *pools.Snapshot
-	dispatches  []poolEvent
-	moves       []qualityMove
-	counts      *shortTrafficCounts
-	faults      []shortFault
-	bytes       int
+	requireRecorded bool
+	meta            historyMeta
+	actor           int
+	pool, model     string
+	generation      int64
+	expires         time.Time
+	current         pools.ShortPolicy
+	lines           []qualityBinding
+	probes          [][]qualityProbe
+	times           []int64
+	plans           []*pools.Snapshot
+	estimate        *pools.Snapshot
+	dispatches      []poolEvent
+	moves           []qualityMove
+	counts          *shortTrafficCounts
+	faults          []shortFault
+	bytes           int
 }
 type qualityCache struct {
 	snapshot atomic.Pointer[qualityFile]
@@ -188,19 +191,20 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 		if err := db.ScanRows(snapshots, &row); err != nil {
 			return err
 		}
-		var plan pools.Snapshot
-		if common.UnmarshalJsonStr(row.Document, &plan) != nil || plan.Pool != d.pool || plan.Model != d.model || plan.AsOf != row.Stamp || plan.ID == "" || plan.ID != row.PlanID || plan.Version != row.Version || plan.Mapping == "" || plan.Digest == "" || plan.Generation != 0 && plan.Generation != d.generation {
+		var record planRecord
+		err := common.UnmarshalJsonStr(row.Document, &record)
+		plan := record.Snapshot
+		plan.Inputs = record.Context
+		if err != nil || plan.Pool != d.pool || plan.Model != d.model || plan.AsOf != row.Stamp || plan.AsOfMS != 0 && plan.AsOfMS/1000 != row.Stamp || plan.ID == "" || plan.ID != row.PlanID || plan.Version != row.Version || plan.Mapping == "" || plan.Digest == "" || plan.Generation != 0 && plan.Generation != d.generation {
 			d.gap("historical_mapping_missing")
 			continue
 		}
-		if plan.ValidUntil*1000 <= start || plan.AsOf*1000 >= end {
+		if plan.ValidUntil*1000 <= start || planTimeMS(&plan) >= end {
 			continue
 		}
-		d.bytes += len(row.Document) * 2
-		if d.bytes > 64<<20 {
-			return errors.New("quality_window_too_large")
+		if err := d.retainPlan(&plan); err != nil {
+			return err
 		}
-		d.plans = append(d.plans, &plan)
 		plans[plan.ID] = &plan
 	}
 	if err := snapshots.Err(); err != nil {
@@ -251,7 +255,7 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 			continue
 		}
 		plan := plans[e.PlanID]
-		if plan == nil || plan.ID != rec.PlanID || plan.Version != e.Version || e.Stamp < plan.AsOf*1000 || e.Stamp >= plan.ValidUntil*1000 || e.DispatchID == "" || !slices.ContainsFunc(plan.Lanes, func(l pools.Lane) bool {
+		if plan == nil || plan.ID != rec.PlanID || plan.Version != e.Version || e.Stamp < planTimeMS(plan) || e.Stamp >= plan.ValidUntil*1000 || e.DispatchID == "" || !slices.ContainsFunc(plan.Lanes, func(l pools.Lane) bool {
 			return l.ID == e.ChannelID && l.Revision == e.Revision && l.Actual == e.Actual && l.Share > 0
 		}) {
 			d.gap("missing_dispatch")
@@ -347,8 +351,8 @@ func (d *frozenQuality) timeline() error {
 		}
 	}
 	for j, p := range d.plans {
-		add(p.AsOf * 1000)
-		if j+1 == len(d.plans) || d.plans[j+1].AsOf > p.ValidUntil {
+		add(planTimeMS(p))
+		if j+1 == len(d.plans) || planTimeMS(d.plans[j+1]) > p.ValidUntil*1000 {
 			add(p.ValidUntil * 1000)
 		}
 	}
@@ -369,12 +373,12 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 	now := r.now()
 	meta := historyMeta{ID: uuid.NewString(), From: query.From.UnixMilli(), To: query.To.UnixMilli(), Version: cfg.Version, Gaps: []string{}, Accounts: []historyAccount{}}
 	if cfg.Binding == nil || query.Model == "" || len(query.Model) > 128 || query.Model == "*" || query.From.IsZero() || query.To.IsZero() || meta.From <= 0 || meta.To <= meta.From || meta.To-meta.From > 7*86400000 ||
-		query.Synthetic && query.Estimate || query.Archive && (!common.QualityLab || query.Synthetic || query.Estimate) {
+		query.Cohort && (query.Synthetic || query.Archive || common.QualityLab) || query.Synthetic && query.Estimate || query.Archive && (qualityArchivePath() == "" || query.Synthetic || query.Estimate) {
 		return meta, errors.New("invalid_window")
 	}
 	if query.LocateProbe != "" {
 		probe, err := uuid.Parse(query.LocateProbe)
-		if !common.QualityLab || query.Synthetic || query.Estimate || query.Archive || err != nil ||
+		if query.Synthetic || query.Estimate || query.Archive || err != nil ||
 			probe.Version() != 4 || probe.Variant() != uuid.RFC4122 || probe.String() != query.LocateProbe {
 			return meta, errors.New("invalid_window")
 		}
@@ -383,7 +387,7 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 	if err != nil {
 		return meta, err
 	}
-	if !poolModelAllowed(token, query.Model) {
+	if !r.canReplayModel(token, query.Model, query.Archive) {
 		return meta, errors.New("model_not_authorized")
 	}
 	d := &frozenQuality{meta: meta, pool: cfg.ID, model: query.Model, actor: actor, current: cfg.ShortFor(query.Model), generation: cfg.Binding.Generation, expires: now.Add(20 * time.Minute)}
@@ -395,18 +399,30 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 		var f *qualityFile
 		var source string
 		if query.Archive {
-			f, source = readQualityFile(ctx, now, &r.replays.archive, os.Getenv("QUALITY_ARCHIVE_PATH"), 2)
+			f, source = readQualityFile(ctx, now, &r.replays.archive, qualityArchivePath(), 2)
 		} else if path := os.Getenv("QUALITY_REPLAY_PATH"); path != "" {
 			d.meta.DualCadence = true
-			f, source = readQualityFile(ctx, now, &r.replays.replay, path, replaySchema)
+			if query.Cohort {
+				raw, code := readQualityFile(ctx, now, &r.replays.replay, path, replaySchema)
+				source = code
+				if raw != nil {
+					f, err = raw.researchCohort(now.UnixMilli())
+					if err != nil {
+						return meta, err
+					}
+				}
+			} else {
+				f, source = r.readEvidence(ctx, now, v)
+			}
 		} else {
-			f, source = readQualityHistory(ctx, now, &r.replays.snapshot)
+			f, source = r.readEvidence(ctx, now, v)
 		}
 		if err := ctx.Err(); err != nil {
 			return meta, err
 		}
 		d.meta.Source = source
 		if f != nil {
+			d.requireRecorded = f.strictTime && !query.Estimate
 			d.meta.Synced, d.meta.Duplicates, d.meta.Unmapped = f.Synced, f.Duplicates, f.Unmapped
 			if !query.Archive && f.Synced < now.Add(-qualityFreshness).UnixMilli() {
 				d.gap("stale_snapshot")
@@ -475,7 +491,7 @@ func (r *poolRuntime) freezeQuality(ctx context.Context, actor int, v *poolView,
 // both records on the same active binding. Never infer a link from a displayed
 // alias, a channel number or a partial match, or reduce the set of lanes.
 func (d *frozenQuality) locateMonitorProbe(probe string) *monitorLocation {
-	if d.meta.Source != "monitor" || slices.Contains(d.meta.Gaps, "stale_snapshot") {
+	if d.meta.Source != "monitor" && d.meta.Source != "dmit_v2" || slices.Contains(d.meta.Gaps, "stale_snapshot") {
 		return nil
 	}
 	found, confirmed := -1, -1
@@ -505,3 +521,88 @@ func (d *frozenQuality) locateMonitorProbe(probe string) *monitorLocation {
 }
 
 const qualityFreshness = 8 * time.Minute
+
+func (r *poolRuntime) canReplayModel(token *model.Token, name string, archive bool) bool {
+	if r.requireActive && archive {
+		return token != nil && qualityArchivePath() != "" && (name == "lab-1" || name == "lab-2")
+	}
+	return poolModelAllowed(token, name)
+}
+
+func qualityArchivePath() string {
+	if common.QualityLab {
+		return os.Getenv("QUALITY_ARCHIVE_PATH")
+	}
+	return os.Getenv("QUALITY_GATEWAY_ARCHIVE_PATH")
+}
+
+// Legacy snapshots only had seconds. Never make a new snapshot visible
+// earlier than its original millisecond within that second.
+func planTimeMS(p *pools.Snapshot) int64 {
+	if p.AsOfMS != 0 {
+		return p.AsOfMS
+	}
+	return p.AsOf * 1000
+}
+
+// Each published plan retains its own millisecond, ID, version, rules, price
+// and expiry. Only immutable solver inputs may be shared between adjacent
+// publications. Remove diagnostics and per-probe times that cannot participate
+// in projection: those events come from the independently indexed timeline.
+func (d *frozenQuality) retainPlan(p *pools.Snapshot) error {
+	var prev *pools.Snapshot
+	if n := len(d.plans); n > 0 {
+		prev = d.plans[n-1]
+	}
+	p.Warnings = nil
+	p.RevenueSource, p.Tariff, p.Unit, p.Scope = "", "", "", ""
+	if prev != nil && reflect.DeepEqual(prev.Inputs, p.Inputs) {
+		p.Inputs = prev.Inputs
+	} else if p.Inputs != nil {
+		d.bytes += 256 + len(p.Inputs.Admission)*56
+		if j := p.Inputs.Joint; j != nil {
+			for _, peer := range j.Peers {
+				d.bytes += 512 + len(peer.Lanes)*384
+			}
+		}
+	}
+	d.bytes += 1024 + len(p.ID) + len(p.Pool) + len(p.Model) + len(p.Digest) + len(p.Mapping) + len(p.Profile) + len(p.Status) + len(p.PricingBasis) + len(p.Rules.Limits.Caps)*8
+	for i := range p.Lanes {
+		l := &p.Lanes[i]
+		l.LastQuality, l.QualityUntil, l.ValidUntil, l.CacheUntil, l.CostUntil, l.HoldUntil = 0, 0, 0, 0, 0, 0
+		l.CostStatus, l.TestSet, l.Round = "", "", ""
+		l.TechnicalN, l.PassSets, l.QualityN, l.MaturityN = 0, 0, 0, 0
+		l.Bound = nil
+		if l.Short != nil {
+			l.Short = &pools.ShortWeight{Base: l.Short.Base}
+		}
+	}
+	if prev != nil && reflect.DeepEqual(prev.Lanes, p.Lanes) {
+		p.Lanes = prev.Lanes
+	} else {
+		for _, l := range p.Lanes {
+			d.bytes += 608 + len(l.Role) + len(l.Source) + len(l.Actual) + len(l.Revision) + len(l.QualitySource) + len(l.CacheSource) + len(l.Quality) + len(l.Reason)
+		}
+	}
+	if x := p.Plan; x != nil {
+		// Shares and protected bases are stored per lane. Only these three
+		// result fields are consumed by SharesFor and ProjectQuality.
+		p.Plan = &pools.Result{Basis: x.Basis, CachePlan: x.CachePlan, Projected: x.Projected}
+		if x.Basis != nil {
+			x.Basis.Blocked = nil
+		}
+		if prev != nil && reflect.DeepEqual(prev.Plan, p.Plan) {
+			p.Plan = prev.Plan
+		} else {
+			d.bytes += 640
+			if b := x.Basis; b != nil {
+				d.bytes += 16 * (len(b.Quality) + len(b.Calibrated) + len(b.Economy))
+			}
+		}
+	}
+	if d.bytes > 64<<20 {
+		return errors.New("quality_window_too_large")
+	}
+	d.plans = append(d.plans, p)
+	return nil
+}

@@ -43,6 +43,33 @@ const bindingSchema = z.object({
 
 export function Binding(props: Panel) {
   const { t } = useTranslation()
+  if (!props.pool.fixed_gateway) return <StationBinding {...props} />
+  const { binding, token_valid } = props.pool
+  return (
+    <Block
+      title={t('Internal routing token')}
+      description={
+        binding
+          ? `${binding.hc_group} · #${binding.sub_group_id}`
+          : t('Not configured')
+      }
+      actions={
+        <span className={token_valid ? 'text-sm' : 'text-destructive text-sm'}>
+          {token_valid ? t('Token bound') : t('Token missing')}
+        </span>
+      }
+    >
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'This token only guards the pool. Use a separate fixed-group key for API requests.'
+        )}
+      </p>
+    </Block>
+  )
+}
+
+function StationBinding(props: Panel) {
+  const { t } = useTranslation()
   const { pools } = usePoolText()
   const [open, setOpen] = useState(false)
   const cfg = props.pool

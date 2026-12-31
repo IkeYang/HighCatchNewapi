@@ -21,8 +21,16 @@ var poolOrigin = http.NewCrossOriginProtection()
 // one or consume a relay/lease slot. A slow summary cannot block a replay.
 var poolReportSlot = make(chan struct{}, 1)
 var poolReplaySlot = make(chan struct{}, 1)
+var poolPreviewSlot = make(chan struct{}, 1)
 
 func runPoolReport(c *gin.Context, slot chan struct{}, run func(context.Context) (any, error)) {
+	if path := os.Getenv("QUALITY_PRESSURE_PATH"); path != "" && (service.FixedGateway() || common.QualityLab) {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			c.Header("Retry-After", "60")
+			poolResponse(c, nil, &service.PoolAPIError{Status: http.StatusTooManyRequests, Code: "report_busy"})
+			return
+		}
+	}
 	select {
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
@@ -111,31 +119,31 @@ func PoolAdmin(action string) gin.HandlerFunc {
 			return
 		}
 		if action == "simulate" || action == "validate" {
-			data, err := service.PoolPreview(c.Request.Context(), id, action, body)
-			poolResponse(c, data, err)
+			runPoolReport(c, poolPreviewSlot, func(ctx context.Context) (any, error) {
+				return service.PoolPreview(ctx, id, action, body)
+			})
 			return
 		}
 		if action == "short-history" || action == "short-replay" {
-			if common.QualityLab && os.Getenv("QUALITY_PRESSURE_PATH") != "" {
-				if _, err := os.Stat(os.Getenv("QUALITY_PRESSURE_PATH")); !os.IsNotExist(err) {
-					c.Header("Retry-After", "60")
-					poolResponse(c, nil, &service.PoolAPIError{Status: http.StatusTooManyRequests, Code: "report_busy"})
-					return
-				}
-			}
 			runPoolReport(c, poolReplaySlot, func(ctx context.Context) (any, error) {
 				return service.PoolShortAction(ctx, c.GetInt("id"), id, action, body)
 			})
 			return
 		}
 		if action == "short-preview" {
-			data, err := service.PoolShortAction(c.Request.Context(), c.GetInt("id"), id, action, body)
-			poolResponse(c, data, err)
+			runPoolReport(c, poolPreviewSlot, func(ctx context.Context) (any, error) {
+				return service.PoolShortAction(ctx, c.GetInt("id"), id, action, body)
+			})
 			return
 		}
 		channel, _ := strconv.Atoi(c.Param("id"))
 		if len(c.Request.Header.Values("Idempotency-Key")) != 1 {
 			poolResponse(c, nil, errors.New("idempotency_key_required"))
+			return
+		}
+		if action == "accounts" {
+			data, err := service.PoolIntakeWrite(c.Request.Context(), c.GetInt("id"), c.GetHeader("Idempotency-Key"), body)
+			poolResponse(c, data, err)
 			return
 		}
 		data, err := service.PoolWrite(c.Request.Context(), c.GetInt("id"), action, id, channel, c.GetHeader("Idempotency-Key"), body)

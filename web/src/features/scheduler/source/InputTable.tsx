@@ -37,6 +37,7 @@ import {
 } from './operating'
 
 type Props = {
+  channel?: number
   data: InputData
   edits: Edits
   locked: boolean
@@ -60,6 +61,10 @@ export function InputTable(props: Props) {
   }
   const origins: Record<string, string> = {
     supplier_api: t('Supplier API'),
+    dmit_key_rate: `DMIT1 · ${t('Effective rate')}`,
+    dmit_window: t('Rolling quality during monitoring breaks'),
+    dmit_dual: `DMIT1 · ${t('Valid dual results')}`,
+    cold_lower_bound: t('No matching usage'),
     native_manual: t('Native override'),
     manual_rate: t('Group default'),
     manual: t('Group default'),
@@ -78,7 +83,9 @@ export function InputTable(props: Props) {
     const valid = validValue(raw, field === 'cost_rate')
     const effective = row[field]
     const automatic = effective == null ? '' : String(effective)
-    let hint = origins[sourceFor(row, field)] ?? t('API unavailable')
+    let hint =
+      origins[sourceFor(row, field)] ??
+      (props.data.fixed_gateway ? t('Waiting for data') : t('API unavailable'))
     let placeholder = automatic || t('Enter manually')
     let missing = effective == null
     if (all && field !== 'cost_rate') {
@@ -136,6 +143,8 @@ export function InputTable(props: Props) {
   }
   const sorted = [...props.data.entries].sort(
     (a, b) =>
+      Number(b.channel_id === props.channel) -
+        Number(a.channel_id === props.channel) ||
       Number(a.cost_rate != null) - Number(b.cost_rate != null) ||
       a.channel_id - b.channel_id
   )
@@ -203,6 +212,9 @@ export function InputTable(props: Props) {
     <StaticDataTable
       columns={columns}
       data={sorted}
+      getRowClassName={(r) =>
+        r.channel_id === props.channel ? 'bg-accent' : undefined
+      }
       getRowKey={(r) => r.channel_id}
     />
   )

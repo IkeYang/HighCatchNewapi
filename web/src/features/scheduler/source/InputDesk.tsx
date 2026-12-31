@@ -51,6 +51,9 @@ import {
 import { QualityRefreshControl } from './QualityRefreshControl'
 
 type DeskProps = {
+  initialModel?: string
+  initialChannel?: number
+  selectModel?: (model: string) => void
   id: PoolId
   userId: number
   version: number
@@ -59,7 +62,7 @@ type DeskProps = {
 
 export function InputDesk(props: DeskProps) {
   const { t } = useTranslation()
-  const [name, setName] = useState('*')
+  const [name, setName] = useState(props.initialModel ?? '*')
   const path = `/pools/${props.id}/inputs`
   const q = useQuery({
     queryKey: [
@@ -94,10 +97,14 @@ export function InputDesk(props: DeskProps) {
     <Editor
       key={props.id + name}
       data={q.data}
+      initialChannel={props.initialChannel}
       userId={props.userId}
       loading={q.isFetching}
       failed={q.isError}
-      change={setName}
+      change={(value) => {
+        if (props.selectModel && value !== '*') props.selectModel(value)
+        setName(value)
+      }}
       retry={() => {
         void q.refetch()
         props.onStatus()
@@ -108,6 +115,7 @@ export function InputDesk(props: DeskProps) {
 }
 
 type EditorProps = {
+  initialChannel?: number
   data: InputData
   userId?: number
   loading: boolean
@@ -133,6 +141,7 @@ export function Editor(props: EditorProps) {
   const invalid = errors || !validValue(raw, true)
   const busy = Boolean(action)
   const scope = data.model === '*' ? t('All models') : data.model
+  const idleLabel = data.fixed_gateway ? t('Stopped') : t('Original scheduler')
   const total = data.model === '*' ? data.models.length : 1
   const needs = data.entries.filter((r) => r.cost_rate == null).length
   const sources = {
@@ -162,7 +171,9 @@ export function Editor(props: EditorProps) {
       stop = kind === 'stop'
     const titles = {
       save: t('Save inputs'),
-      start: t('Save and start'),
+      start: data.fixed_gateway
+        ? t('Start automatic routing')
+        : t('Save and start'),
       stop: t('Stop automatic routing'),
     }
     let detail = t(
@@ -176,6 +187,16 @@ export function Editor(props: EditorProps) {
     if (stop) {
       detail = t(
         'Return this scope to the original route and keep saved inputs.'
+      )
+    }
+    if (data.fixed_gateway && start) {
+      detail = t(
+        'Start only this model after its protected plan passes validation.'
+      )
+    }
+    if (data.fixed_gateway && stop) {
+      detail = t(
+        'Fixed keys will stop forwarding in this scope until routing resumes.'
       )
     }
     setAction({
@@ -238,8 +259,14 @@ export function Editor(props: EditorProps) {
             {number(data.entries.length)}
           </strong>
           <span className='text-muted-foreground text-xs'>
-            {t('Missing rates')} · {number(needs)}　{t('SUB usage')} ·{' '}
-            {clock(data.sub_at)}
+            {t('Missing rates')} · {number(needs)}　
+            {data.fixed_gateway ? (
+              t('Measured in V7')
+            ) : (
+              <>
+                {t('SUB usage')} · {clock(data.sub_at)}
+              </>
+            )}
           </span>
         </div>
         <div className='flex flex-col items-start gap-1.5'>
@@ -251,7 +278,7 @@ export function Editor(props: EditorProps) {
               {number(data.active_models)} / {number(total)}
             </strong>
             <Badge variant={data.active_models ? 'default' : 'secondary'}>
-              {data.armed_models ? t('Automatic') : t('Original scheduler')}
+              {data.armed_models ? t('Automatic') : idleLabel}
             </Badge>
           </div>
           <span className='text-muted-foreground text-xs'>
@@ -301,12 +328,16 @@ export function Editor(props: EditorProps) {
             )}
           </span>
           <span>
-            {t(
-              'Automatic cache uses a one-hour account average; intelligence uses a six-hour account average.'
-            )}
+            {data.fixed_gateway
+              ? t(
+                  'DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.'
+                )
+              : t(
+                  'Automatic cache uses a one-hour account average; intelligence uses a six-hour account average.'
+                )}
           </span>
         </div>
-        {props.userId != null && (
+        {props.userId != null && !data.fixed_gateway && (
           <QualityRefreshControl userId={props.userId} />
         )}
         {pending && (
@@ -320,6 +351,7 @@ export function Editor(props: EditorProps) {
           </Alert>
         )}
         <InputTable
+          channel={props.initialChannel}
           data={data}
           edits={edits}
           edit={edit}
@@ -368,11 +400,24 @@ export function Editor(props: EditorProps) {
             </Button>
             <Button
               size='sm'
-              disabled={!data.online || pending || busy || invalid || !total}
+              disabled={
+                !data.online ||
+                pending ||
+                busy ||
+                invalid ||
+                !total ||
+                (data.fixed_gateway &&
+                  (data.model === '*' ||
+                    dirty ||
+                    !data.ready_models ||
+                    !!data.active_models))
+              }
               onClick={() => confirm('start')}
             >
               <CirclePlay />
-              {t('Save and start')}
+              {data.fixed_gateway
+                ? t('Start automatic routing')
+                : t('Save and start')}
             </Button>
           </div>
         </div>

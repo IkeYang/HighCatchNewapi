@@ -62,7 +62,11 @@ func Distribute() func(c *gin.Context) {
 			return
 		}
 		if poolErr := service.PreparePoolRequest(c, modelRequest.Model); poolErr != nil {
-			abortWithOpenAiMessage(c, http.StatusConflict, poolErr.Error(), types.ErrorCodeInvalidRequest)
+			status := http.StatusConflict
+			if poolErr == service.ErrFixedPlanUnavailable {
+				status = http.StatusServiceUnavailable
+			}
+			abortWithOpenAiMessage(c, status, poolErr.Error(), types.ErrorCodeInvalidRequest)
 			return
 		}
 		_, pinned, _ := constraints.ResolvedPin()

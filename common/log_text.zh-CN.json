@@ -1,4 +1,6 @@
 {
+  "V7 account synchronisation deferred": "V7 账号同步暂缓，将在新名单到达时重试",
+  "V7 channel cache refresh deferred": "V7 渠道缓存刷新暂缓，等待下一次同步",
   "%d quota points": "%d 点额度",
   "%s after refresh: %s": "%s（刷新凭证后重试）: %s",
   "%s failed: %s": "%s 构建失败，%s",

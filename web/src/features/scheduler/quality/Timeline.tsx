@@ -35,6 +35,7 @@ import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartTooltipContent } from '@/components/ui/chart'
 import { Slider } from '@/components/ui/slider'
 
+import { Playback } from '../gateway/Playback'
 import { Block, Pick } from '../pools/Fields'
 import { Events } from './Events'
 import { Rounds } from './Rounds'
@@ -50,7 +51,7 @@ import {
   points,
   type Metric,
 } from './series'
-import type { Replay, Snapshot } from './types'
+import type { Replay, Snapshot, PlanReference } from './types'
 import { useText } from './use-text'
 
 type Props = {
@@ -60,6 +61,8 @@ type Props = {
   focus: string
   example: boolean
   onHighlight?: (id: string) => void
+  initialIndex?: number
+  onPlan?: (plan: PlanReference) => void
 }
 
 export const Timeline = memo(function Timeline(props: Props) {
@@ -67,6 +70,9 @@ export const Timeline = memo(function Timeline(props: Props) {
   const { clock, number, decimal, describe, pct } = useText(props.zone)
   const rows = props.result.rows
   const [cursor, setCursor] = useState(() => {
+    if (props.initialIndex != null && props.initialIndex >= 0) {
+      return props.initialIndex
+    }
     const round = props.data.location
     if (!round || round.id !== props.focus) return 0
     return Math.max(
@@ -176,6 +182,7 @@ export const Timeline = memo(function Timeline(props: Props) {
         }
         actions={
           <div className='flex max-w-full flex-wrap items-center gap-2'>
+            <Playback total={rows.length} index={index} seek={setCursor} />
             {canZoom && (
               <Button
                 variant={detail ? 'secondary' : 'outline'}
@@ -477,6 +484,18 @@ export const Timeline = memo(function Timeline(props: Props) {
           <span className='mr-auto tabular-nums' aria-live='polite'>
             #{number(index + 1)} · {clock(rows[index].at)}
           </span>
+          {props.onPlan && rows[index].plan_id && (
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => {
+                const r = rows[index]
+                if (r.plan_id) props.onPlan?.({ id: r.plan_id, at: r.at })
+              }}
+            >
+              {t('Open this dispatch plan')}
+            </Button>
+          )}
           <Button
             size='icon-sm'
             variant='ghost'

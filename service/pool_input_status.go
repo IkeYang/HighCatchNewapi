@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 )
 
@@ -33,6 +34,7 @@ type operationEntry struct {
 	Share         float64           `json:"share"`
 }
 type operationInfo struct {
+	Fixed          bool             `json:"fixed_gateway,omitempty"`
 	ID             string           `json:"pool_id"`
 	Version        int64            `json:"version"`
 	Scope          string           `json:"model"`
@@ -58,7 +60,7 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 	if name == "" {
 		name = "*"
 	}
-	out := operationInfo{ID: cfg.ID, Version: cfg.Version, Scope: name, Pending: []string{}, Unroutable: []string{}, Entries: []operationEntry{}, Models: []string{}}
+	out := operationInfo{Fixed: r.requireActive, ID: cfg.ID, Version: cfg.Version, Scope: name, Pending: []string{}, Unroutable: []string{}, Entries: []operationEntry{}, Models: []string{}}
 	if !r.operational {
 		return out, errors.New("inputs_disabled")
 	}
@@ -72,13 +74,16 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 	}
 	info := r.poolInfo(v, cfg.ID, false)
 	out.Engine = info.Engine
-	out.Operational = info.TokenOK && info.Leader && info.Ready && !info.Stop && info.Trusted
+	out.Operational = info.TokenOK && info.Leader && info.Ready && !info.Stop && (info.Trusted || r.requireActive && r.directKeys && r.operational && len(r.secret) >= 32)
 	out.SubRate, out.RevenueSource, _ = op.income(cfg.Binding.Group, now.Unix())
 	out.ManualRate = op.manual.SubRate
 	if out.SubRate != nil {
 		out.Income = common.GetPointer(math.Floor(*out.SubRate*200000+1e-8) / 1e6)
 	}
 	out.SubUpdated, out.QualityUpdated = op.group.AsOf, op.qualityAsOf
+	if f := r.plans.Load().quality(); f != nil && f.strictTime {
+		out.QualityUpdated = f.Synced / 1000
+	}
 	entries := map[int]*operationEntry{}
 	for _, c := range poolEntries(v, cfg.ID) {
 		if !c.Enabled || !c.Supported || c.Multi || c.Revision == "" {
@@ -103,7 +108,20 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 			e.Rate, e.RateSource, e.RateExpiry = knownRate(ch, now.Unix())
 		}
 	}
+	var licensed *model.Token
+	if r.requireActive {
+		licensed, err = poolBindingToken(r.db, *cfg.Binding, now.Unix())
+		if err != nil {
+			return out, err
+		}
+		if name != "*" && !poolModelAllowed(licensed, name) {
+			return out, errors.New("model_not_authorized")
+		}
+	}
 	for key, mc := range cfg.Models {
+		if licensed != nil && !poolModelAllowed(licensed, key) {
+			continue
+		}
 		if mc.Current != nil && mc.Current.Strategy == "auto" {
 			out.Models = append(out.Models, key)
 		}
@@ -122,6 +140,9 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 			out.Active++
 		}
 		ready := autoPlanReady(v, cfg, key, p, now)
+		if r.requireActive && info.Effective[key] != pools.Active {
+			ready = ready && p.ShortApplied && r.usesShort(cfg, key)
+		}
 		if ready {
 			out.Ready++
 		} else if !slices.ContainsFunc(mc.Current.Members, func(m pools.Member) bool { return entries[m.ID] != nil && op.available[m.ID][key] }) {
@@ -148,18 +169,22 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 				}
 				if lane.Q != nil && lane.QualityUntil > now.Unix() {
 					e.QualityCount++
-					if name == "*" && (e.Q == nil || lane.QualitySource == "manual") {
+					if name == "*" && r.requireActive {
+						foldMeasurement(&e.Q, &e.QualitySource, e.QualityCount, lane.Q, lane.QualitySource)
+					} else if name == "*" && (e.Q == nil || lane.QualitySource == "manual") {
 						e.Q, e.QualitySource = lane.Q, lane.QualitySource
 					}
 				}
 				if lane.Cache != nil && (lane.CacheUntil == 0 || lane.CacheUntil > now.Unix()) {
 					e.Cached++
-					if name == "*" && (e.Cache == nil || lane.CacheSource == "manual") {
+					if name == "*" && r.requireActive {
+						foldMeasurement(&e.Cache, &e.CacheSource, e.Cached, lane.Cache, lane.CacheSource)
+					} else if name == "*" && (e.Cache == nil || lane.CacheSource == "manual") {
 						e.Cache, e.CacheSource = lane.Cache, lane.CacheSource
 					}
 				}
 				good := lane.Reason == "eligible" || lane.Reason == "zero_target" || lane.Share > 0
-				if good && lane.Cost != nil && lane.Q != nil && lane.Cache != nil && lane.ValidUntil > now.Unix() {
+				if good && lane.Cost != nil && lane.Q != nil && lane.HasCacheBound() && lane.ValidUntil > now.Unix() {
 					e.Ready++
 				}
 				if ready && lane.Share > 0 {
@@ -176,7 +201,7 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 					}
 					if p.PricingBasis == rateUnit && lane.Cost != nil && lane.CostUntil > now.Unix() {
 						e.Rate = common.GetPointer(float64(*lane.Cost) / 1e6)
-						e.RateSource = lane.CostStatus
+						e.RateSource, e.RateExpiry = lane.CostStatus, lane.CostUntil
 					}
 				}
 			}
@@ -185,6 +210,14 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 	for _, row := range entries {
 		if row.Models == 0 {
 			continue
+		}
+		if name == "*" && r.requireActive {
+			if row.Cached != row.Models {
+				row.Cache, row.CacheSource = nil, ""
+			}
+			if row.QualityCount != row.Models {
+				row.Q, row.QualitySource = nil, ""
+			}
 		}
 		if row.Saved.Cost != nil {
 			row.Rate, row.RateSource, row.RateExpiry = row.Saved.Cost, "manual_rate", 0
@@ -213,4 +246,16 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 	}
 	slices.SortFunc(out.Entries, func(a, b operationEntry) int { return a.ID - b.ID })
 	return out, nil
+}
+
+// An all-model cell may display a common measurement only if both the value
+// and its source agree for every participating model.
+func foldMeasurement(value **float64, source *string, count int, next *float64, label string) {
+	if count == 1 {
+		*value, *source = next, label
+		return
+	}
+	if *value == nil || next == nil || **value != *next || *source != label {
+		*value, *source = nil, ""
+	}
 }

@@ -15,11 +15,16 @@ import (
 
 type poolKey struct{ pool, model string }
 type poolData struct {
-	ops     *operatingInputs
-	facts   map[string][]pools.Event
-	traffic []poolEvent
-	planned *planTraffic
-	now     time.Time
+	licensed    map[string]bool
+	quality     *qualityFile
+	ops         *operatingInputs
+	facts       map[string][]pools.Event
+	traffic     []poolEvent
+	report      *poolReport
+	measure     map[int]pools.CatalogEntry
+	measureFrom time.Time
+	planned     *planTraffic
+	now         time.Time
 }
 type poolVolume struct {
 	Accepted  int64 `json:"accepted"`
@@ -29,6 +34,7 @@ type poolVolume struct {
 	Cached    int64 `json:"cache_read_tokens"`
 }
 type laneVolume struct {
+	Latency *int64 `json:"latency_p95_ms"`
 	poolVolume
 	First         int64    `json:"first"`
 	Actual        int64    `json:"attempts"`
@@ -42,6 +48,7 @@ type laneVolume struct {
 	Last          int64    `json:"last_dispatch"`
 }
 type poolStats struct {
+	Measurements map[int]*laneMeasurements `json:"measurements,omitempty"`
 	poolVolume
 	Scope          string              `json:"scope"`
 	Window         string              `json:"window"`
@@ -104,6 +111,18 @@ func (r *poolRuntime) dataset(tx *gorm.DB, id, name string, start, now time.Time
 			return nil, err
 		}
 		d.ops = op
+		if r.requireActive {
+			// Keep previously imported, inactive policies in storage. They
+			// must not consume joint demand or produce new live plan records
+			// outside this gateway's exact model allow-list.
+			d.licensed = map[string]bool{}
+			if b := r.view.Load().Configs[id].Binding; b != nil {
+				tok, err := poolBindingToken(tx, *b, now.Unix())
+				if err == nil && tok.ModelLimitsEnabled {
+					d.licensed = tok.GetModelLimitsMap()
+				}
+			}
+		}
 	}
 	from := start.Unix()
 	// A dashboard report needs rollups and settlement lines, never the
@@ -148,6 +167,14 @@ func (r *poolRuntime) dataset(tx *gorm.DB, id, name string, start, now time.Time
 			return nil, err
 		}
 		d.planned = traffic
+		return d, nil
+	}
+	if r.requireActive && id != "" {
+		var last model.PoolRecord
+		if err := tx.Select("id").Order("id DESC").Limit(1).Find(&last).Error; err != nil {
+			return nil, err
+		}
+		d.report = &poolReport{db: tx, high: last.ID, pool: id, model: name, from: start.UnixMilli(), to: now.UnixMilli()}
 		return d, nil
 	}
 	kinds := []string{"final", "outcome", "dispatch"}
@@ -319,11 +346,34 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 		}
 	}
 	var times, ttft []int64
-	users := map[string][]pools.Exposure{}
+	byLane := map[int][]int64{}
+	type exposureCount struct {
+		total int64
+		weak  [4]int64
+	}
+	users := map[string]exposureCount{}
 	firstByRequest := map[string]int{}
-	for _, e := range d.traffic {
+	var lastMS int64
+	if d.measure != nil && name != "" && from.Equal(d.measureFrom) && until.Equal(d.now) {
+		out.Measurements = make(map[int]*laneMeasurements)
+	}
+	for e, readErr := range d.events(name, from, until) {
+		if readErr != nil {
+			return out, readErr
+		}
 		if e.PoolID != cfg.ID || name != "" && e.Model != name || e.Stamp < from.UnixMilli() || e.Stamp >= until.UnixMilli() {
 			continue
+		}
+		if out.Measurements != nil {
+			entry, ok := d.measure[e.ChannelID]
+			if ok && e.Revision != "" && e.Revision == entry.Revision && e.Actual == entry.Actual(name) {
+				m := out.Measurements[e.ChannelID]
+				if m == nil {
+					m = &laneMeasurements{}
+					out.Measurements[e.ChannelID] = m
+				}
+				m.observe(e)
+			}
 		}
 		lane := out.channel(e.ChannelID)
 		switch e.Phase {
@@ -345,7 +395,14 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 				out.MissingCost++
 			}
 			if e.Exposure != nil {
-				users[e.Customer] = append(users[e.Customer], *e.Exposure)
+				counter := users[e.Customer]
+				counter.total++
+				for i, q := range [...]float64{95, 97, 98, 99} {
+					if e.Exposure.Unknown || e.Exposure.Q < q {
+						counter.weak[i]++
+					}
+				}
+				users[e.Customer] = counter
 			}
 			out.Reasons[e.Decision]++
 			out.Loss, err = pools.AddMoney(out.Loss, e.EstimatedLoss)
@@ -363,7 +420,10 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 				out.Interruptions++
 			}
 		case "final":
-			out.Last, out.LastRoute, out.LastAt = e.Decision, e.ChannelID, e.Stamp/1000
+			if e.Stamp >= lastMS {
+				lastMS = e.Stamp
+				out.Last, out.LastRoute, out.LastAt = e.Decision, e.ChannelID, e.Stamp/1000
+			}
 			out.Other[e.Outcome]++
 			if e.Attempt == 0 {
 				out.Unrouted++
@@ -374,13 +434,16 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 			}
 			if e.Latency >= 0 {
 				times = append(times, e.Latency)
+				byLane[e.ChannelID] = append(byLane[e.ChannelID], e.Latency)
 			}
 			if e.TTFT > 0 {
 				ttft = append(ttft, e.TTFT)
 			}
 			out.HC.add(e)
 			lane.add(e)
-			if id := firstByRequest[e.RequestID]; id != 0 && id != e.ChannelID && judged(e.Outcome) {
+			id := firstByRequest[e.RequestID]
+			delete(firstByRequest, e.RequestID)
+			if id != 0 && id != e.ChannelID && judged(e.Outcome) {
 				lane.Accepted--
 				out.channel(id).Accepted++
 			}
@@ -426,16 +489,8 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 		}
 	}
 	out.Customers = len(users)
-	for _, history := range users {
-		var weak [4]int64
-		for _, e := range history {
-			for i, q := range []float64{95, 97, 98, 99} {
-				if e.Unknown || e.Q < q {
-					weak[i]++
-				}
-			}
-		}
-		percent := pct(weak[3], int64(len(history)))
+	for _, counter := range users {
+		percent := pct(counter.weak[3], counter.total)
 		if out.Worst == nil || *percent > *out.Worst {
 			out.Worst = percent
 		}
@@ -444,8 +499,8 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 			limits = plan.Rules.Limits
 		}
 		if cfg.ID == pools.Official {
-			for i, n := range weak {
-				if float64(n)*100 > limits.Caps[i]*float64(len(history))+1e-8 {
+			for i, n := range counter.weak {
+				if float64(n)*100 > limits.Caps[i]*float64(counter.total)+1e-8 {
 					out.Over++
 					break
 				}
@@ -460,6 +515,9 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 	out.Controllable = pct(out.First, out.HC.Accepted)
 	out.Unknown = pct(out.MissingCost, out.Attempts)
 	out.Latency = p95(times)
+	for id, list := range byLane {
+		out.channel(id).Latency = p95(list)
+	}
 	out.TTFT = p95(ttft)
 	if out.HC.Delivered > 0 {
 		out.AvgAttempts = common.GetPointer(float64(out.Attempts) / float64(out.HC.Delivered))
@@ -478,6 +536,13 @@ func (d *poolData) stats(cfg pools.Config, name string, from, until time.Time, p
 		}
 		out.Margin = &margin
 		out.MarginPct = pct(margin, net)
+	}
+	for _, m := range out.Measurements {
+		m.FirstShare = pct(m.First, out.First)
+		m.Success = pct(m.ok, m.judged)
+		m.Cache = pct(m.cached, m.input)
+		m.Latency = p95(m.latencies)
+		m.latencies = nil
 	}
 	for id, l := range out.FirstByChannel {
 		l.FirstShare = pct(l.First, out.First)

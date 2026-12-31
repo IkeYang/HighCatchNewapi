@@ -45,6 +45,7 @@ import {
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { MoveToQuarantineDialog } from '@/features/quarantine/components/move-to-quarantine-dialog'
+import { useStatus } from '@/hooks/use-status'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -74,6 +75,7 @@ const PoolWorkbench = lazy(() => import('./pools'))
 
 export function Scheduler() {
   const search = Route.useSearch()
+  const { status } = useStatus()
   const navigate = useNavigate()
   const views = new Set([
     'overview',
@@ -123,9 +125,11 @@ export function Scheduler() {
   const selectedMode = draftMode ?? snapshot?.mode ?? 'observe'
   const modes: SchedulerMode[] = ['observe', 'auto', 'manual']
   const modeDescriptions: Record<SchedulerMode, string> = {
-    observe: t(
-      'Observation records actual outcomes while native routing remains in control.'
-    ),
+    observe: status?.v7_readiness
+      ? t('Observation disables new dispatch for every fixed-group key.')
+      : t(
+          'Observation records actual outcomes while native routing remains in control.'
+        ),
     auto: t(
       'Automatic mode keeps healthy sessions, checks capacity, then selects the lowest eligible procurement rate.'
     ),
@@ -422,20 +426,26 @@ export function Scheduler() {
                         mutation.mutateAsync({ high_cache_pool: highCachePool })
                       }
                     />
-                    <ProbeModelSettings
-                      models={
-                        snapshot.probe_policy?.models ??
-                        snapshot.config?.probe_models ??
-                        snapshot.probe_models ?? ['gpt-6-astra']
-                      }
-                      userId={user?.id}
-                      disabled={
-                        !canOperate || mutation.isPending || query.isError
-                      }
-                      onSave={(models) =>
-                        mutation.mutateAsync({ probe_models: models })
-                      }
-                    />
+                    {status?.scheduler_probes_disabled ? (
+                      <p className='text-muted-foreground text-sm'>
+                        {t('Paid probes are disabled on this instance.')}
+                      </p>
+                    ) : (
+                      <ProbeModelSettings
+                        models={
+                          snapshot.probe_policy?.models ??
+                          snapshot.config?.probe_models ??
+                          snapshot.probe_models ?? ['gpt-6-astra']
+                        }
+                        userId={user?.id}
+                        disabled={
+                          !canOperate || mutation.isPending || query.isError
+                        }
+                        onSave={(models) =>
+                          mutation.mutateAsync({ probe_models: models })
+                        }
+                      />
+                    )}
                   </CollapsibleContent>
                 </Collapsible>
                 <SchedulerSummary summary={snapshot.summary} />

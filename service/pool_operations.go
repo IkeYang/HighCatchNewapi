@@ -167,6 +167,9 @@ func (r *poolRuntime) prepareChange(ctx context.Context, v *poolView, cfg pools.
 	if action == "publish" && (plan.Digest != cmd.Digest || plan.Status == "failed") {
 		return nil, nil, poolConflict("preview_stale", cfg.Version)
 	}
+	if r.requireActive && active && (p.Strategy != "auto" || !r.shortQuality[cfg.ID] || !plan.ShortApplied || slices.Contains(plan.Warnings, "paused_rescue")) {
+		return nil, nil, poolConflict("active_plan_infeasible", cfg.Version)
+	}
 	if active && (plan.Plan == nil || plan.ValidUntil <= r.now().Unix() || p.Strategy == "fixed" && plan.Plan.Shortfall > 0) {
 		return nil, nil, poolConflict("active_plan_infeasible", cfg.Version)
 	}
@@ -175,8 +178,9 @@ func (r *poolRuntime) prepareChange(ctx context.Context, v *poolView, cfg pools.
 
 var hexCustomer = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, action string, id int, cmd PoolCommand, p *pools.Policy, raw []byte, actor int) (any, error) {
+func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, action string, id int, cmd PoolCommand, p *pools.Policy, raw []byte, actor int, stage *shortImpact) (any, error) {
 	mc := cfg.Models[cmd.Model]
+	previousProfile := mc.Profile
 	now := r.now().Unix()
 	if mc.Mode.Mode == "" {
 		mc.Mode.Mode = pools.Off
@@ -203,8 +207,12 @@ func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, ac
 		if err := r.bind(tx, v, cfg, b); err != nil {
 			return nil, err
 		}
+	case "quality-mappings":
+		if err := r.changeMappings(tx, v, cfg, raw, actor); err != nil {
+			return nil, err
+		}
 	case "short-policy":
-		if err := r.setShort(tx, v, cfg, cmd, raw, actor); err != nil {
+		if err := r.setShort(tx, v, cfg, cmd, raw, actor, stage); err != nil {
 			return nil, err
 		}
 	case "profile":
@@ -257,7 +265,7 @@ func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, ac
 			if _, exists := cfg.Models[cmd.Model]; !exists {
 				return nil, errors.New("model_not_configured")
 			}
-			mc.Mode = pools.Mode{Mode: cmd.Mode, RolloutBP: cmd.BP, Allow: cmd.Allow}
+			mc.Mode = pools.Mode{Mode: cmd.Mode, RolloutBP: cmd.BP, Allow: cmd.Allow, OnEvidence: r.requireActive && cmd.Mode == pools.Active}
 			if cmd.Mode != pools.Active {
 				mc.RolloutBP = 0
 				mc.Allow = nil
@@ -281,6 +289,9 @@ func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, ac
 			delete(cfg.Drains[cmd.Model], id)
 		}
 	case "quality-rechecks":
+		if r.requireActive || SchedulerProbesDisabled() {
+			return nil, errQualityRefreshDisabled
+		}
 		entry := v.Catalog[cmd.Channel]
 		if cfg.Binding == nil || cmd.Channel <= 0 || entry.Revision != cmd.Revision || cmd.Revision == "" || !slices.Contains(entry.Groups, cfg.Binding.Group) || !slices.ContainsFunc(entry.Models, func(name string) bool { return entry.Actual(name) == cmd.Actual }) || !pools.ValidID(cmd.Round) || !pools.ValidID(cmd.Set) || len(cmd.Set) > 96 {
 			return nil, errors.New("invalid_quality_target")
@@ -296,7 +307,7 @@ func (r *poolRuntime) changePool(tx *gorm.DB, v *poolView, cfg *pools.Config, ac
 	default:
 		return nil, errors.New("unknown_operation")
 	}
-	configOnly := action == "short-policy" && (cmd.Operation == "draft" || !r.shortQuality[cfg.ID])
+	configOnly := action == "short-policy" && (cmd.Operation == "draft" || !r.shortQuality[cfg.ID] && cfg.Profile == v.Configs[cfg.ID].Profile && cfg.Models[cmd.Model].Profile == previousProfile)
 	if !configOnly && action != "draft" && action != "quality-rechecks" && action != "acknowledge" {
 		cfg.RoutingVersion = version
 	}
@@ -417,6 +428,9 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 		}
 	}
 	if action == "profile" {
+		if r.requireActive {
+			return nil, errors.New("use_combined_policy")
+		}
 		if err := r.validateProfile(v, cfg, cmd, body); err != nil {
 			return nil, err
 		}
@@ -426,13 +440,25 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 		return nil, err
 	}
 	var output any
+	var staged *shortImpact
+	var finalView *poolView
+	var finalPlans *poolPlanSet
+	if r.requireActive && action == "short-policy" && cmd.Operation != "draft" {
+		// Serialize only publication, never individual dispatches. A failure
+		// on any model, audit or operation insert rolls back the entire edit.
+		r.publication.Lock()
+		defer r.publication.Unlock()
+		r.refresh.Lock()
+		defer r.refresh.Unlock()
+		staged = &shortImpact{}
+	}
 	err = r.transaction(func(tx *gorm.DB) error {
 		locked, err := readPoolControls(tx)
 		if err != nil {
 			return err
 		}
 		live := r.view.Load()
-		locked.Catalog, locked.Markers = live.Catalog, live.Markers
+		locked.Catalog, locked.Markers, locked.equivalent = live.Catalog, live.Markers, live.equivalent
 		cfg := locked.Configs[id]
 		ver := cfg.Version
 		if id == "" {
@@ -448,7 +474,12 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 		audit := map[string]any{"actor_id": actor, "action": action, "reason": cmd.Reason, "base_version": ver}
 		if id != "" {
 			audit["before"] = poolHash(v.Configs[id])
-			output, err = r.changePool(tx, locked, &cfg, action, channel, cmd, p, body, actor)
+			output, err = r.changePool(tx, locked, &cfg, action, channel, cmd, p, body, actor, staged)
+			if err == nil && staged != nil {
+				finalPlans, err = r.stagePolicyPlans(tx, locked, cfg, staged)
+				locked.Configs[id] = cfg
+				finalView = locked
+			}
 			audit["after"] = poolHash(cfg)
 			audit["admission"] = cmd.Admission
 			audit["mode"] = cmd.Mode
@@ -464,6 +495,8 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 			if action == "short-policy" && err == nil {
 				audit["operation"] = cmd.Operation
 				audit["input_digest"] = cmd.Digest
+				audit["previous_profile"] = v.Configs[id].SelectedProfile(cmd.Model)
+				audit["profile"] = cfg.SelectedProfile(cmd.Model)
 				audit["previous_short_policy"] = v.Configs[id].ShortFor(cmd.Model)
 				audit["short_policy"] = cfg.ShortFor(cmd.Model)
 				audit["routing_version"] = cfg.RoutingVersion
@@ -503,6 +536,14 @@ func PoolWrite(ctx context.Context, actor int, action, id string, channel int, k
 	})
 	if err != nil {
 		return nil, err
+	}
+	if staged != nil {
+		// Readers check routing versions across both immutable snapshots.
+		// No DB lookup or interval with the old policy on a new plan.
+		r.plans.Store(finalPlans)
+		r.view.Store(finalView)
+		r.signal()
+		return output, nil
 	}
 	if err := r.reload(); err != nil {
 		r.storageFault.Store(true)

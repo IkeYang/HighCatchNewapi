@@ -1,0 +1,36 @@
+[Unit]
+Description=HighCatch V7 approved read from the upstream monitor registry
+[Service]
+# The fixed launcher drops to the registry UID before starting Node.
+# No external sockets or client-supplied arguments.
+LoadCredential=registry.key:/var/lib/tr-upstream/config/registry.key
+LoadCredential=policy.json:/etc/hcv7share/policy.json
+ExecStart=/usr/bin/python3 -IB /opt/hcv7share/current/reader.py
+RuntimeMaxSec=9
+CPUQuota=35%
+MemoryMax=112M
+TasksMax=16
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=/var/lib/tr-upstream/config /etc/hcv7share
+BindReadOnlyPaths=/var/lib/tr-upstream/state:/run/hcv7registry
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+TimeoutStopSec=2
+MemorySwapMax=0
+Nice=15
+IOWeight=10
+LimitCORE=0
+UMask=0077
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

@@ -2,7 +2,6 @@ package service
 
 import (
 	"errors"
-	"os"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -97,7 +96,7 @@ func (r *poolRuntime) reserve(tx *gorm.DB, kind string, id int, revision string,
 		return model.PoolProbe{}, errors.New("invalid_amount")
 	}
 	row := model.PoolProbe{ID: uuid.NewString(), Day: b.Day, Kind: kind, ChannelID: id, Revision: revision, Currency: b.Currency, State: "reserved", Upper: upper, Stamp: now.Unix(), Expires: now.Add(90 * time.Second).Unix()}
-	if !b.Enabled || upper > b.Available || b.Over && kind != "recovery" || os.Getenv("HC_V7_DISABLE_PROBES") == "true" || r.probesPaused(id, kind) {
+	if !b.Enabled || upper > b.Available || b.Over && kind != "recovery" || SchedulerProbesDisabled() || r.probesPaused(id, kind) {
 		row.State = "deferred_budget"
 	}
 	return row, tx.Create(&row).Error
@@ -181,7 +180,7 @@ func ReserveNativeProbe(c *gin.Context, id int, kind string) (func(), error) {
 	if r == nil {
 		return noop, nil
 	}
-	if os.Getenv("HC_V7_DISABLE_PROBES") == "true" || !r.leader() {
+	if SchedulerProbesDisabled() || !r.leader() {
 		return noop, ErrProbeDeferred
 	}
 	v := r.view.Load()

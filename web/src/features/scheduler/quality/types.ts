@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-import type { PoolId } from '../pools/types'
+import type { PoolId, Rules } from '../pools/types'
+
+export type TrialRules = { rules: Rules; rules_scope: 'group' | 'model' }
 
 const smoothing = z
   .number()
@@ -118,6 +120,7 @@ export type State = {
   s?: number
   c?: number
   h?: number
+  held_h?: number
   fast: number
   bad: number
   good: number
@@ -143,12 +146,20 @@ export type Lane = {
   fingerprint?: boolean
   base?: number
   planned?: number
+  cost_rate?: number
+  cache_pct?: number
+  candidate_base?: number
   sent: number
   total: number
   current: State
   adjusted: State
 }
+export type PlanReference = { id: string; at: number }
 export type Round = {
+  plan_at_ms?: number
+  routing_version?: number
+  profile?: string
+  plan_id?: string
   at: number
   lanes: Lane[]
 }
@@ -184,6 +195,7 @@ export type Replay = {
   gaps: string[]
 }
 export type Range = {
+  monitor_cohort?: boolean
   locate_probe?: string
   model: string
   from: string

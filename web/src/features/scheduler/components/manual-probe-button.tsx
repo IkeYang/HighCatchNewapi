@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { useStatus } from '@/hooks/use-status'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { requestChannelProbe } from '../api'
@@ -39,6 +40,7 @@ export function ManualProbeButton(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const { status } = useStatus()
   const mutationKey = [
     'scheduler',
     'manual-probe',
@@ -54,6 +56,13 @@ export function ManualProbeButton(props: {
     onSuccess: () => client.invalidateQueries({ queryKey: ['scheduler'] }),
     meta: { errorToast: false },
   })
+  if (status?.scheduler_probes_disabled) {
+    return (
+      <p className='text-muted-foreground text-xs'>
+        {t('Paid probes are disabled on this instance.')}
+      </p>
+    )
+  }
   const unselected = props.state.recovery_reason === 'probe_model_not_selected'
   const queued = props.state.recovery_reason === 'manual_probe_requested'
   const running = props.state.recovery_probe_in_flight === true

@@ -35,7 +35,7 @@ export const Route = createFileRoute('/_authenticated/pools/$pool')({
   validateSearch: (
     search: Record<string, unknown>
   ): {
-    tab?: 'inputs' | 'replay' | 'allocation' | 'quality'
+    tab?: 'inputs' | 'replay' | 'allocation' | 'quality' | 'monitor' | 'records'
     model?: string
     channel?: number
   } => ({
@@ -50,6 +50,8 @@ export const Route = createFileRoute('/_authenticated/pools/$pool')({
         ? search.model
         : undefined,
     tab:
+      search.tab === 'monitor' ||
+      search.tab === 'records' ||
       search.tab === 'inputs' ||
       search.tab === 'replay' ||
       search.tab === 'quality' ||

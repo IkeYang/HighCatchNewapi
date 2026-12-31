@@ -23,6 +23,21 @@ import i18next from 'i18next'
 export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 
 const serverErrorMessageKeys = {
+  quality_window_too_large: 'Too many records. Select a shorter time range.',
+  report_window_too_large: 'Too many records. Select a shorter time range.',
+  report_busy: 'Reports are busy. Retry later.',
+  report_timeout: 'The report timed out. Select a shorter time range.',
+  intake_changed: 'The roster changed. Reopen this account.',
+  monitor_revision: 'The roster changed. Reopen this account.',
+  intake_shared_channel:
+    'Another mapping still uses this V7 channel. Review it before removal.',
+  policy_review_required:
+    'Review the draft or manual allocation for this model first.',
+  model_not_authorized: 'The group key does not cover every selected model.',
+  active_plan_infeasible:
+    'This change cannot preserve active routing or a confirmed pause.',
+  preview_stale:
+    'Configuration changed or the preview expired. Reload and compare before retrying.',
   TELEGRAM_OAUTH_NOT_CONFIGURED:
     'Telegram OAuth is not configured or enabled. Please contact your administrator.',
   TELEGRAM_OAUTH_CONFLICT:

@@ -1,0 +1,13 @@
+[Unit]
+Description=HighCatch V7 approved account inbox (local only)
+[Socket]
+ListenStream=/run/hcv7sync/enrol.sock
+SocketUser=hcv7prod
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=1
+Backlog=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

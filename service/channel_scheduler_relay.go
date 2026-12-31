@@ -953,7 +953,7 @@ func selectScheduledRequestChannel(c *gin.Context, retry *RetryParam) (*model.Ch
 	if !state.highCacheDecided {
 		state.highCacheDecided = true
 		active := false
-		if p != nil && p.initial && p.text {
+		if p != nil && p.initial && (p.text || p.strict()) {
 			if cfg, ok := p.current(); ok && p.mode(cfg) == "active" {
 				plan := p.plan()
 				active = plan != nil && plan.Version == cfg.RoutingVersion

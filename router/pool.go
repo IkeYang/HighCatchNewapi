@@ -15,9 +15,13 @@ func registerPoolRoutes(api, admin *gin.RouterGroup) {
 	const base = root + "/pools/:pool"
 	read, operate, sensitive := authz.ChannelRead, authz.ChannelOperate, authz.ChannelSensitiveWrite
 	for _, route := range []permissionRoute{
+		{http.MethodGet, root + "/accounts", sensitive, controller.PoolAdmin("accounts")},
+		{http.MethodPut, root + "/accounts", sensitive, controller.PoolAdmin("accounts")},
 		{http.MethodGet, root + "/pools", read, controller.PoolAdmin("pools")},
 		{http.MethodGet, base, read, controller.PoolAdmin("pool")},
 		{http.MethodGet, base + "/inputs", sensitive, controller.PoolAdmin("inputs")},
+		{http.MethodGet, base + "/quality/mappings", sensitive, controller.PoolAdmin("quality-directory")},
+		{http.MethodPut, base + "/quality/mappings", sensitive, controller.PoolAdmin("quality-mappings")},
 		{http.MethodGet, base + "/quality/config", read, controller.PoolAdmin("short-config")},
 		{http.MethodPost, base + "/quality/history", read, controller.PoolAdmin("short-history")},
 		{http.MethodPost, base + "/quality/replay", read, controller.PoolAdmin("short-replay")},

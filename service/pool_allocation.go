@@ -141,7 +141,9 @@ func projectProfile(p *pools.Snapshot, name string) profilePreview {
 		return item
 	}
 	shares := p.Plan.Basis.SharesFor(name)
-	if p.ShortApplied {
+	if p.ShortApplied && p.Profile == name && p.Plan.Profile == name {
+		shares = slices.Clone(p.Plan.Shares)
+	} else if p.ShortApplied {
 		h := make([]float64, len(p.Lanes))
 		for i, l := range p.Lanes {
 			h[i] = 100
@@ -200,7 +202,38 @@ func (r *poolRuntime) allocation(v *poolView, cfg pools.Config, name, window str
 	}
 	out.Updating = out.Sample == nil
 	for _, profile := range []string{pools.Conservative, pools.Balanced, pools.Aggressive, pools.Original} {
-		out.Profiles = append(out.Profiles, projectProfile(out.Sample, profile))
+		sample := out.Sample
+		if r.requireActive && sample != nil && sample.Plan != nil && sample.Plan.Basis != nil {
+			preset, _ := pools.ShortPreset(cfg.ID, profile)
+			trial := cfg
+			mc := cfg.Models[name]
+			mc.Short = &preset
+			trial.Models = map[string]pools.ModelConfig{name: mc}
+			cp, res := *sample, *sample.Plan
+			cp.Lanes = slices.Clone(sample.Lanes)
+			cp.Plan = &res
+			cp.Profile, res.Profile = profile, profile
+			cp.Warnings = slices.DeleteFunc(slices.Clone(sample.Warnings), func(w string) bool { return w == "paused_rescue" })
+			cp.ShortApplied = false
+			res.Shares = res.Basis.SharesFor(profile)
+			if len(res.Shares) != len(cp.Lanes) {
+				out.Profiles = append(out.Profiles, projectProfile(nil, profile))
+				continue
+			}
+			for i := range cp.Lanes {
+				cp.Lanes[i].Short = nil
+				cp.Lanes[i].Share = res.Shares[i]
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			err := protectPlan(ctx, &cp, trial, set.quality(), now)
+			cancel()
+			if err != nil || slices.Contains(cp.Warnings, "paused_rescue") {
+				sample = nil
+			} else {
+				sample = &cp
+			}
+		}
+		out.Profiles = append(out.Profiles, projectProfile(sample, profile))
 	}
 	var err error
 	out.Observed, err = r.observedFirst(cfg, name, window, now)

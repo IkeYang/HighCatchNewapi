@@ -71,6 +71,15 @@ func main() {
 		return
 	}
 
+	// An offline bootstrap creates the normal schema without opening setup
+	// endpoints, starting workers or reading relay credentials.
+	if os.Getenv("HC_V7_INIT_DB_ONLY") == "true" {
+		if err := model.CloseDB(); err != nil {
+			common.FatalLog("V7 database close failed")
+		}
+		return
+	}
+
 	common.SysLog(common.LogText("New API %s started", common.Version))
 	if os.Getenv("GIN_MODE") != "debug" {
 		gin.SetMode(gin.ReleaseMode)
@@ -125,7 +134,9 @@ func main() {
 	}
 	defer service.CloseSchedulerPools()
 	service.InitUpstreamQuarantine()
-	controller.StartUpstreamQuarantineWorker(context.Background())
+	if !service.SchedulerProbesDisabled() {
+		controller.StartUpstreamQuarantineWorker(context.Background())
+	}
 	controller.StartChannelSchedulerProbeWorker(context.Background())
 
 	// 热更新配置
@@ -399,7 +410,9 @@ func InitResources() error {
 		// Don't return error, custom OAuth is not critical
 	}
 
-	service.StartAuthArtifactCleanup()
+	if os.Getenv("HC_V7_INIT_DB_ONLY") != "true" {
+		service.StartAuthArtifactCleanup()
+	}
 
 	return nil
 }

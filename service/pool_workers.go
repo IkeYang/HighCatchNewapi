@@ -174,7 +174,7 @@ func (r *poolRuntime) startJob(tx *gorm.DB, m poolMachine, cmd PoolJobCommand) e
 		return errors.New("invalid_lease")
 	}
 	entry := r.view.Load().Catalog[job.ChannelID]
-	if !entry.Enabled || entry.Revision != job.Revision || os.Getenv("HC_V7_DISABLE_PROBES") == "true" || !r.view.Load().Settings.Budget {
+	if !entry.Enabled || entry.Revision != job.Revision || SchedulerProbesDisabled() || !r.view.Load().Settings.Budget {
 		return errors.New("credential_changed")
 	}
 	updated := tx.Model(&model.PoolProbe{}).Where("id = ? AND state = ? AND expires > ?", job.Reservation, "reserved", now.Unix()).Update("state", "started")

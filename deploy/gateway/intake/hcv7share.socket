@@ -1,0 +1,13 @@
+[Unit]
+Description=HighCatch V7 approved enrolment on the private DMIT1 socket
+[Socket]
+ListenStream=/run/hcv7share/enrol.sock
+SocketUser=hcv7share
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=1
+Backlog=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

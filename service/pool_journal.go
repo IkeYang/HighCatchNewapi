@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -211,14 +212,19 @@ func (j *poolJournal) append(e poolEvent) bool {
 	}
 	err = errors.Join(err, file.Close())
 	if err == nil {
+		// Account for the event before making it visible to the worker.
+		j.pending.Add(1)
+		j.oldest.CompareAndSwap(0, e.Stamp)
 		err = os.Rename(path+".part", path)
+		if err != nil && j.pending.Add(-1) == 0 {
+			j.oldest.Store(0)
+		}
 	}
 	if err != nil {
+		_ = os.Remove(path + ".part")
 		j.failed.Store(true)
 		return false
 	}
-	j.pending.Add(1)
-	j.oldest.CompareAndSwap(0, e.Stamp)
 	j.notify()
 	return true
 }
@@ -271,13 +277,21 @@ func (j *poolJournal) flush(ctx context.Context) bool {
 		j.failed.Store(true)
 		return false
 	}
-	j.pending.Store(int64(len(files)))
+	files = slices.DeleteFunc(files, func(f os.DirEntry) bool {
+		return f.IsDir() || !strings.HasSuffix(f.Name(), ".json")
+	})
+	// A restart may leave durable work on disk. The sole worker may
+	// increase the pending count here, but must not erase concurrent appends
+	// that became visible after ReadDir or count unfinished .part files.
+	n := int64(len(files))
+	for previous := j.pending.Load(); previous < n; previous = j.pending.Load() {
+		if j.pending.CompareAndSwap(previous, n) {
+			break
+		}
+	}
 	for _, f := range files {
 		if ctx.Err() != nil || !j.runtime.leader() {
 			return false
-		}
-		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
-			continue
 		}
 		path := filepath.Join(j.dir, f.Name())
 		raw, err := os.ReadFile(path)

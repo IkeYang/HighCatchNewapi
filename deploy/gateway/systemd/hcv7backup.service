@@ -1,0 +1,26 @@
+[Unit]
+Description=Consistent HighCatch V7 private backup
+OnSuccess=hcv7archive.service
+ConditionPathExists=!/var/lib/hcv7prod/pressure
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -w 10 /run/hcv7prod-release.lock /usr/bin/python3 -IB /opt/hcv7prod/ops/backup.py
+TimeoutStartSec=300s
+CPUQuota=20%
+MemoryMax=160M
+MemorySwapMax=0
+TasksMax=6
+IOWeight=10
+IOSchedulingClass=idle
+Nice=15
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/hcv7prod/backups /run
+InaccessiblePaths=/var/lib/new-api-v7 /var/lib/highcatch-v7
+RestrictAddressFamilies=AF_UNIX

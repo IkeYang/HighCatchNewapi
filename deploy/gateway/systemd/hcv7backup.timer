@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily HighCatch V7 backup at 03:12 Beijing time
+[Timer]
+OnCalendar=*-*-* 19:12:00 UTC
+RandomizedDelaySec=5m
+Persistent=yes
+[Install]
+WantedBy=timers.target

@@ -205,7 +205,7 @@ func (s *sourceSnapshot) valid(pool string, ids []int, now time.Time) bool {
 // The planner reuses the same bounded source. UI refreshes share snapshots for 15 seconds.
 func (r *poolRuntime) sourceRows(ctx context.Context, cfg pools.Config, ids []int) (*sourceSnapshot, error) {
 	f := &r.sources
-	if f.read == nil {
+	if r.requireActive || f.read == nil {
 		return nil, errors.New("source_unconfigured")
 	}
 	if !f.mu.TryLock() {

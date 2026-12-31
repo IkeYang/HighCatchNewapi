@@ -39,7 +39,7 @@ func TestStatus(c *gin.Context) {
 }
 
 func GetStatus(c *gin.Context) {
-
+	gateway := service.FixedGatewayReadiness()
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
 	common.OptionMapRWMutex.RLock()
@@ -129,6 +129,12 @@ func GetStatus(c *gin.Context) {
 		"quota_remind_threshold":      common.QuotaRemindThreshold,
 	}
 
+	if service.SchedulerProbesDisabled() {
+		data["scheduler_probes_disabled"] = true
+	}
+	if gateway != nil {
+		data["v7_readiness"] = gateway
+	}
 	if common.QualityLab {
 		data["quality_lab"] = true
 		data["register_enabled"] = false

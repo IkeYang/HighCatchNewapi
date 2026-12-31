@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -25,7 +26,7 @@ import {
   type StaticDataTableColumn,
 } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   InputGroup,
   InputGroupAddon,
@@ -91,6 +92,22 @@ export function Drain(props: Panel & { entry: Entry; all?: boolean }) {
 
 export function Recheck(props: Panel & { entry: Entry }) {
   const { t } = useTranslation()
+  if (props.pool.fixed_gateway) {
+    return (
+      <Link
+        to='/pools/$pool'
+        className={buttonVariants({ variant: 'outline', size: 'sm' })}
+        params={{ pool: props.pool.pool_id }}
+        search={{
+          tab: 'monitor',
+          model: props.model,
+          channel: props.entry.channel_id,
+        }}
+      >
+        {t('Live intelligence')}
+      </Link>
+    )
+  }
   const l = props.summary?.plan?.lanes.find(
     (row) => row.channel_id === props.entry.channel_id
   )

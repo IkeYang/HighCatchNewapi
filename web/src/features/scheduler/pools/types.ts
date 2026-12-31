@@ -90,6 +90,9 @@ export type ModelSettings = {
   customer_allowlist?: string[]
 }
 export type Pool = {
+  fixed_gateway?: boolean
+  gateway_models?: string[]
+  published_plans?: Record<string, Plan>
   operations_enabled?: boolean
   pool_id: PoolId
   version: number
@@ -128,6 +131,14 @@ export type Options = {
   trusted_ingress: boolean
 }
 export type Lane = Member & {
+  short_quality?: {
+    base: number
+    state?: import('../quality/types').State
+    target: number
+    held?: boolean
+    standby?: boolean
+    until_ms?: number
+  }
   actual_model: string
   share: number
   cost_micros: Money
@@ -175,6 +186,7 @@ export type Result = {
   alerts: string[]
 }
 export type Plan = {
+  short_quality_applied?: boolean
   pricing_basis?: string
   revenue_source?: string
   plan_id: string
@@ -239,6 +251,7 @@ export type Stats = Volume & {
   selected_channel_id: number
   last_request_at: number
   channels: Record<number, LaneVolume>
+  measurements?: Record<number, Measurement>
   cost_micros: Money
   confirmed_cost_micros: number
   direct_paid_micros: Money
@@ -256,7 +269,16 @@ export type Stats = Volume & {
   rolling_60m_pct: number | null
   rolling_scope: string
 }
+export type Measurement = {
+  attempts: number
+  first_share: number | null
+  cache_pct: number | null
+  success_pct: number | null
+  latency_p95_ms: number | null
+}
 export type Summary = {
+  opening_rates?: Record<number, number>
+  opening_at?: number
   stats: Stats
   previous: Stats
   plan: Plan | null

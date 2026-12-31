@@ -573,7 +573,7 @@ def event_stream(db, entry, stream, start, stop):
         yield (observed, probe, entry["channel_id"], entry["model"]), prefix + str(seen) + "," + raw[1:]
 
 
-def collect(reader, db, bindings_and_accounts, end, days, backfill, check, replay=False):
+def collect(reader, db, bindings_and_accounts, end, days, backfill, check, replay=False, gateway=None):
     # The SQLite sidecar contains no application tables. One writer owns the entire sync.
     catalog = reader.request("channels")
     cohort = bindings_and_accounts is None
@@ -607,6 +607,8 @@ def collect(reader, db, bindings_and_accounts, end, days, backfill, check, repla
             and not any(response.get(field) for field in ("partial", "has_more", "truncated")), "invalid_batch")
     current = {identity(row): row for row in batch}
     require(len(current) == len(batch) and current.keys() == keys, "invalid_batch")
+    if gateway is not None:
+        gateway[:] = [rows, batch]
     if replay:
         batch_ms = time.time_ns() // 10**6
         end = batch_ms + 1  # Half-open snapshot including this batch read.
@@ -831,18 +833,20 @@ def sync(directory, reader, days=7, backfill=False, check=False, replay=False, c
             db.execute("""CREATE TABLE IF NOT EXISTS cohort (stream TEXT, remote INTEGER, model TEXT,
                           start INTEGER, stop INTEGER, alias TEXT UNIQUE, PRIMARY KEY(stream,start))""")
         require(end + int(replay) >= previous, "clock_moved_backwards")
+        folder = os.getenv("QUALITY_GATEWAY_DIR") if cohort else None
+        gateway = [] if folder else None
         with network_budget(reader, 180 if backfill or check else 45):
             if replay:
                 db.execute("SAVEPOINT roster")
             try:
-                data, stats, events = collect(reader, db, mapping, end, days, backfill, check, replay)
+                data, stats, events = collect(reader, db, mapping, end, days, backfill, check, replay, gateway)
             except Invalid as exc:
                 if not replay or str(exc) not in ("revision_conflict", "invalid_batch", "identity_mismatch"):
                     raise
                 # A revision may change mid-page. Retry once under the same
                 # budget, discarding every row and watermark from that read.
                 db.execute("ROLLBACK TO roster")
-                data, stats, events = collect(reader, db, mapping, end, days, backfill, check, replay)
+                data, stats, events = collect(reader, db, mapping, end, days, backfill, check, replay, gateway)
                 stats["roster_retry"] = 1
         require(data["synced_ms"] >= previous, "clock_moved_backwards")
         fd, temp = tempfile.mkstemp(dir=snapshot.parent, prefix=".history-")
@@ -889,6 +893,9 @@ def sync(directory, reader, days=7, backfill=False, check=False, replay=False, c
                 db.execute("UPDATE publication SET synced=?,generation=? WHERE id=1", (previous, generation))
                 db.commit()
                 raise
+            if folder:
+                from v7_gateway_feed import publish
+                publish(Path(folder), db, gateway, data["synced_ms"], data["duplicates"])
         finally:
             Path(temp).unlink(missing_ok=True)
     return dict(stats, events=count, synced_ms=data["synced_ms"])

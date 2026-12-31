@@ -44,6 +44,7 @@ export type InputRow = {
   share: number
 }
 export type InputData = {
+  fixed_gateway?: boolean
   pool_id: PoolId
   version: number
   model: string

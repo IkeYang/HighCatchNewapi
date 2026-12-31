@@ -12,12 +12,16 @@ import (
 )
 
 type shortTrial struct {
-	ID     string             `json:"data_id"`
-	Base   *int64             `json:"base_version"`
-	Seq    int64              `json:"seq"`
-	Policy *pools.ShortPolicy `json:"policy"`
+	Rules      *pools.Rules       `json:"rules,omitempty"`
+	RulesScope string             `json:"rules_scope,omitempty"`
+	Profile    string             `json:"profile,omitempty"`
+	ID         string             `json:"data_id"`
+	Base       *int64             `json:"base_version"`
+	Seq        int64              `json:"seq"`
+	Policy     *pools.ShortPolicy `json:"policy"`
 }
 type shortPoint struct {
+	HeldH    *float64 `json:"held_h,omitempty"`
 	X        *int     `json:"x,omitempty"`
 	S        *float64 `json:"s,omitempty"`
 	C        *float64 `json:"c,omitempty"`
@@ -33,6 +37,9 @@ type shortPoint struct {
 	Feasible *float64 `json:"feasible,omitempty"`
 }
 type shortLane struct {
+	BaseCandidate *float64 `json:"candidate_base,omitempty"`
+	Rate          *float64 `json:"cost_rate,omitempty"`
+	Cache         *float64 `json:"cache_pct,omitempty"`
 	replaySignals
 	ID          string     `json:"id"`
 	Observed    bool       `json:"observed"`
@@ -46,8 +53,14 @@ type shortLane struct {
 	Adjusted    shortPoint `json:"adjusted"`
 }
 type shortRow struct {
-	At    int64       `json:"at"`
-	Lanes []shortLane `json:"lanes"`
+	// PlanAt is the basis of Planned. A later observation may change both
+	// replays before the scheduler publishes its next immutable plan.
+	PlanAt  int64       `json:"plan_at_ms,omitempty"`
+	Version int64       `json:"routing_version,omitempty"`
+	Profile string      `json:"profile,omitempty"`
+	PlanID  string      `json:"plan_id,omitempty"`
+	At      int64       `json:"at"`
+	Lanes   []shortLane `json:"lanes"`
 }
 type shortReplay struct {
 	Counts *shortTrafficCounts `json:"counts,omitempty"`
@@ -67,7 +80,7 @@ func (out *shortReplay) gap(key string) {
 }
 func (c *qualityCursor) point(at int64, observed bool) shortPoint {
 	state, held, _ := c.weight(at)
-	if state == nil || held {
+	if state == nil || state.ShortSample == nil || held {
 		pt := shortPoint{Mode: "unknown", Why: "missing"}
 		if c.last != nil {
 			pt.Why = "expired"
@@ -83,7 +96,7 @@ func (c *qualityCursor) point(at int64, observed bool) shortPoint {
 	return shortPoint{X: &state.X, S: &state.S, C: &state.C, H: &state.H, Fast: state.Fast, Bad: state.Bad, Good: state.Good, Mode: state.Mode, Why: state.Why, Entered: observed && state.Entered}
 }
 
-func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel map[int]int, bindings []qualityBinding, plan *pools.Snapshot, synthetic bool, adjusted bool) {
+func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel map[int]int, bindings []qualityBinding, plan *pools.Snapshot, synthetic bool, adjusted bool, profile string) {
 	var base []float64
 	var points []*shortPoint
 	var h []float64
@@ -95,6 +108,14 @@ func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel
 		}
 		n = len(plan.Lanes)
 	}
+	var candidate []float64
+	if adjusted && profile != "" && !synthetic {
+		candidate = plan.Plan.Basis.SharesFor(profile)
+		if len(candidate) != n {
+			out.gap("constraints_unavailable")
+			return
+		}
+	}
 	for i := range n {
 		j := i
 		share := .30
@@ -104,37 +125,49 @@ func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel
 		manual := false
 		if !synthetic {
 			l := plan.Lanes[i]
+			share = l.BaseShare()
+			if len(candidate) > 0 {
+				share = candidate[i]
+			}
 			idx, ok := lineByChannel[l.ID]
 			if !ok || !bindings[idx].matches(l) {
-				if l.BaseShare() > 0 {
+				if share > 0 {
 					out.gap("historical_mapping_missing")
-					return
 				}
-				base = append(base, 0)
+				base = append(base, share)
 				h = append(h, 100)
 				points = append(points, nil)
 				continue
 			}
 			j = idx
-			share = l.BaseShare()
 			manual = l.QualitySource == "manual"
 		}
 		lane := &row.Lanes[j]
-		lane.Base = common.GetPointer(share * 100)
+		if adjusted {
+			lane.BaseCandidate = common.GetPointer(share * 100)
+		} else {
+			lane.Base = common.GetPointer(share * 100)
+		}
 		pt := &lane.Current
 		if adjusted {
 			pt = &lane.Adjusted
 		}
-		if pt.H == nil && share > 0 && !manual {
+		if pt.H == nil && pt.HeldH == nil && share > 0 && !manual {
 			out.gap("limited_coverage")
-			return
+			if synthetic {
+				return
+			}
 		}
 		coeff := 100.
 		if pt.H != nil {
 			coeff = *pt.H
+		} else if pt.HeldH != nil {
+			coeff = *pt.HeldH
 		}
 		if manual {
-			coeff = 100
+			if pt.HeldH == nil && pt.Mode == "live" && pt.Why != "awaiting_clearance" && pt.Why != "clearance_unknown" && (lane.Alert == nil || !*lane.Alert) && (lane.Review == nil || !*lane.Review) {
+				coeff = 100
+			}
 			out.gap("manual_override")
 		}
 		pt.Weight = common.GetPointer(share * coeff)
@@ -160,7 +193,6 @@ func (out *shortReplay) project(ctx context.Context, row shortRow, lineByChannel
 	for i, v := range feasible {
 		if v > 0 && points[i] == nil {
 			out.gap("historical_mapping_missing")
-			return
 		}
 	}
 	if targets == nil && feasible == nil {
@@ -210,16 +242,25 @@ func (out *shortReplay) equalBaseline(lanes []shortLane, adjusted bool) {
 }
 
 func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPolicy) (shortReplay, error) {
-	out := shortReplay{Seq: seq, ID: d.meta.ID, Digest: poolHash(d.meta.ID, policy), Gaps: slices.Clone(d.meta.Gaps), Moves: d.moves, Counts: d.counts, Faults: d.faults, Rows: make([]shortRow, 0, len(d.times))}
+	return d.compare(ctx, seq, policy, "")
+}
+func (d *frozenQuality) compare(ctx context.Context, seq int64, policy pools.ShortPolicy, profile string) (shortReplay, error) {
+	return d.compareTrial(ctx, seq, policy, profile, nil, false)
+}
+func (d *frozenQuality) compareTrial(ctx context.Context, seq int64, policy pools.ShortPolicy, profile string, rules *pools.Rules, group bool) (shortReplay, error) {
+	var lastInput, lastSolution *pools.Snapshot
+	var solveErr error
+	out := shortReplay{Seq: seq, ID: d.meta.ID, Digest: poolHash(d.meta.ID, policy, profile, rules, group), Gaps: slices.Clone(d.meta.Gaps), Moves: d.moves, Counts: d.counts, Faults: d.faults, Rows: make([]shortRow, 0, len(d.times))}
 	a, b := make([]replayCursor, len(d.lines)), make([]replayCursor, len(d.lines))
 	var plan *pools.Snapshot
 	pi, di := 0, 0
+	baseline := d.current
 	synthetic := d.meta.Source == "synthetic"
 	for index, at := range d.times {
 		if err := ctx.Err(); err != nil {
 			return shortReplay{}, err
 		}
-		for pi < len(d.plans) && d.plans[pi].AsOf*1000 <= at {
+		for pi < len(d.plans) && planTimeMS(d.plans[pi]) <= at {
 			plan = d.plans[pi]
 			pi++
 		}
@@ -227,6 +268,16 @@ func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPo
 			plan = nil
 		}
 		row := shortRow{At: at, Lanes: []shortLane{}}
+		if plan != nil {
+			row.Version, row.Profile, row.PlanID, row.PlanAt = plan.Version, plan.Profile, plan.ID, planTimeMS(plan)
+			if plan.ShortPolicy != nil && plan.ShortPolicy.Valid() && *plan.ShortPolicy != baseline {
+				// A live policy update recomputes the retained evidence once.
+				// The replay baseline must switch at this same boundary.
+				baseline = *plan.ShortPolicy
+				clear(a)
+			}
+		}
+		recorded := !d.requireRecorded || plan != nil && plan.ShortPolicy != nil && plan.ShortPolicy.Valid()
 		byChannel := map[int]int{}
 		var bindings []qualityBinding
 		for i, line := range d.lines {
@@ -235,13 +286,19 @@ func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPo
 			}
 			lane := shortLane{ID: d.meta.Accounts[i].ID}
 			if d.meta.DualCadence {
-				a[i].advanceCadence(d.current, d.probes[i], at)
+				a[i].advanceCadence(baseline, d.probes[i], at)
 				b[i].advanceCadence(policy, d.probes[i], at)
 				a[i].signals(&lane, at)
 				lane.Current = a[i].cadencePoint(at, lane.Observed)
 				lane.Adjusted = b[i].cadencePoint(at, lane.Observed)
+				if !recorded {
+					// The raw verdict exists independently of the policy.
+					// Do not backdate today's saved curve through an archive gap.
+					out.gap("missing_policy")
+					lane.Current = shortPoint{X: lane.Current.X, Mode: "unknown", Why: "missing_policy"}
+				}
 			} else {
-				lane.Observed = a[i].advance(d.current, d.probes[i], at)
+				lane.Observed = a[i].advance(baseline, d.probes[i], at)
 				b[i].advance(policy, d.probes[i], at)
 				lane.Current = a[i].point(at, lane.Observed)
 				lane.Adjusted = b[i].point(at, lane.Observed)
@@ -253,6 +310,10 @@ func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPo
 				for _, l := range plan.Lanes {
 					if line.matches(l) {
 						lane.Planned = common.GetPointer(100 * l.Share)
+						lane.Cache = l.Cache
+						if plan.PricingBasis == rateUnit && plan.Scale > 0 && l.Cost != nil {
+							lane.Rate = common.GetPointer(float64(*l.Cost) / float64(plan.Scale))
+						}
 						break
 					}
 				}
@@ -272,6 +333,11 @@ func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPo
 			e := d.dispatches[di]
 			di++
 			idx, ok := byChannel[e.ChannelID]
+			if !ok && plan != nil && plan.ID == e.PlanID {
+				// Unmapped dispatches remain part of the actual denominator.
+				total++
+				continue
+			}
 			if !ok || plan == nil || plan.ID != e.PlanID || bindings[idx].Revision != e.Revision || bindings[idx].Actual != e.Actual {
 				complete = false
 				out.gap("missing_dispatch")
@@ -295,8 +361,28 @@ func (d *frozenQuality) run(ctx context.Context, seq int64, policy pools.ShortPo
 			out.equalBaseline(row.Lanes, false)
 			out.equalBaseline(row.Lanes, true)
 		} else if len(row.Lanes) > 0 {
-			out.project(ctx, row, byChannel, bindings, input, synthetic, false)
-			out.project(ctx, row, byChannel, bindings, input, synthetic, true)
+			if recorded {
+				out.project(ctx, row, byChannel, bindings, input, synthetic, false, "")
+			}
+			if rules != nil && input != nil {
+				if !sameRuleInput(input, lastInput) {
+					lastInput = input
+					lastSolution, solveErr = replayRules(ctx, input, *rules, group)
+				}
+				input = lastSolution
+				if solveErr != nil {
+					if errors.Is(solveErr, pools.ErrNoPlan) {
+						out.gap("no_feasible_mix")
+					} else if errors.Is(solveErr, errReplayInputs) {
+						out.gap("missing_rule_inputs")
+					} else {
+						return shortReplay{}, solveErr
+					}
+				}
+			}
+			if rules == nil || input != nil {
+				out.project(ctx, row, byChannel, bindings, input, synthetic, true, profile)
+			}
 		}
 		out.Rows = append(out.Rows, row)
 	}
@@ -332,7 +418,7 @@ func PoolShortAction(ctx context.Context, actor int, id, action string, raw []by
 			return nil, err
 		}
 		token, err := poolBindingToken(r.db.WithContext(ctx), *cfg.Binding, r.now().Unix())
-		if err != nil || !poolModelAllowed(token, data.model) {
+		if err != nil || !r.canReplayModel(token, data.model, data.meta.Source == "archive") {
 			return nil, errors.New("scope_denied")
 		}
 		if *cmd.Base != cfg.Version {
@@ -340,7 +426,14 @@ func PoolShortAction(ctx context.Context, actor int, id, action string, raw []by
 		}
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		result, err := data.run(ctx, cmd.Seq, *cmd.Policy)
+		if _, valid := pools.ProfileWeights(cmd.Profile); !valid {
+			return nil, pools.ErrInvalidProfile
+		}
+		if !completeRules(raw, id, cmd.Rules) || cmd.Rules == nil && cmd.RulesScope != "" ||
+			cmd.Rules != nil && (!r.requireActive || data.meta.Source != "dmit_v2" || !data.requireRecorded || (cmd.RulesScope != "group" && cmd.RulesScope != "model")) {
+			return nil, errors.New("invalid_quality_request")
+		}
+		result, err := data.compareTrial(ctx, cmd.Seq, *cmd.Policy, cmd.Profile, cmd.Rules, cmd.RulesScope == "group")
 		if r.view.Load().Configs[id].Version != cfg.Version {
 			return nil, poolConflict("preview_stale", cfg.Version)
 		}

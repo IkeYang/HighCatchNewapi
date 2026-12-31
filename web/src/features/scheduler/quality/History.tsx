@@ -38,12 +38,28 @@ import { replayCsv } from './replay-csv'
 import { label, windowOf } from './series'
 import { displayTime, parseTime } from './time-range'
 import { Timeline } from './Timeline'
-import type { Policy, Range, Snapshot } from './types'
+import type {
+  Policy,
+  Range,
+  Snapshot,
+  TrialRules,
+  PlanReference,
+} from './types'
 import { useReplay } from './use-replay'
 import { useText } from './use-text'
 
 type Props = {
+  compare?: (
+    snapshot: Snapshot,
+    focus: string,
+    ready: boolean
+  ) => React.ReactNode
+  gateway?: boolean
+  profile?: string
+  constraints?: TrialRules
   locateProbe?: string
+  locatePlan?: PlanReference
+  onPlan?: (plan: PlanReference) => void
   dataset: string
   chooseDataset: (value: string) => void
   hasArchive: boolean
@@ -68,12 +84,18 @@ export function History(props: Props) {
   const { t } = useTranslation()
   const [zone, setZone] = useState('Asia/Shanghai')
   const { clock, describe } = useText(zone)
-  const [hours, setHours] = useState('24')
+  const [hours, setHours] = useState(props.locatePlan ? 'custom' : '24')
   const [changedRange, setChangedRange] = useState(false)
   const jumpTarget = useRef<HTMLDivElement>(null)
   const probe =
     !changedRange && props.dataset === 'dmit_v2' ? props.locateProbe : undefined
-  const [dates, setDates] = useState(() => windowOf(24))
+  const linked =
+    !changedRange && props.dataset === 'dmit_v2' ? props.locatePlan : undefined
+  const [dates, setDates] = useState(() =>
+    linked
+      ? windowOf(2, Math.min(Date.now(), linked.at + 3600000))
+      : windowOf(24)
+  )
   const [startText, setStart] = useState(() => displayTime(dates.from, zone))
   const [endText, setEnd] = useState(() => displayTime(dates.to, zone))
   const source = props.dataset
@@ -95,7 +117,9 @@ export function History(props: Props) {
     ...period,
     archive: archive ? true : undefined,
     synthetic,
-    estimate: source === 'estimate',
+    monitor_cohort:
+      source === 'monitor' || source === 'lab_estimate' || undefined,
+    estimate: source === 'estimate' || source === 'lab_estimate',
     scenario: synthetic ? scenario : undefined,
   }
   const request = useQuery({
@@ -125,19 +149,48 @@ export function History(props: Props) {
     result,
     error,
     current: policyMatches,
-  } = useReplay(props.path, data, props.policy, valid, props.flush)
+  } = useReplay(
+    props.path,
+    data,
+    props.policy,
+    valid,
+    props.flush,
+    props.profile,
+    props.constraints
+  )
   const fromMonitor = !!probe && choice?.model !== props.model
   const byChannel =
     accounts.find((a) => a.channel_id === props.channel && !a.historical) ??
     accounts.find((a) => a.channel_id === props.channel)
-  let preferred = byChannel?.id
+  // Never substitute today's channel identity when a credential has changed.
+  // Match a lane that was part of this exact recorded plan.
+  let matched: number | undefined
+  if (linked && result) {
+    for (let i = result.rows.length - 1; i >= 0; i--) {
+      const row = result.rows[i]
+      if (row.plan_id === linked.id && row.at <= linked.at) {
+        matched = i
+        break
+      }
+    }
+  }
+  const linkedRow =
+    matched != null && matched >= 0 ? result?.rows[matched] : undefined
+  const linkedChannel =
+    linkedRow &&
+    accounts.find(
+      (a) =>
+        a.channel_id === props.channel &&
+        linkedRow.lanes.some((l) => l.id === a.id && l.planned != null)
+    )
+  let preferred = linked ? linkedChannel?.id : byChannel?.id
   if (fromMonitor) preferred = data?.location?.id
   if (choice?.model === props.model) preferred = choice.id
   const current = accounts.find((a) => a.id === preferred)
   const focus = current?.id ?? ''
   const display = current ? label(current) : ''
   const unverified = fromMonitor && data && (!current || !data.location)
-  const targetId = fromMonitor ? data?.data_id : undefined
+  const targetId = fromMonitor || (linked && result) ? data?.data_id : undefined
   useEffect(() => {
     if (targetId) {
       jumpTarget.current?.focus({ preventScroll: true })
@@ -179,6 +232,7 @@ export function History(props: Props) {
     setPrevious(data ? { model: props.model, valid: data.valid } : undefined)
     if (synthetic || archive) void request.refetch()
     else if (custom && start && end) {
+      if (linked) setChangedRange(true)
       const next = { from: start.toISOString(), to: end.toISOString() }
       if (next.from === dates.from && next.to === dates.to) {
         void request.refetch()
@@ -196,6 +250,7 @@ export function History(props: Props) {
             items={[
               'dmit_v2',
               'estimate',
+              ...(props.gateway ? ['monitor', 'lab_estimate'] : []),
               ...(props.hasArchive ? ['archive'] : []),
               'synthetic',
             ].map((value) => ({
@@ -341,7 +396,7 @@ export function History(props: Props) {
             gaps={gaps}
             digest={result?.digest}
             actions={
-              props.lab &&
+              (props.lab || props.gateway) &&
               result &&
               result.rows.length > 0 && (
                 <Button
@@ -361,7 +416,9 @@ export function History(props: Props) {
                       result,
                       props.policy,
                       props.pool,
-                      props.modelNumber
+                      props.modelNumber,
+                      props.profile,
+                      props.constraints
                     )
                     if (lines.length > 1) {
                       downloadCsv(
@@ -382,6 +439,12 @@ export function History(props: Props) {
             }
           />
         )}
+        {data &&
+          props.compare?.(
+            data,
+            focus,
+            !!result && valid && !busy && !request.isFetching && policyMatches
+          )}
         {data && data.version !== props.version && (
           <p role='alert'>
             {t(
@@ -418,6 +481,40 @@ export function History(props: Props) {
           </Button>
         </div>
       )}
+      {linked && result && (
+        <div
+          tabIndex={-1}
+          ref={jumpTarget}
+          role='status'
+          className='bg-card flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm'
+        >
+          <span className='font-mono'>PlanID {linked.id.slice(0, 12)}</span>
+          {linkedRow ? (
+            <span>
+              {t('Located published plan')} · {clock(linkedRow.at)}
+            </span>
+          ) : (
+            <span className='text-amber-800 dark:text-amber-300'>
+              {t(
+                'This plan is outside the verified history. No other plan was substituted.'
+              )}
+            </span>
+          )}
+          {linkedRow && props.channel && !linkedChannel && (
+            <span>{t('Historical mapping unavailable')}</span>
+          )}
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => {
+              setChangedRange(true)
+              setChoice({ model: props.model, id: '' })
+            }}
+          >
+            {t('Clear filters')}
+          </Button>
+        </div>
+      )}
       {request.isError && (
         <ErrorState
           title={getServerErrorMessage(
@@ -446,6 +543,7 @@ export function History(props: Props) {
           </Badge>
         )}
       {!unverified &&
+        (!linked || !!linkedRow) &&
         (result?.rows?.length && data ? (
           <Timeline
             key={data.data_id}
@@ -453,6 +551,8 @@ export function History(props: Props) {
             result={result}
             zone={zone}
             focus={focus}
+            initialIndex={matched}
+            onPlan={props.dataset === 'dmit_v2' ? props.onPlan : undefined}
             onHighlight={(id) => setChoice({ model: props.model, id })}
             example={synthetic && scenario === 2}
           />

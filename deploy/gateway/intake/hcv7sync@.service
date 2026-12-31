@@ -1,0 +1,37 @@
+[Unit]
+Description=HighCatch V7 approved account enrolment transport
+After=network-online.target
+[Service]
+User=hcv7sync
+Group=hcv7sync
+LoadCredential=identity:/etc/hcv7prod/intake/identity
+LoadCredential=known_hosts:/etc/hcv7prod/intake/known_hosts
+LoadCredential=peer:/etc/hcv7prod/intake/peer
+LoadCredential=policy.json:/etc/hcv7prod/intake/policy.json
+ExecStart=/usr/bin/python3 -IB /opt/hcv7prod/intake/transport.py
+RuntimeMaxSec=17
+CPUQuota=20%
+MemoryMax=64M
+TasksMax=4
+RestrictAddressFamilies=AF_INET AF_UNIX
+InaccessiblePaths=/etc/hcv7prod /var/lib/hcv7prod /var/lib/highcatch-v7
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+TimeoutStopSec=2
+MemorySwapMax=0
+Nice=15
+IOWeight=10
+LimitCORE=0
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

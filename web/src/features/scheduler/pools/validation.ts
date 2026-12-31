@@ -24,15 +24,8 @@ const percent = z.number().min(0).max(100)
 const bp = z.number().int().min(0).max(10000)
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_./:+@-]{0,127}$/)
 const weight = z.number().min(0).max(5)
-export const policySchema = z
+export const rulesSchema = z
   .object({
-    model: z.string().min(1).max(128),
-    strategy: z.enum(['auto', 'native', 'fixed']),
-    inherit: z.boolean(),
-    tariff_id: identifier,
-    unit_id: identifier,
-    currency: z.string().regex(/^[A-Z]{3}$/),
-    score_scale_micros: z.number().int().positive().max(9e15),
     reserve_bp: bp,
     thresholds: z.object({
       first_pct: percent,
@@ -55,17 +48,6 @@ export const policySchema = z
       cache: weight,
       risk_lambda: z.number().min(0).max(1),
     }),
-    members: z
-      .array(
-        z.object({
-          channel_id: z.number().int().positive(),
-          credential_revision: identifier,
-          source_id: identifier,
-          role: z.enum(['primary', 'reserve']),
-          target_bp: bp,
-        })
-      )
-      .min(1),
   })
   .superRefine((p, ctx) => {
     const invalid = (key: string) =>
@@ -85,6 +67,35 @@ export const policySchema = z
     ) {
       invalid('limits')
     }
+  })
+export const policySchema = rulesSchema
+  .safeExtend({
+    model: z.string().min(1).max(128),
+    strategy: z.enum(['auto', 'native', 'fixed']),
+    inherit: z.boolean(),
+    tariff_id: identifier,
+    unit_id: identifier,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    score_scale_micros: z.number().int().positive().max(9e15),
+    members: z
+      .array(
+        z.object({
+          channel_id: z.number().int().positive(),
+          credential_revision: identifier,
+          source_id: identifier,
+          role: z.enum(['primary', 'reserve']),
+          target_bp: bp,
+        })
+      )
+      .min(1),
+  })
+  .superRefine((p, ctx) => {
+    const invalid = (key: string) =>
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: 'Invalid parameters',
+      })
     if (
       new Set(p.members.map((m) => m.channel_id)).size !== p.members.length ||
       p.members.some((m) => m.role === 'reserve' && m.target_bp !== 0)

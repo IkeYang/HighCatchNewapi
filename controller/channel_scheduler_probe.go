@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -29,7 +28,7 @@ type boundedSchedulerProbeBody struct {
 }
 
 func StartChannelSchedulerProbeWorker(ctx context.Context) {
-	if os.Getenv("HC_V7_DISABLE_PROBES") == "true" {
+	if service.SchedulerProbesDisabled() {
 		return
 	}
 	if ctx == nil {

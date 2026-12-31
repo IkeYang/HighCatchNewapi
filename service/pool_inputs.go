@@ -183,6 +183,19 @@ func (r *poolRuntime) writeOperations(tx *gorm.DB, v *poolView, cfg *pools.Confi
 		}
 	}
 	if cmd.Action == "start" {
+		if r.requireActive {
+			if cmd.Model == "*" || len(cmd.Entries) > 0 || cmd.SetRate {
+				return errors.New("invalid_scope")
+			}
+			tok, err := poolBindingToken(tx, *cfg.Binding, now)
+			if err != nil || !poolModelAllowed(tok, cmd.Model) {
+				return errors.New("model_not_authorized")
+			}
+			p := r.currentPlan(cfg.ID, cmd.Model)
+			if !autoPlanReady(v, *cfg, cmd.Model, p, time.Unix(now, 0)) || !r.usesShort(*cfg, cmd.Model) || !p.ShortApplied {
+				return poolConflict("engine_not_ready", cfg.Version)
+			}
+		}
 		if v.Settings.Stop || r.ledger == nil || !r.ledger.ready() || channelSchedulerEngine == nil {
 			return poolConflict("engine_not_ready", cfg.Version)
 		}
@@ -229,8 +242,8 @@ func autoPlanReady(v *poolView, cfg pools.Config, name string, p *pools.Snapshot
 	return p != nil && p.Pool == cfg.ID && p.Model == name && p.Plan != nil && p.Version == cfg.RoutingVersion && p.SettingsVersion == v.Settings.Version && p.ValidUntil > now.Unix() &&
 		(p.Status == "ready" || p.Status == "target_shortfall") && p.Revenue != nil && slices.ContainsFunc(p.Lanes, func(l pools.Lane) bool {
 		entry := v.Catalog[l.ID]
-		rescue := p.ShortApplied && slices.Contains(p.Warnings, "paused_rescue") && l.BaseShare() > 0
-		return (l.Share > 0 || rescue) && l.Cost != nil && l.Q != nil && l.Cache != nil && l.ValidUntil > now.Unix() && l.Revision == entry.Revision && entry.Enabled && !cfg.Drained(name, l.ID)
+		rescue := p.ShortApplied && !FixedGateway() && slices.Contains(p.Warnings, "paused_rescue") && l.BaseShare() > 0
+		return (l.Share > 0 || rescue) && l.Cost != nil && l.Q != nil && l.HasCacheBound() && l.ValidUntil > now.Unix() && l.Revision == entry.Revision && entry.Enabled && !cfg.Drained(name, l.ID)
 	})
 }
 

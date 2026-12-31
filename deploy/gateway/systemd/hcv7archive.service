@@ -1,0 +1,29 @@
+[Unit]
+Description=Archive closed HighCatch V7 plan and dispatch records after backup
+After=hcv7backup.service
+ConditionPathExists=!/var/lib/hcv7prod/pressure
+
+[Service]
+Type=oneshot
+User=hcv7prod
+Group=hcv7prod
+ExecStart=/usr/bin/python3 -IB /opt/hcv7prod/ops/archive.py
+TimeoutStartSec=165s
+CPUQuota=15%
+MemoryMax=96M
+MemorySwapMax=0
+TasksMax=4
+IOWeight=10
+IOSchedulingClass=idle
+Nice=15
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hcv7prod
+InaccessiblePaths=/var/lib/highcatch-v7 /var/lib/new-api-v7 /etc/hcv7prod
+RestrictAddressFamilies=AF_UNIX

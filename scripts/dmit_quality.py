@@ -152,11 +152,15 @@ def snapshot(token, sample=None, *, deadline=None):
 def summary(token, *, sample=None):
     channels, rows = snapshot(token, sample)
     now = timestamp(sample["as_of"]) if sample is not None else dt.datetime.now(UTC)
+    return summarize(channels, rows, now, sample is not None)
+
+
+def summarize(channels, rows, now, demo):
     names = {c["channel_id"]: c["name"] for c in channels}
     windows = {r.get("in_monitoring_window") for r in rows}
     n = sum(valid(r, now) for r in rows)
     return {
-        "demo": sample is not None, "connected": sample is None, "schema_version": 2,
+        "demo": demo, "connected": not demo, "schema_version": 2,
         "as_of": now.astimezone(BEIJING).isoformat(timespec="milliseconds"),
         "channels": len(channels), "combinations": len(rows), "valid_scores": n,
         "unavailable_or_expired": len(rows) - n,

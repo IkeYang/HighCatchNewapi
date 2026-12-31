@@ -1,0 +1,8 @@
+[Unit]
+Description=HighCatch V7 resource sampling
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=60s
+AccuracySec=2s
+[Install]
+WantedBy=timers.target

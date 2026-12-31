@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +18,10 @@ import (
 )
 
 type poolInfo struct {
-	OperationsEnabled bool `json:"operations_enabled"`
+	OperationsEnabled bool                       `json:"operations_enabled"`
+	FixedGateway      bool                       `json:"fixed_gateway,omitempty"`
+	GatewayModels     []string                   `json:"gateway_models,omitempty"`
+	Published         map[string]*pools.Snapshot `json:"published_plans,omitempty"`
 	pools.Config
 	Engine       string               `json:"engine_mode"`
 	Effective    map[string]string    `json:"effective_modes"`
@@ -37,7 +39,10 @@ type poolInfo struct {
 
 func (r *poolRuntime) poolInfo(v *poolView, id string, details bool) poolInfo {
 	cfg := v.Configs[id]
-	out := poolInfo{OperationsEnabled: r.operational, Config: cfg, Engine: "observe", Effective: map[string]string{}, Entries: []pools.CatalogEntry{}, Trusted: len(r.peers) > 0 && len(r.secret) >= 32, Leader: r.leader(), Ready: r.ledger.ready(), Stop: v.Settings.Stop, Pending: r.ledger.pending.Load(), Oldest: r.ledger.oldest.Load(), Reservations: r.book.Pending()}
+	// The monitor identifiers and revision history are visible only through
+	// the sensitive-write mapping directory, never via general channel reads.
+	cfg.QualityMappings = nil
+	out := poolInfo{FixedGateway: r.requireActive, OperationsEnabled: r.operational, Config: cfg, Engine: "observe", Effective: map[string]string{}, Entries: []pools.CatalogEntry{}, Trusted: len(r.peers) > 0 && len(r.secret) >= 32, Leader: r.leader(), Ready: r.ledger.ready(), Stop: v.Settings.Stop, Pending: r.ledger.pending.Load(), Oldest: r.ledger.oldest.Load(), Reservations: r.book.Pending()}
 	if channelSchedulerEngine != nil {
 		out.Engine = channelSchedulerEngine.Config().Mode
 	}
@@ -45,8 +50,17 @@ func (r *poolRuntime) poolInfo(v *poolView, id string, details bool) poolInfo {
 		out.Entries = poolEntries(v, id)
 	}
 	if cfg.Binding != nil {
-		_, err := poolBindingToken(r.db, *cfg.Binding, r.now().Unix())
+		tok, err := poolBindingToken(r.db, *cfg.Binding, r.now().Unix())
 		out.TokenOK = err == nil
+		if r.requireActive && err == nil {
+			out.TokenOK = tok.ModelLimitsEnabled && v.Tokens[tok.Id] == cfg.ID
+			if out.TokenOK && details {
+				for name := range tok.GetModelLimitsMap() {
+					out.GatewayModels = append(out.GatewayModels, name)
+				}
+				slices.Sort(out.GatewayModels)
+			}
+		}
 		var last model.PoolRecord
 		if r.db.Select("stamp").Where("pool_id = ? AND kind = ?", id, "final").Order("id DESC").Limit(1).Find(&last).RowsAffected == 1 {
 			out.Last = last.Stamp
@@ -55,10 +69,21 @@ func (r *poolRuntime) poolInfo(v *poolView, id string, details bool) poolInfo {
 		copy.TokenID = 0
 		out.Binding = &copy
 	}
+	// The desk must show the published target and effective mode from one
+	// atomic plan set, even when a historical report is slow or unavailable.
+	set := r.plans.Load()
+	if set != nil && len(out.GatewayModels) > 0 {
+		out.Published = make(map[string]*pools.Snapshot)
+		for _, name := range out.GatewayModels {
+			if p := set.Plans[poolKey{id, name}]; p != nil && p.Version == cfg.RoutingVersion {
+				out.Published[name] = p
+			}
+		}
+	}
 	for name, mc := range cfg.Models {
 		mode := pools.Off
-		if out.TokenOK && out.Engine != "observe" && out.Leader && out.Ready && !out.Stop && mc.Current != nil && mc.Current.Strategy != "native" {
-			if plan := r.currentPlan(id, name); plan != nil && plan.Version == cfg.RoutingVersion {
+		if set != nil && out.TokenOK && out.Engine != "observe" && out.Leader && out.Ready && !out.Stop && mc.Current != nil && mc.Current.Strategy != "native" {
+			if plan := set.Plans[poolKey{id, name}]; plan != nil && plan.Version == cfg.RoutingVersion {
 				mode = mc.Mode.Mode
 				if mc.OnEvidence && (!r.operational || !autoPlanReady(v, cfg, name, plan, r.now())) {
 					mode = pools.Off
@@ -81,6 +106,9 @@ func (r *poolRuntime) currentPlan(id, name string) *pools.Snapshot {
 }
 
 func (r *poolRuntime) options(v *poolView) (any, error) {
+	if r.requireActive {
+		return nil, errors.New("fixed_gateway_binding")
+	}
 	type choice struct {
 		ID     int      `json:"token_id"`
 		Group  string   `json:"hc_group"`
@@ -126,7 +154,7 @@ func (r *poolRuntime) options(v *poolView) (any, error) {
 	return map[string]any{"groups": groups, "tokens": options, "trusted_ingress": len(r.peers) > 0 && len(r.secret) >= 32}, nil
 }
 
-func (r *poolRuntime) history(id, action string, query url.Values) (any, error) {
+func (r *poolRuntime) history(ctx context.Context, id, action string, query url.Values) (any, error) {
 	var kinds []string
 	switch action {
 	case "plans":
@@ -140,7 +168,17 @@ func (r *poolRuntime) history(id, action string, query url.Values) (any, error) 
 	default:
 		return nil, errors.New("invalid_history")
 	}
-	q := r.db.Where("pool_id = ? AND kind IN ?", id, kinds)
+	if phase := query.Get("phase"); phase != "" {
+		// A ledger entry is not necessarily a dispatch. Filter before paging
+		// to prevent intents and final outcomes from inflating actual calls.
+		if action != "decisions" || !slices.Contains(kinds, phase) {
+			return nil, errors.New("invalid_filter")
+		}
+		kinds = []string{phase}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	q := r.db.WithContext(ctx).Where("pool_id = ? AND kind IN ?", id, kinds)
 	for param, clause := range map[string]string{"model": "model = ?", "channel_id": "channel_id = ?", "request_id": "request_id = ?", "plan_id": "plan_id = ?", "reason": "reason = ?", "version": "version = ?", "cursor": "id < ?"} {
 		if val := query.Get(param); val != "" {
 			if len(val) > 128 {
@@ -157,11 +195,15 @@ func (r *poolRuntime) history(id, action string, query url.Values) (any, error) 
 			}
 		}
 	}
+	var until time.Time
 	for k, clause := range map[string]string{"start": "stamp >= ?", "end": "stamp < ?"} {
 		if val := query.Get(k); val != "" {
 			t, err := time.Parse(time.RFC3339, val)
 			if err != nil {
 				return nil, errors.New("invalid_time")
+			}
+			if k == "end" {
+				until = t
 			}
 			q = q.Where(clause, t.Unix())
 		}
@@ -186,6 +228,7 @@ func (r *poolRuntime) history(id, action string, query url.Values) (any, error) 
 		if common.UnmarshalJsonStr(row.Document, &item) != nil {
 			return nil, errors.New("record_unavailable")
 		}
+		delete(item, "planning_context")
 		delete(item, "customer")
 		delete(item, "exposure")
 		delete(item, "simulated")
@@ -198,6 +241,11 @@ func (r *poolRuntime) history(id, action string, query url.Values) (any, error) 
 		item["record_model"] = row.Model
 		items = append(items, item)
 	}
+	if query.Get("phase") == "dispatch" && len(rows) > 0 {
+		if err := r.attachAttemptResults(ctx, id, rows, items, until); err != nil {
+			return nil, err
+		}
+	}
 	return map[string]any{"items": items, "next_cursor": cursor, "complete": r.ledger.ready() && r.ledger.pending.Load() == 0}, nil
 }
 
@@ -208,6 +256,10 @@ func (r *poolRuntime) summary(ctx context.Context, id, name, window string) (any
 	switch window {
 	case "60m", "":
 		window = "60m"
+	case "24h":
+		start = now.Add(-24 * time.Hour)
+	case "3d":
+		start = now.Add(-72 * time.Hour)
 	case "today":
 		t := now.In(pools.Shanghai)
 		start = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, pools.Shanghai)
@@ -215,6 +267,15 @@ func (r *poolRuntime) summary(ctx context.Context, id, name, window string) (any
 		start = now.Add(-7 * 24 * time.Hour)
 	default:
 		return nil, errors.New("invalid_window")
+	}
+	plan := r.currentPlan(id, name)
+	cacheable := r.requireActive && plan != nil && r.leader() && r.ledger.ready() && r.ledger.pending.Load() == 0
+	var key summaryKey
+	if cacheable {
+		key = summaryKey{pool: id, model: name, window: window, plan: plan, version: cfg.Version, settings: v.Settings.Version, epoch: r.epoch.Load(), catalog: poolHash(v.Catalog)}
+		if cached := r.reports.get(key, now); cached != nil {
+			return cached, nil
+		}
 	}
 	from := start
 	if now.Add(-time.Hour).Before(from) {
@@ -224,7 +285,9 @@ func (r *poolRuntime) summary(ctx context.Context, id, name, window string) (any
 	if err != nil {
 		return nil, err
 	}
-	plan := r.currentPlan(id, name)
+	if r.requireActive {
+		d.measure, d.measureFrom = v.Catalog, start
+	}
 	stats, err := d.stats(cfg, name, start, now, plan)
 	if err != nil {
 		return nil, err
@@ -243,7 +306,22 @@ func (r *poolRuntime) summary(ctx context.Context, id, name, window string) (any
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"stats": stats, "previous": previous, "plan": plan, "pool_id": id, "model": name, "version": cfg.Version, "complete": r.ledger.ready() && r.ledger.pending.Load() == 0}, nil
+	out := map[string]any{"stats": stats, "previous": previous, "plan": plan, "pool_id": id, "model": name, "version": cfg.Version, "complete": r.ledger.ready() && r.ledger.pending.Load() == 0}
+	if r.requireActive && plan != nil && plan.Version == cfg.RoutingVersion && plan.PricingBasis == rateUnit {
+		var opening model.PoolRecord
+		result := r.db.WithContext(ctx).Select("document").Where("pool_id = ? AND model = ? AND kind = ? AND stamp >= ? AND stamp <= ? AND version >= ?", id, name, "plan", start.Unix(), plan.AsOf, plan.Generation).Order("stamp ASC, id ASC").Limit(1).Find(&opening)
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		var first pools.Snapshot
+		if result.RowsAffected == 1 && common.UnmarshalJsonStr(opening.Document, &first) == nil {
+			out["opening_rates"], out["opening_at"] = openingRates(plan, &first), first.AsOf
+		}
+	}
+	if cacheable && out["complete"] == true && ctx.Err() == nil {
+		r.reports.put(key, now, out)
+	}
+	return out, nil
 }
 
 func (r *poolRuntime) integrations() (any, error) {
@@ -276,7 +354,7 @@ func (r *poolRuntime) integrations() (any, error) {
 	if err := r.db.Where("state IN ?", []string{"queued", "claimed", "started"}).Order("priority ASC, stamp ASC").Limit(50).Find(&jobs).Error; err != nil {
 		return nil, err
 	}
-	return map[string]any{"feeds": feeds, "jobs": jobs, "leader": r.leader(), "pending": r.ledger.pending.Load(), "ready": r.ledger.ready(), "probes_disabled": os.Getenv("HC_V7_DISABLE_PROBES") == "true"}, nil
+	return map[string]any{"feeds": feeds, "jobs": jobs, "leader": r.leader(), "pending": r.ledger.pending.Load(), "ready": r.ledger.ready(), "probes_disabled": SchedulerProbesDisabled()}, nil
 }
 
 func PoolRead(action, id string, query url.Values) (any, error) {
@@ -295,6 +373,8 @@ func PoolReadContext(ctx context.Context, action, id string, query url.Values) (
 	}
 	cfg := v.Configs[id]
 	switch action {
+	case "accounts":
+		return r.intakeView(ctx, v)
 	case "pools":
 		out := make([]poolInfo, 0, 3)
 		for _, key := range pools.IDs {
@@ -305,6 +385,8 @@ func PoolReadContext(ctx context.Context, action, id string, query url.Values) (
 		return r.poolInfo(v, id, true), nil
 	case "options":
 		return r.options(v)
+	case "quality-directory":
+		return r.qualityDirectory(v, cfg), nil
 	case "short-config":
 		return r.shortConfig(cfg)
 	case "allocation":
@@ -322,7 +404,7 @@ func PoolReadContext(ctx context.Context, action, id string, query url.Values) (
 	case "summary":
 		return r.summary(ctx, id, name, query.Get("window"))
 	case "audit", "decisions", "plans", "versions":
-		return r.history(id, action, query)
+		return r.history(ctx, id, action, query)
 	case "settings":
 		return v.Settings, nil
 	case "budget":
@@ -330,6 +412,9 @@ func PoolReadContext(ctx context.Context, action, id string, query url.Values) (
 	case "status":
 		return r.integrations()
 	case "quality-refresh":
+		if r.requireActive {
+			return nil, errQualityRefreshDisabled
+		}
 		return qualityScheduleView(r.db, r.now())
 	}
 	return nil, errors.New("unknown_operation")
@@ -435,4 +520,89 @@ func PoolNative(ctx context.Context, actor int, channel int, action, reason stri
 		}
 		return nil
 	})
+}
+
+// openingRates compares planned purchase rates, never settlements. A reused
+// channel ID alone is insufficient evidence that the cost basis is the same.
+func openingRates(current, first *pools.Snapshot) map[int]float64 {
+	out := map[int]float64{}
+	if current == nil || first == nil || first.ID == current.ID || planTimeMS(first) >= planTimeMS(current) ||
+		current.Generation != first.Generation || first.Generation == 0 || current.Pool != first.Pool || current.Model != first.Model ||
+		current.PricingBasis != rateUnit || first.PricingBasis != rateUnit || current.Scale <= 0 || first.Scale <= 0 {
+		return out
+	}
+	for _, l := range current.Lanes {
+		if l.Cost == nil || l.CostUntil <= current.AsOf || l.Revision == "" || l.Actual == "" {
+			continue
+		}
+		for _, start := range first.Lanes {
+			if start.ID == l.ID && start.Actual == l.Actual && start.Revision == l.Revision && start.Cost != nil && start.CostUntil > first.AsOf {
+				out[l.ID] = float64(*start.Cost) / float64(first.Scale)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// Each retry is an independent dispatch. Show its later outcome separately,
+// never the final request result. This read-only join is bounded by the page
+// size and has no effect on the plan, dispatch event or accounting.
+func (r *poolRuntime) attachAttemptResults(ctx context.Context, id string, rows []model.PoolRecord, items []map[string]any, until time.Time) error {
+	keys := make([]string, 0, len(rows))
+	byKey := make(map[string]int, len(rows))
+	attempts := make([]poolEvent, len(rows))
+	for i, row := range rows {
+		ev := &attempts[i]
+		if common.UnmarshalJsonStr(row.Document, ev) != nil {
+			return errors.New("record_unavailable")
+		}
+		if ev.Phase != "dispatch" || ev.PoolID != id || ev.DispatchID == "" || ev.RequestID == "" || ev.Attempt < 1 {
+			continue
+		}
+		k := poolHash("attempt", "outcome", ev.RequestID, ev.Attempt)
+		byKey[k] = i
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	q := r.db.WithContext(ctx).Select("key_hash", "document").Where("key_hash IN ? AND pool_id = ? AND kind = ?", keys, id, "outcome")
+	if !until.IsZero() {
+		q = q.Where("stamp < ?", until.Unix())
+	}
+	var results []model.PoolRecord
+	if err := q.Find(&results).Error; err != nil {
+		return err
+	}
+	for _, row := range results {
+		var o poolEvent
+		if common.UnmarshalJsonStr(row.Document, &o) != nil {
+			return errors.New("record_unavailable")
+		}
+		i, ok := byKey[row.KeyHash]
+		if !ok {
+			continue
+		}
+		e := &attempts[i]
+		if o.Phase != "outcome" || o.PoolID != id || o.RequestID != e.RequestID || o.DispatchID != e.DispatchID ||
+			o.Attempt != e.Attempt || o.Model != e.Model || o.Actual != e.Actual || o.ChannelID != e.ChannelID ||
+			o.PlanID != e.PlanID || o.Revision != e.Revision || o.Version != e.Version || o.Stamp < e.Stamp ||
+			(!until.IsZero() && o.Stamp >= until.UnixMilli()) {
+			continue
+		}
+		result := map[string]any{"stamp_ms": o.Stamp, "user_outcome": o.Outcome}
+		if o.Latency > 0 {
+			result["latency_ms"] = o.Latency
+		}
+		if o.TTFT > 0 {
+			result["ttft_ms"] = o.TTFT
+		}
+		if o.Input > 0 && o.Cached >= 0 && o.Cached <= o.Input {
+			result["input_tokens"] = o.Input
+			result["cache_read_tokens"] = o.Cached
+		}
+		items[i]["attempt_result"] = result
+	}
+	return nil
 }

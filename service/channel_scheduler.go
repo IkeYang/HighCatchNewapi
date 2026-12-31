@@ -409,7 +409,16 @@ func CompleteChannelSchedulerRecoveryProbe(task channelscheduler.RecoveryProbeTa
 	return channelSchedulerEngine.CompleteRecoveryProbe(task, result)
 }
 
+// Fixed gateways receive independent observations through the shared feed.
+// A UI action must never enqueue a second, billable measurement.
+func SchedulerProbesDisabled() bool {
+	return FixedGateway() || os.Getenv("HC_V7_DISABLE_PROBES") == "true"
+}
+
 func RequestManualChannelSchedulerProbe(id int, modelName, group string) error {
+	if SchedulerProbesDisabled() {
+		return errors.New("probes_disabled")
+	}
 	if channelSchedulerEngine == nil {
 		return errors.New("channel scheduler is not initialized")
 	}

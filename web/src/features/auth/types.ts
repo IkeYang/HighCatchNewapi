@@ -89,6 +89,15 @@ export interface ApiResponse<T = unknown> {
 
 export interface SystemStatus {
   quality_lab?: boolean
+  scheduler_probes_disabled?: boolean
+  v7_readiness?: {
+    leader: boolean
+    ledger: boolean
+    published: boolean
+    armed: number
+    routable: number
+    protected: number
+  }
   success?: boolean
   message?: string
   data?: {

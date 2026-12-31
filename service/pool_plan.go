@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -17,10 +18,21 @@ import (
 	"gorm.io/gorm"
 )
 
+// The policy preview and the active plans must observe the same committed
+// evidence. Publication swaps the entire immutable set after the DB commit.
 type poolPlanSet struct {
-	Plans   map[poolKey]*pools.Snapshot
-	Updated time.Time
+	evidence *qualityFile
+	Plans    map[poolKey]*pools.Snapshot
+	Updated  time.Time
 }
+
+func (set *poolPlanSet) quality() *qualityFile {
+	if set == nil {
+		return nil
+	}
+	return set.evidence
+}
+
 type preparedPlan struct {
 	plan   *pools.Snapshot
 	input  pools.Input
@@ -106,6 +118,7 @@ func (d *poolData) evidence(v *poolView, cfg pools.Config, policy pools.Policy, 
 		}
 	}
 	d.ops.apply(&l, policy, rates, native, d.now, v.Settings)
+	d.applyGatewayEvidence(&l, cfg, policy.Model, rates, v.Settings)
 	l.ValidUntil = min(l.CostUntil, l.QualityUntil)
 	if l.CacheUntil > 0 {
 		l.ValidUntil = min(l.ValidUntil, l.CacheUntil)
@@ -129,7 +142,7 @@ func (d *poolData) evidence(v *poolView, cfg pools.Config, policy pools.Policy, 
 		l.Reason = "missing_quality"
 	case l.Cost == nil:
 		l.Reason = "missing_cost"
-	case l.Cache == nil:
+	case !l.HasCacheBound():
 		l.Reason = "missing_cache"
 	default:
 		l.Reason = "eligible"
@@ -146,7 +159,7 @@ func (d *poolData) prepare(v *poolView, cfg pools.Config, policy pools.Policy, n
 	}
 	policy.Members = slices.Clone(policy.Members)
 	slices.SortFunc(policy.Members, func(a, b pools.Member) int { return cmp.Compare(a.ID, b.ID) })
-	s := &pools.Snapshot{ID: uuid.NewString(), Pool: cfg.ID, Model: policy.Model, Version: cfg.RoutingVersion, SettingsVersion: v.Settings.Version, Tariff: policy.Tariff, Unit: policy.Unit, Currency: policy.Currency, Scale: policy.Scale, Rules: policy.Rules, Weights: pools.WeightVersion, AsOf: d.now.Unix(), ValidUntil: d.now.Add(time.Duration(v.Settings.TTL) * time.Minute).Unix(), Status: "unavailable", Scope: "hc_only", Warnings: []string{}}
+	s := &pools.Snapshot{AsOfMS: d.now.UnixMilli(), Profile: cfg.SelectedProfile(policy.Model), ID: uuid.NewString(), Pool: cfg.ID, Model: policy.Model, Version: cfg.RoutingVersion, SettingsVersion: v.Settings.Version, Tariff: policy.Tariff, Unit: policy.Unit, Currency: policy.Currency, Scale: policy.Scale, Rules: policy.Rules, Weights: pools.WeightVersion, AsOf: d.now.Unix(), ValidUntil: d.now.Add(time.Duration(v.Settings.TTL) * time.Minute).Unix(), Status: "unavailable", Scope: "hc_only", Warnings: []string{}}
 	if cfg.Binding != nil {
 		s.Generation = cfg.Binding.Generation
 	}
@@ -159,21 +172,61 @@ func (d *poolData) prepare(v *poolView, cfg pools.Config, policy pools.Policy, n
 		s.ValidUntil = min(s.ValidUntil, s.RevenueUntil)
 	}
 	d.ops.price(s, cfg, d.now.Unix())
-	in := pools.Input{Group: cfg.ID, Rules: &policy.Rules}
+	var mapping []string
+	for _, m := range policy.Members {
+		l := d.evidence(v, cfg, policy, m, native, s.PricingBasis == rateUnit)
+		if l.QualitySource == "dmit_window" && !slices.Contains(s.Warnings, "dmit_window") {
+			s.Warnings = append(s.Warnings, "dmit_window")
+		}
+		if l.CacheSource == pools.ColdCache && !slices.Contains(s.Warnings, pools.ColdCache) {
+			s.Warnings = append(s.Warnings, pools.ColdCache)
+		}
+		s.Lanes = append(s.Lanes, l)
+		mapping = append(mapping, fmt.Sprintf("%d:%s:%s", m.ID, l.Revision, l.Actual))
+	}
+	s.Mapping = poolHash(mapping)
+	if d.licensed != nil {
+		s.Projection = pools.StandbyProjection
+		s.Inputs = &pools.PlanningContext{Inherited: policy.Inherit, Admission: make([]string, len(s.Lanes))}
+		for i, l := range s.Lanes {
+			s.Inputs.Admission[i] = l.Reason
+		}
+	}
+	in := buildLongInput(s, policy)
+	starts := float64(d.planned.starts[policy.Model])
+	if starts == 0 && d.ops != nil && d.ops.group.AsOf+900 > d.now.Unix() {
+		for _, l := range s.Lanes {
+			if x, ok := d.ops.group.ByChannel[inputIdentity{l.ID, l.Revision, l.Actual}][policy.Model]; ok {
+				starts += float64(x.Delivered)
+			}
+		}
+	}
+	if starts == 0 {
+		starts = 1
+		s.Warnings = append(s.Warnings, "equal_volume_assumption")
+	}
+	return preparedPlan{s, in, starts, policy}, nil
+}
+
+// buildLongInput performs the same delivery-tier, minimum reserve and
+// profitability checks for real planning and frozen rule comparisons.
+func buildLongInput(s *pools.Snapshot, policy pools.Policy) pools.Input {
+	in := pools.Input{Group: s.Pool, Rules: &policy.Rules}
 	if policy.Strategy == "auto" {
-		in.Profile = cfg.SelectedProfile(policy.Model)
+		in.Profile = s.Profile
 	}
 	if s.Revenue != nil {
 		in.Price = common.GetPointer(float64(*s.Revenue) / float64(s.Scale))
 	} else {
 		s.Warnings = append(s.Warnings, "unknown_revenue")
 	}
-	var mapping []string
 	best := 3
-	for _, m := range policy.Members {
-		l := d.evidence(v, cfg, policy, m, native, s.PricingBasis == rateUnit)
-		s.Lanes = append(s.Lanes, l)
-		mapping = append(mapping, fmt.Sprintf("%d:%s:%s", m.ID, l.Revision, l.Actual))
+	for _, l := range s.Lanes {
+		// An ineligible historical leader cannot block a healthy lower
+		// sample tier when its price, authorization or evidence disappears.
+		if s.Projection == pools.StandbyProjection && (l.Reason != "eligible" || l.Cost == nil || s.Revenue != nil && *l.Cost > *s.Revenue) {
+			continue
+		}
 		switch l.Reason {
 		case "pool_drain", "not_authorized", "technical_hold", "paused", "drain", "zero_weight", "credential_changed":
 			continue
@@ -186,7 +239,6 @@ func (d *poolData) prepare(v *poolView, cfg pools.Config, policy pools.Policy, n
 			best = min(best, 2)
 		}
 	}
-	s.Mapping = poolHash(mapping)
 	for i := range s.Lanes {
 		l := &s.Lanes[i]
 		a := pools.Account{ID: strconv.Itoa(l.ID), Source: l.Source, State: "down", Final: l.Final, New: l.New, Bad: l.Bad, Tokens: l.Tokens, S: policy.Thresholds.First}
@@ -227,19 +279,7 @@ func (d *poolData) prepare(v *poolView, cfg pools.Config, policy pools.Policy, n
 		}
 		in.Accounts = append(in.Accounts, a)
 	}
-	starts := float64(d.planned.starts[policy.Model])
-	if starts == 0 && d.ops != nil && d.ops.group.AsOf+900 > d.now.Unix() {
-		for _, l := range s.Lanes {
-			if x, ok := d.ops.group.ByChannel[inputIdentity{l.ID, l.Revision, l.Actual}][policy.Model]; ok {
-				starts += float64(x.Delivered)
-			}
-		}
-	}
-	if starts == 0 {
-		starts = 1
-		s.Warnings = append(s.Warnings, "equal_volume_assumption")
-	}
-	return preparedPlan{s, in, starts, policy}, nil
+	return in
 }
 
 func (d *poolData) rapidCarry(cfg pools.Config) (float64, float64, *float64, string, error) {
@@ -287,6 +327,9 @@ func finishPlan(pp preparedPlan, result pools.Result, err error) {
 		}
 	}
 	s.Digest = poolHash("plan-v7", s.Pool, s.Model, s.Mapping, s.Tariff, s.Unit, s.PricingBasis, s.RevenueSource, s.Version, s.SettingsVersion, pp.policy, s.Lanes, s.Revenue, s.RevenueUntil, s.Status, s.Plan, s.Scope, s.Warnings)
+	if s.Inputs != nil {
+		s.Digest = poolHash(s.Digest, s.Projection, s.Inputs)
+	}
 }
 
 // buildPoolPlans also backs draft preview. A model override replaces just its
@@ -294,11 +337,17 @@ func finishPlan(pp preparedPlan, result pools.Result, err error) {
 func (d *poolData) buildPoolPlans(ctx context.Context, v *poolView, cfg pools.Config, override *pools.Policy, native scheduler.Snapshot) (map[poolKey]*pools.Snapshot, error) {
 	policies := map[string]pools.Policy{}
 	for name := range cfg.Models {
+		if d.licensed != nil && !d.licensed[name] {
+			continue
+		}
 		if p := cfg.Policy(name); p != nil {
 			policies[name] = *p
 		}
 	}
 	if override != nil {
+		if d.licensed != nil && !d.licensed[override.Model] {
+			return nil, errors.New("model_not_authorized")
+		}
 		policies[override.Model] = *override
 	}
 	var names []string
@@ -307,7 +356,7 @@ func (d *poolData) buildPoolPlans(ctx context.Context, v *poolView, cfg pools.Co
 	}
 	slices.Sort(names)
 	set := map[poolKey]*pools.Snapshot{}
-	var rapid []preparedPlan
+	var rapid, allRapid []preparedPlan
 	var demands []pools.RapidDemand
 	for _, name := range names {
 		pp, err := d.prepare(v, cfg, policies[name], native)
@@ -315,6 +364,9 @@ func (d *poolData) buildPoolPlans(ctx context.Context, v *poolView, cfg pools.Co
 			return nil, err
 		}
 		set[poolKey{cfg.ID, name}] = pp.plan
+		if cfg.ID == pools.Rapid && pp.policy.Strategy != "native" && pp.plan.Inputs != nil {
+			allRapid = append(allRapid, pp)
+		}
 		if cfg.ID == pools.Rapid && pp.policy.Strategy != "native" && slices.ContainsFunc(pp.input.Accounts, func(a pools.Account) bool { return a.State != "down" }) {
 			rapid = append(rapid, pp)
 			demands = append(demands, pools.RapidDemand{Input: pp.input, Currency: pp.policy.Currency, PriceScale: float64(pp.plan.Scale), Starts: pp.starts})
@@ -327,10 +379,16 @@ func (d *poolData) buildPoolPlans(ctx context.Context, v *poolView, cfg pools.Co
 		result, err := pools.Solve(ctx, pp.input)
 		finishPlan(pp, result, err)
 	}
-	if len(rapid) > 0 {
+	if len(rapid) > 0 || len(allRapid) > 0 {
 		tokens, hits, cache, scope, err := d.rapidCarry(cfg)
 		if err != nil {
 			return nil, err
+		}
+		for i, pp := range allRapid {
+			pp.plan.Inputs.Joint = freezeRapidInputs(allRapid, i, tokens, hits, cache, scope == "whole_group")
+		}
+		if len(rapid) == 0 {
+			return set, nil
 		}
 		for i, pp := range rapid {
 			pp.plan.Scope = scope
@@ -360,13 +418,14 @@ func (r *poolRuntime) preview(ctx context.Context, v *poolView, cfg pools.Config
 	if err != nil {
 		return nil, err
 	}
+	f, _ := r.readEvidence(ctx, now, v)
+	d.quality = f
 	plans, err := d.buildPoolPlans(ctx, v, cfg, &p, poolNativeState())
 	if err != nil {
 		return nil, err
 	}
 	plan := plans[poolKey{cfg.ID, p.Model}]
 	if r.usesShort(cfg, p.Model) && p.Strategy == "auto" {
-		f, _ := readQualityHistory(ctx, now, &r.replays.snapshot)
 		if err := protectPlan(ctx, plan, cfg, f, now); err != nil {
 			return nil, err
 		}
@@ -379,6 +438,8 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 		// The lab has no dispatch plans or plan ledger, even on a forced refresh.
 		return nil
 	}
+	r.publication.Lock()
+	defer r.publication.Unlock()
 	v, now := r.view.Load(), r.now()
 	if !r.leader() || !r.ledger.ready() {
 		return model.ErrPoolStandby
@@ -386,8 +447,9 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 	previous := r.plans.Load()
 	next := &poolPlanSet{Plans: map[poolKey]*pools.Snapshot{}, Updated: now}
 	native := poolNativeState()
-	evidence, _ := readQualityHistory(ctx, now, &r.replays.snapshot)
-	r.qualityEvidence.Store(evidence)
+	evidence, _ := r.readEvidence(ctx, now, v)
+	next.evidence = evidence
+	var issued []*pools.Snapshot
 	for _, id := range pools.IDs {
 		cfg := v.Configs[id]
 		if len(cfg.Models) == 0 {
@@ -397,6 +459,7 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 		if err != nil {
 			return err
 		}
+		d.quality = evidence
 		plans, err := d.buildPoolPlans(ctx, v, cfg, nil, native)
 		if err != nil {
 			return err
@@ -419,21 +482,57 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 					}
 				}
 			}
-			if err := r.transaction(func(tx *gorm.DB) error {
-				if r.view.Load().Configs[id].RoutingVersion != cfg.RoutingVersion || r.view.Load().Settings.Version != v.Settings.Version {
-					return errors.New("stale_plan")
-				}
-				return storePoolRecord(tx, model.PoolRecord{KeyHash: poolHash("plan", plan.ID), Kind: "plan", PoolID: id, Model: key.model, PlanID: plan.ID, Stamp: now.Unix(), Reason: plan.Status, Version: cfg.RoutingVersion}, plan)
-			}); err != nil {
-				return err
-			}
+			issued = append(issued, plan)
 			next.Plans[key] = plan
 		}
 	}
-	if r.leader() && ctx.Err() == nil {
-		r.plans.Store(next)
+	// Never hold a write transaction while reading history or solving. A
+	// partial batch would create orphaned plans during historical replay.
+	r.refresh.Lock()
+	defer r.refresh.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return ctx.Err()
+	if !r.leader() || !r.ledger.ready() {
+		return model.ErrPoolStandby
+	}
+	live := r.view.Load()
+	if live != v && poolHash(live.Configs, live.Settings, live.Catalog) != poolHash(v.Configs, v.Settings, v.Catalog) {
+		return errors.New("stale_plan")
+	}
+	if len(issued) > 0 {
+		err := r.transaction(func(tx *gorm.DB) error {
+			// A command may already have committed while its reload waits
+			// for the refresh lock. Check the durable versions as well.
+			var rows []model.PoolControl
+			if err := tx.Select("scope", "version").Find(&rows).Error; err != nil {
+				return err
+			}
+			for _, row := range rows {
+				expected := v.Configs[row.Scope].Version
+				if row.Scope == "settings" {
+					expected = v.Settings.Version
+				}
+				if row.Version != expected {
+					return errors.New("stale_plan")
+				}
+			}
+			for _, plan := range issued {
+				if err := storePoolRecord(tx, model.PoolRecord{KeyHash: poolHash("plan", plan.ID), Kind: "plan", PoolID: plan.Pool, Model: plan.Model, PlanID: plan.ID, Stamp: plan.AsOf, Reason: plan.Status, Version: plan.Version}, persistedPlan(plan)); err != nil {
+					return err
+				}
+			}
+			if !r.leader() || !r.ledger.ready() {
+				return model.ErrPoolStandby
+			}
+			return ctx.Err()
+		})
+		if err != nil {
+			return err
+		}
+	}
+	r.plans.Store(next)
+	return nil
 }
 func (r *poolRuntime) planningLoop(ctx context.Context, minutes <-chan time.Time) {
 	var last time.Time
@@ -464,4 +563,47 @@ func (r *poolRuntime) planningLoop(ctx context.Context, minutes <-chan time.Time
 		}
 		last = r.now()
 	}
+}
+
+// stagePolicyPlans uses the validated preview's projection and the same
+// evidence cut-off. All models share a pool routing version, so even an
+// unchanged peer needs a new plan ID for historical dispatch attribution.
+func (r *poolRuntime) stagePolicyPlans(tx *gorm.DB, v *poolView, cfg pools.Config, stage *shortImpact) (*poolPlanSet, error) {
+	now := r.now()
+	current := r.plans.Load()
+	if current == nil || cfg.Binding == nil || stage.prepared == nil || cfg.RoutingVersion != stage.Next.Version {
+		return nil, poolConflict("preview_stale", cfg.Version-1)
+	}
+	next := &poolPlanSet{Updated: now, evidence: current.evidence, Plans: maps.Clone(current.Plans)}
+	for key, previous := range current.Plans {
+		if key.pool != cfg.ID {
+			continue
+		}
+		selected := previous
+		if revised := stage.prepared[key.model]; revised != nil {
+			selected = revised
+		}
+		if selected == nil || selected.Version != v.Configs[cfg.ID].RoutingVersion ||
+			selected.SettingsVersion != v.Settings.Version || selected.Generation != cfg.Binding.Generation ||
+			selected.ValidUntil <= now.Unix() {
+			return nil, poolConflict("preview_stale", cfg.Version-1)
+		}
+		plan := *selected
+		plan.ID, plan.Version = uuid.NewString(), cfg.RoutingVersion
+		plan.AsOfMS, plan.AsOf = now.UnixMilli(), now.Unix()
+		plan.Profile = cfg.SelectedProfile(key.model)
+		policy := cfg.ShortFor(key.model)
+		plan.ShortPolicy = &policy
+		plan.Digest = poolHash("policy-activation", selected.Digest, stage.Digest, plan.Version, key.model)
+		if previous != nil && cfg.Models[key.model].Mode.Mode == pools.Active && autoPlanReady(v, v.Configs[cfg.ID], key.model, previous, now) &&
+			!autoPlanReady(v, cfg, key.model, &plan, now) {
+			return nil, poolConflict("active_plan_infeasible", cfg.Version-1)
+		}
+		if err := storePoolRecord(tx, model.PoolRecord{KeyHash: poolHash("plan", plan.ID), Kind: "plan",
+			PoolID: cfg.ID, Model: key.model, PlanID: plan.ID, Stamp: plan.AsOf, Reason: plan.Status, Version: plan.Version}, persistedPlan(&plan)); err != nil {
+			return nil, err
+		}
+		next.Plans[key] = &plan
+	}
+	return next, nil
 }

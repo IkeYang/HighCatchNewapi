@@ -61,6 +61,13 @@ func (e qualityProbe) valid() bool {
 func (e qualityProbe) expires() int64 { return min(e.UntilMS, e.Observed+qualityGapMS) }
 
 type qualityFile struct {
+	RemoteFeed    bool            `json:"remote_feed,omitempty"`
+	Remote        []remoteQuality `json:"streams,omitempty"`
+	strictTime    bool
+	matureSamples map[qualityBinding][]int64
+	research      bool
+	latest        map[qualityBinding]remoteStatus
+	path          string
 	MonitorCohort bool             `json:"monitor_cohort,omitempty"`
 	Schema        int              `json:"schema_version"`
 	Source        string           `json:"source"`
@@ -107,13 +114,13 @@ func readQualityFile(ctx context.Context, now time.Time, cache *atomic.Pointer[q
 		return nil, "unavailable"
 	}
 	shared := !qualityHistoryPathPrivate(path, info)
-	if shared && (!common.QualityLab || schema != replaySchema || path != os.Getenv("QUALITY_REPLAY_PATH") || !labSharedReplay(path, info)) {
+	if shared && (schema != replaySchema || path != os.Getenv("QUALITY_REPLAY_PATH") || !labSharedReplay(path, info)) {
 		return nil, "unavailable"
 	}
 	// Always validate permissions before reusing the immutable index. A
 	// future observation excluded on the last read must become visible on time.
 	ms := now.UnixMilli()
-	if old := cache.Load(); old != nil && old.Schema == schema && old.file != nil && (!shared || old.MonitorCohort) && (!old.MonitorCohort || common.QualityLab) && ms >= old.readAt && (old.recheck == 0 || ms < old.recheck) &&
+	if old := cache.Load(); old != nil && old.Schema == schema && old.file != nil && (!shared || old.MonitorCohort || old.RemoteFeed) && (!old.MonitorCohort || common.QualityLab) && (!old.RemoteFeed || !common.QualityLab) && ms >= old.readAt && (old.recheck == 0 || ms < old.recheck) &&
 		os.SameFile(info, old.file) && info.Size() == old.file.Size() && info.ModTime().Equal(old.file.ModTime()) {
 		return old, "dmit_v2"
 	}
@@ -126,22 +133,37 @@ func readQualityFile(ctx context.Context, now time.Time, cache *atomic.Pointer[q
 	if err != nil || !os.SameFile(info, opened) || opened.Mode() != info.Mode() || opened.Size() != info.Size() {
 		return nil, "unavailable"
 	}
-	f := qualityFile{file: opened, readAt: ms}
+	f := qualityFile{file: opened, path: path, readAt: ms}
 	dec := common.NewJSONStreamDecoder(historyReader{ctx, io.LimitReader(fd, (64<<20)+1)})
 	dec.DisallowUnknownFields()
 	if dec.Decode(&f) != nil || dec.Decode(new(any)) != io.EOF || f.Schema != schema || f.Source != "dmit_v2" || f.Synced <= 0 || f.Synced > now.UnixMilli()+30000 || len(f.Bindings) > 2048 || len(f.Events) > 200000 {
 		return nil, "unavailable"
 	}
-	if shared && !f.MonitorCohort || ctx.Err() != nil || f.index(ms) != nil || ctx.Err() != nil {
+	if shared && !f.MonitorCohort && !f.RemoteFeed || ctx.Err() != nil || f.index(ms) != nil || ctx.Err() != nil {
 		return nil, "unavailable"
 	}
-	cache.Store(&f)
-	return &f, "dmit_v2"
+	// File reads can overlap a publisher's atomic rename. An older or
+	// unrelated document must never replace the latest validated feed.
+	for {
+		prior := cache.Load()
+		if prior != nil && prior.RemoteFeed && prior.path == path && (!f.RemoteFeed || f.Synced < prior.Synced) {
+			return nil, "unavailable"
+		}
+		if cache.CompareAndSwap(prior, &f) {
+			return &f, "dmit_v2"
+		}
+	}
 }
 
 func (f *qualityFile) index(now int64) error {
 	bad := errors.New("invalid_quality_history")
-	if f.MonitorCohort && (!common.QualityLab || f.Schema != replaySchema) {
+	if f.RemoteFeed {
+		return f.validateRemote()
+	}
+	if len(f.Remote) > 0 {
+		return bad
+	}
+	if f.MonitorCohort && (!common.QualityLab && !f.research || f.Schema != replaySchema) {
 		return bad
 	}
 	f.streams = make(map[qualityBinding][]qualityProbe)
@@ -172,7 +194,11 @@ func (f *qualityFile) index(now int64) error {
 		if f.Schema == replaySchema {
 			// A later fingerprint may finish before a drawing. At equal times
 			// process the result before its associated batch observation.
-			return cmp.Or(cmp.Compare(max(a.Observed, a.Available), max(b.Observed, b.Available)),
+			av, bv := max(a.Observed, a.Available), max(b.Observed, b.Available)
+			if f.strictTime {
+				av, bv = max(av, a.Seen), max(bv, b.Seen)
+			}
+			return cmp.Or(cmp.Compare(av, bv),
 				cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.Observed, b.Observed), cmp.Compare(a.ID, b.ID))
 		}
 		return cmp.Or(cmp.Compare(a.Observed, b.Observed), cmp.Compare(a.ID, b.ID))
@@ -215,6 +241,9 @@ func (f *qualityFile) index(now int64) error {
 		// For retrospective simulation we know upstream availability, but never
 		// assume a historical local read. Preserve observation order on backfill.
 		e.at = max(e.Observed, e.Available)
+		if f.strictTime {
+			e.at = max(e.at, e.Seen)
+		}
 		if len(line) > 0 {
 			e.at = max(e.at, line[len(line)-1].at)
 		}
@@ -277,18 +306,25 @@ func (c *qualityCursor) weight(at int64) (*pools.ShortState, bool, int64) {
 
 func (r *poolRuntime) usesShort(cfg pools.Config, name string) bool {
 	mc := cfg.Models[name]
-	return r.shortQuality[cfg.ID] && mc.Current != nil && mc.Current.Strategy == "auto" && (mc.Short != nil || cfg.Short != nil)
+	return r.shortQuality[cfg.ID] && mc.Current != nil && mc.Current.Strategy == "auto" && (r.requireActive || mc.Short != nil || cfg.Short != nil)
 }
 
 // Apply only once, after the selected V7 profile and Rapid joint optimization.
-// An uncertain lane keeps V7's own base; a manual grade is always authoritative.
+// A manual grade controls long-window Q, but cannot lift an incident hold
+// or skip the recovery of a confirmed pause.
 func protectPlan(ctx context.Context, s *pools.Snapshot, cfg pools.Config, f *qualityFile, now time.Time) error {
-	if s == nil || s.Plan == nil || s.Plan.Basis == nil || s.ShortApplied || cfg.Binding == nil || f == nil {
+	if s == nil || s.ShortApplied || cfg.Binding == nil {
 		return nil
 	}
 	policy := cfg.ShortFor(s.Model)
 	if !policy.Valid() {
 		return errors.New("invalid_short_policy")
+	}
+	s.ShortPolicy = &policy
+	// Retain the effective policy version even if a rescue period has no
+	// feasible mix. This does not mark the algorithm as applied.
+	if s.Plan == nil || s.Plan.Basis == nil || f == nil || f.research || f.MonitorCohort {
+		return nil
 	}
 	at := now.UnixMilli()
 	h := make([]float64, len(s.Lanes))
@@ -304,17 +340,29 @@ func protectPlan(ctx context.Context, s *pools.Snapshot, cfg pools.Config, f *qu
 	for i, l := range s.Lanes {
 		h[i], base[i], weights[i].Base = 100, l.Share, l.Share
 		b, ok := byChannel[l.ID]
-		if !ok || !b.matches(l) || l.QualitySource == "manual" {
+		if !ok || !b.matches(l) || l.QualitySource == "manual" && !f.strictTime {
 			continue
 		}
-		var c qualityCursor
-		c.advance(policy, f.streams[b], at)
-		state, held, end := c.weight(at)
-		if state == nil {
+		var c replayCursor
+		var state *pools.ShortState
+		var held bool
+		var end int64
+		if f.Schema == replaySchema {
+			c.advanceCadence(policy, f.streams[b], at)
+			state, held, end = c.cadenceWeight(at)
+		} else {
+			c.advance(policy, f.streams[b], at)
+			state, held, end = c.weight(at)
+		}
+		if state == nil || l.QualitySource == "manual" && state.Mode == "live" && c.clearance() == "" {
 			continue
 		}
 		if b.Until > 0 {
-			end = min(end, b.Until)
+			if end == 0 {
+				end = b.Until
+			} else {
+				end = min(end, b.Until)
+			}
 		}
 		anyEvidence = true
 		weights[i].State, weights[i].Held, weights[i].UntilMS = state, held, end
@@ -338,16 +386,31 @@ func protectPlan(ctx context.Context, s *pools.Snapshot, cfg pools.Config, f *qu
 	}
 	s.ShortApplied = true
 	s.Plan.Shares = shares
+	var standby bool
 	for i := range s.Lanes {
 		w := &weights[i]
 		if target != nil {
 			w.Target = target[i]
+		}
+		if shares[i] > 1e-9 && s.Projection == pools.StandbyProjection {
+			// A promoted zero-base channel was not able to limit the
+			// original long-term TTL. Its evidence must bound the new plan.
+			if end := s.Lanes[i].ValidUntil; end > 0 {
+				s.ValidUntil = min(s.ValidUntil, end)
+			}
+			if base[i] <= 1e-9 && h[i] == 100 && s.QualityStandby(s.Lanes[i]) {
+				w.Standby = true
+				standby = true
+			}
 		}
 		if w.UntilMS > 0 {
 			s.ValidUntil = min(s.ValidUntil, w.UntilMS/1000)
 		}
 		s.Lanes[i].Short = w
 		s.Lanes[i].Share = shares[i]
+	}
+	if standby {
+		s.Warnings = append(s.Warnings, "quality_standby")
 	}
 	s.Digest = poolHash("short-v3", s.Digest, policy, s.Lanes)
 	return nil

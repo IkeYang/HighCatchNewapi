@@ -52,6 +52,12 @@ export function useText(zone = 'Asia/Shanghai') {
     unconfigured: t('History reader not configured'),
     unavailable: t('Reader unavailable. Showing local evidence only.'),
     no_history: t('No probe history available'),
+    missing_rule_inputs: t(
+      'Some plans predate the recorded optimization inputs. No candidate allocation is shown for those intervals.'
+    ),
+    missing_policy: t(
+      'No recorded policy for part of this period. Only observations and the candidate curve are available there.'
+    ),
     missing_plan: t('Missing plan. Historical shares cannot be reconstructed.'),
     missing_session: t('No confirmed session evidence'),
     cold_start: t('Cold start from the first valid probe'),

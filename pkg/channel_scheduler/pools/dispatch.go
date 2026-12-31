@@ -28,6 +28,7 @@ type Lane struct {
 	First        *float64 `json:"first_pct"`
 	Final        *float64 `json:"final_pct"`
 	QualityN     int      `json:"quality_n"`
+	MaturityN    int      `json:"maturity_n,omitempty"`
 	LastQuality  int64    `json:"last_quality"`
 	HoldUntil    int64    `json:"hold_until"`
 	Quality      string   `json:"quality_state"`
@@ -45,33 +46,102 @@ type Lane struct {
 	QualityUntil int64    `json:"quality_until"`
 }
 
+// ColdCache marks a lower bound only for admission of a verified account
+// that has no delivered input yet. Cache stays nil in records and the UI.
+const ColdCache = "cold_lower_bound"
+
+func (l Lane) HasCacheBound() bool {
+	return l.Cache != nil || l.CacheSource == ColdCache
+}
+func (l Lane) CacheBound() float64 {
+	if l.Cache != nil {
+		return *l.Cache
+	}
+	return 0
+}
+
+// PlanningContext contains only the original pre-optimization inputs.
+// It is recorded with the private plan ledger, not passed through to the
+// management and relay APIs. Rapid requires its peers' contemporaneous
+// demand and carry, including the effect of non-controllable deliveries.
+type PlanningContext struct {
+	Admission []string      `json:"admission"`
+	Inherited bool          `json:"inherited"`
+	Joint     *JointContext `json:"joint,omitempty"`
+}
+
+type JointContext struct {
+	Index   int           `json:"index"`
+	Starts  float64       `json:"starts"`
+	Tokens  float64       `json:"tokens"`
+	Hits    float64       `json:"hits"`
+	Rolling *float64      `json:"rolling,omitempty"`
+	Whole   bool          `json:"whole"`
+	Peers   []PeerContext `json:"peers"`
+}
+
+// A peer's price, measured reliability and source grouping are solver
+// inputs. No credential, remote identity or exposure history is needed.
+type PeerContext struct {
+	Rules     Rules      `json:"rules"`
+	Inherited bool       `json:"inherited"`
+	Strategy  string     `json:"strategy"`
+	Profile   string     `json:"profile"`
+	Starts    float64    `json:"starts"`
+	Revenue   *int64     `json:"revenue"`
+	Scale     int64      `json:"scale"`
+	Currency  string     `json:"currency"`
+	Lanes     []PeerLane `json:"lanes"`
+}
+type PeerLane struct {
+	ID        int      `json:"id"`
+	Source    string   `json:"source"`
+	BP        int      `json:"bp,omitempty"`
+	Admission string   `json:"admission"`
+	Cost      *int64   `json:"cost,omitempty"`
+	Cache     *float64 `json:"cache,omitempty"`
+	Q         *float64 `json:"q,omitempty"`
+	Final     *float64 `json:"final,omitempty"`
+	First     *float64 `json:"first,omitempty"`
+	Low       bool     `json:"low,omitempty"`
+	Tokens    float64  `json:"tokens,omitempty"`
+	New       bool     `json:"new,omitempty"`
+	Bad       bool     `json:"bad,omitempty"`
+	Quality   string   `json:"quality,omitempty"`
+}
+
 type Snapshot struct {
-	Generation      int64    `json:"binding_generation,omitempty"`
-	ShortApplied    bool     `json:"short_quality_applied,omitempty"`
-	PricingBasis    string   `json:"pricing_basis,omitempty"`
-	RevenueSource   string   `json:"revenue_source,omitempty"`
-	ID              string   `json:"plan_id"`
-	Pool            string   `json:"pool_id"`
-	Model           string   `json:"model"`
-	Version         int64    `json:"config_version"`
-	SettingsVersion int64    `json:"settings_version"`
-	Mapping         string   `json:"mapping_version"`
-	Tariff          string   `json:"tariff_id"`
-	Unit            string   `json:"unit_id"`
-	Currency        string   `json:"currency"`
-	Scale           int64    `json:"score_scale_micros"`
-	Digest          string   `json:"input_digest"`
-	Weights         string   `json:"weights_version"`
-	AsOf            int64    `json:"data_as_of"`
-	ValidUntil      int64    `json:"valid_until"`
-	Revenue         *int64   `json:"revenue_micros"`
-	RevenueUntil    int64    `json:"revenue_until"`
-	Rules           Rules    `json:"rules"`
-	Lanes           []Lane   `json:"lanes"`
-	Status          string   `json:"status"`
-	Scope           string   `json:"scope"`
-	Plan            *Result  `json:"plan"`
-	Warnings        []string `json:"warnings"`
+	Projection      int              `json:"projection_version,omitempty"`
+	Inputs          *PlanningContext `json:"-"`
+	ShortPolicy     *ShortPolicy     `json:"short_policy,omitempty"`
+	Profile         string           `json:"profile,omitempty"`
+	AsOfMS          int64            `json:"as_of_ms,omitempty"`
+	Generation      int64            `json:"binding_generation,omitempty"`
+	ShortApplied    bool             `json:"short_quality_applied,omitempty"`
+	PricingBasis    string           `json:"pricing_basis,omitempty"`
+	RevenueSource   string           `json:"revenue_source,omitempty"`
+	ID              string           `json:"plan_id"`
+	Pool            string           `json:"pool_id"`
+	Model           string           `json:"model"`
+	Version         int64            `json:"config_version"`
+	SettingsVersion int64            `json:"settings_version"`
+	Mapping         string           `json:"mapping_version"`
+	Tariff          string           `json:"tariff_id"`
+	Unit            string           `json:"unit_id"`
+	Currency        string           `json:"currency"`
+	Scale           int64            `json:"score_scale_micros"`
+	Digest          string           `json:"input_digest"`
+	Weights         string           `json:"weights_version"`
+	AsOf            int64            `json:"data_as_of"`
+	ValidUntil      int64            `json:"valid_until"`
+	Revenue         *int64           `json:"revenue_micros"`
+	RevenueUntil    int64            `json:"revenue_until"`
+	Rules           Rules            `json:"rules"`
+	Lanes           []Lane           `json:"lanes"`
+	Status          string           `json:"status"`
+	Scope           string           `json:"scope"`
+	Plan            *Result          `json:"plan"`
+	Warnings        []string         `json:"warnings"`
 }
 
 type Exposure struct {
@@ -441,6 +511,16 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 			continue
 		}
 		o := newOption(p, lane, now)
+		if p.Projection == StandbyProjection && p.ShortApplied {
+			if lane.Short != nil && lane.Short.State != nil && lane.Short.State.H <= 0 {
+				continue
+			}
+			// A constrained handoff is part of the published mix. Do not
+			// discard it by ranking the two delivery tiers a second time.
+			if lane.Share > 0 && lane.Short != nil && lane.Short.Standby && p.QualityStandby(lane) {
+				o.tier = 0
+			}
+		}
 		o.suspect = b.suspect(lane.Source, now)
 		o.exposure = exposureForLane(lane, p.Pool, user, shadow, now)
 		o.safe = all.permits(o.exposure, p.Rules.Limits, false) && personal.permits(o.exposure, p.Rules.Limits, true)
@@ -496,6 +576,9 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 		winner = normal[chosen]
 		res.Normal = true
 		res.Decision, res.Reason = "normal", "share_deficit"
+		if p.Projection == StandbyProjection && winner.l.Short != nil && winner.l.Short.Standby {
+			res.Reason = "quality_standby"
+		}
 		if winner.finance == 1 {
 			res.Decision = "thin"
 		}

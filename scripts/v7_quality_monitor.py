@@ -136,6 +136,25 @@ def current_probe(token, probe, image):
 
 def read(path, token, sample):
     if path == "/summary":
+        folder = os.getenv("QUALITY_GATEWAY_DIR")
+        if folder and sample is None:
+            # Never fall back to another batch request per browser.
+            path = Path(folder) / "summary.json"
+            require(not path.is_symlink() and path.stat().st_size <= 4 << 20, "bad_snapshot")
+            data = json.loads(path.read_bytes())
+            now = dt.datetime.now(quality.UTC)
+            age = (now - quality.timestamp(data["as_of"])).total_seconds()
+            data["connected"] = 0 <= age <= 180
+            for row in data["scores"]:
+                if not quality.valid(row, now):
+                    row["score"] = None
+                    if row["status"] == "ok":
+                        row["status"] = "stale"
+                if row.get("rate") is not None and quality.timestamp(row["rate_valid_until"]) <= now:
+                    row["rate"] = None
+            data["valid_scores"] = sum(r["score"] is not None for r in data["scores"])
+            data["unavailable_or_expired"] = len(data["scores"]) - data["valid_scores"]
+            return data
         return monitor_summary(token, sample)
     if sample is None:
         if path == "/costs":

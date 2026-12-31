@@ -1,0 +1,12 @@
+[Unit]
+Description=HighCatch V7 gateway private read-only monitor
+[Socket]
+ListenStream=/run/hcv7proxy/monitor.sock
+SocketUser=hcv7prod
+SocketGroup=hcv7prod
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+Backlog=6
+[Install]
+WantedBy=sockets.target

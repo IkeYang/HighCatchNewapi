@@ -172,17 +172,40 @@ type ModelConfig struct {
 	Published int64   `json:"published_version"`
 }
 
+type QualityMapping struct {
+	// Record the exact stream's outstanding warnings at link time. The
+	// reader stores status transitions only and may not repeat an open one.
+	InitialAlert   bool   `json:"initial_alert,omitempty"`
+	InitialReview  bool   `json:"initial_review,omitempty"`
+	Channel        int    `json:"channel_id"`
+	Account        string `json:"account_id"`
+	Model          string `json:"model"`
+	Actual         string `json:"actual_model"`
+	Revision       string `json:"credential_revision"`
+	Remote         int    `json:"remote_channel_id"`
+	RemoteRevision string `json:"remote_revision"`
+	Generation     int64  `json:"generation"`
+	Version        int64  `json:"binding_version"`
+	From           int64  `json:"from_ms"`
+	Until          int64  `json:"until_ms"`
+	Source         string `json:"source"`
+	Actor          int    `json:"confirmed_by"`
+}
+
 type Config struct {
-	Short          *ShortPolicy            `json:"short_quality,omitempty"`
-	ShortDrafts    map[string]ShortPolicy  `json:"short_quality_drafts,omitempty"`
-	Profile        string                  `json:"profile,omitempty"`
-	RoutingVersion int64                   `json:"routing_version"`
-	ID             string                  `json:"pool_id"`
-	Version        int64                   `json:"version"`
-	Binding        *Binding                `json:"binding"`
-	Models         map[string]ModelConfig  `json:"models"`
-	Drains         map[string]map[int]bool `json:"drains"`
-	Defaults       Rules                   `json:"defaults"`
+	RuleDrafts      map[string]Rules        `json:"rule_drafts,omitempty"`
+	QualityMappings []QualityMapping        `json:"quality_mappings,omitempty"`
+	ProfileDrafts   map[string]string       `json:"profile_drafts,omitempty"`
+	Short           *ShortPolicy            `json:"short_quality,omitempty"`
+	ShortDrafts     map[string]ShortPolicy  `json:"short_quality_drafts,omitempty"`
+	Profile         string                  `json:"profile,omitempty"`
+	RoutingVersion  int64                   `json:"routing_version"`
+	ID              string                  `json:"pool_id"`
+	Version         int64                   `json:"version"`
+	Binding         *Binding                `json:"binding"`
+	Models          map[string]ModelConfig  `json:"models"`
+	Drains          map[string]map[int]bool `json:"drains"`
+	Defaults        Rules                   `json:"defaults"`
 }
 
 func Empty(id string) Config {

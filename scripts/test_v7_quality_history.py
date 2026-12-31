@@ -88,6 +88,33 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual([e.get("watch") for e in events if e["scope"] == "state"], [True, False])
         self.assertEqual(len([e for e in events if e["scope"] == "both"]), 1)
 
+    def test_gateway_exchange_reuses_snapshot_without_lab_id_or_extra_polls(self):
+        self.mapping.unlink()
+        dest = self.directory / "feed"
+        dest.mkdir()
+        dest.chmod(0o750)
+        row = dict(ROW, valid_until="2025-08-12T12:10:00+00:00",
+                   pelican="alert", fingerprint="pass", policy_version="pelican-final-v2",
+                   rate=1.29, billing=dict(status="ok", effective_rate_multiplier=1.29,
+                                           valid_until="2025-08-12T12:10:00+00:00"))
+        with patch.dict(os.environ, QUALITY_GATEWAY_DIR=str(dest)):
+            self.sync(encode(channels=[dict(CATALOG, name="public")]), encode(scores=[row]),
+                      encode(items=[ROW]), replay=True, cohort=True, days=1)
+        self.assertEqual(self.conn.request.call_count, 3)
+        gateway = dest / "gateway.json"
+        self.assertEqual(gateway.stat().st_mode & 0o777, 0o640)
+        self.assertNotIn("must-never-appear", gateway.read_text())
+        self.assertNotIn("DMIT-", gateway.read_text())
+        data = json.loads(gateway.read_bytes())
+        self.assertTrue(data["remote_feed"])
+        stream, = data["streams"]
+        self.assertEqual(stream["credential_revision"], "remote-2")
+        self.assertEqual(stream["latest"]["score"], 0)
+        self.assertEqual(stream["latest"]["rate"], 1.29)
+        self.assertEqual(json.loads((dest / "summary.json").read_bytes())["scores"], [stream["latest"]])
+        self.assertNotIn("pool_id", stream["events"][0])
+        self.assertNotIn("credential_revision", stream["events"][0])
+
     def test_cohort_is_separate_from_real_bindings_and_closes_rotated_revision(self):
         with self.assertRaises(q.Invalid):
             self.sync(replay=True, cohort=True, days=1)

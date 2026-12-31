@@ -19,14 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useRef, useState } from 'react'
 
 import { preview } from '../pools/api'
-import type { Policy, Replay, Snapshot } from './types'
+import type { Policy, Replay, Snapshot, TrialRules } from './types'
 
 export function useReplay(
   path: string,
   data: Snapshot | undefined,
   policy: Policy,
   valid: boolean,
-  flush: number
+  flush: number,
+  profile?: string,
+  constraints?: TrialRules
 ) {
   const [completed, setCompleted] = useState<{ result: Replay; body: string }>()
   const [busy, setBusy] = useState(false)
@@ -34,7 +36,7 @@ export function useReplay(
   const seq = useRef(0)
   const lastCommit = useRef(flush)
   const lastData = useRef<string | undefined>(undefined)
-  const body = JSON.stringify(policy)
+  const body = JSON.stringify({ policy, profile, ...constraints })
   useEffect(() => {
     const id = ++seq.current
     setError(undefined)
@@ -58,7 +60,7 @@ export function useReplay(
             data_id: data.data_id,
             base_version: data.version,
             seq: id,
-            policy: JSON.parse(body),
+            ...JSON.parse(body),
           },
           controller.signal
         )

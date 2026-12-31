@@ -93,7 +93,7 @@ func (p *poolRequest) mode(cfg pools.Config) string {
 
 func (p *poolRequest) initialChoice() scheduler.AdmittedSelector {
 	cfg, ok := p.current()
-	if !ok || !p.initial || !p.text || p.count != 0 {
+	if !ok || !p.initial || !p.text && !p.strict() || p.count != 0 {
 		return nil
 	}
 	mode := p.mode(cfg)
@@ -220,7 +220,25 @@ func BeforePoolDispatch(c *gin.Context, req *http.Request, info *relaycommon.Rel
 		return errPoolChanged
 	}
 	ev := p.evidence(c, ch, info, cfg, r.now())
-	if !r.ledger.append(ev) && p.reservation != nil {
+	if p.strict() {
+		plan := p.plan()
+		owner := p.isOwner(c, ch.Id)
+		migration := false
+		if state.qualityMigration && p.move != nil && p.move.To == ch.Id && p.move.Generation == p.tenant.generation && state.bindingState == "quality_migration_pending" {
+			target, allowed := qualityMigrationTarget(c, p.move.From)
+			migration = allowed && target == ch.Id
+		}
+		if plan == nil || !p.permittedLane(cfg, ch.Id, owner) || ev.Actual != view.Catalog[ch.Id].Actual(p.model) ||
+			(p.count == 0 && !owner && !migration && (p.reservation == nil || p.reservation.ID != ch.Id || p.reservation.PlanID != plan.ID)) {
+			return errPoolChanged
+		}
+		if migration {
+			ev.Decision = "quality_migration"
+			ev.Fresh = false
+		}
+		ev.PlanID = plan.ID
+	}
+	if !r.ledger.append(ev) && (p.reservation != nil || p.strict()) {
 		return errPoolChanged
 	}
 	current, ok := p.current()

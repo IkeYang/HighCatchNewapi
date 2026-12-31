@@ -192,10 +192,10 @@ func (s *Snapshot) MetricsFor(shares []float64) (Metrics, bool) {
 		if x <= 0 {
 			continue
 		}
-		if l.Cost == nil || l.Q == nil || l.Cache == nil {
+		if l.Cost == nil || l.Q == nil || !l.HasCacheBound() {
 			return Metrics{}, false
 		}
-		a := Account{Cost: float64(*l.Cost) / float64(s.Scale), Q: *l.Q, Cache: *l.Cache, New: l.New, Bad: l.Bad, Tokens: l.Tokens, S: s.Rules.Thresholds.First}
+		a := Account{Cost: float64(*l.Cost) / float64(s.Scale), Q: *l.Q, Cache: l.CacheBound(), New: l.New, Bad: l.Bad, Tokens: l.Tokens, S: s.Rules.Thresholds.First}
 		if !l.LowSample {
 			a.Final = l.Final
 			if l.First != nil {

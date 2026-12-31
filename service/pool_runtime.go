@@ -29,38 +29,42 @@ type poolView struct {
 	Tokens   map[int]string // a revoked dedicated token always remains present
 	Catalog  map[int]pools.CatalogEntry
 	Markers  map[int]string
+	// Equality proofs are instance-private and never serialized into a plan or API.
+	equivalent map[int]string
 }
 
 type poolRuntime struct {
 	replays                   qualityCache
 	planningTraffic           planTrafficCache
-	qualityEvidence           atomic.Pointer[qualityFile]
+	reports                   summaryCache
 	moveQuality, shortQuality map[string]bool
 
-	operational  bool
-	inputs       atomic.Pointer[automaticInputs]
-	directKeys   bool
-	sources      sourceFeed
-	db           *gorm.DB
-	now          func() time.Time
-	holder       string
-	secret       []byte
-	peers        []netip.Prefix
-	view         atomic.Pointer[poolView]
-	turnMu       sync.Mutex
-	settling     map[string]*poolTurn
-	refresh      sync.Mutex
-	mutation     sync.Mutex
-	epoch        atomic.Int64
-	until        atomic.Int64
-	storageFault atomic.Bool
-	wake         chan struct{}
-	cancel       context.CancelFunc
-	done         chan struct{}
-	ledger       *poolJournal
-	book         *pools.Book
-	plans        atomic.Pointer[poolPlanSet]
-	workers      map[string]poolMachine
+	operational   bool
+	inputs        atomic.Pointer[automaticInputs]
+	directKeys    bool
+	requireActive bool
+	sources       sourceFeed
+	db            *gorm.DB
+	now           func() time.Time
+	holder        string
+	secret        []byte
+	peers         []netip.Prefix
+	view          atomic.Pointer[poolView]
+	turnMu        sync.Mutex
+	settling      map[string]*poolTurn
+	publication   sync.Mutex
+	refresh       sync.Mutex
+	mutation      sync.Mutex
+	epoch         atomic.Int64
+	until         atomic.Int64
+	storageFault  atomic.Bool
+	wake          chan struct{}
+	cancel        context.CancelFunc
+	done          chan struct{}
+	ledger        *poolJournal
+	book          *pools.Book
+	plans         atomic.Pointer[poolPlanSet]
+	workers       map[string]poolMachine
 }
 
 var schedulerPools atomic.Pointer[poolRuntime]
@@ -97,7 +101,7 @@ func newPoolRuntime(db *gorm.DB) *poolRuntime {
 	if secret == "" {
 		secret = os.Getenv("SESSION_SECRET")
 	}
-	return &poolRuntime{moveQuality: qualitySwitches("HC_V7_QUALITY_MIGRATION_POOLS"), shortQuality: qualitySwitches("HC_V7_SHORT_QUALITY_POOLS"), operational: os.Getenv("HC_V7_OPERATIONS") == "true", directKeys: os.Getenv("HC_V7_DIRECT_GROUP_KEYS") == "true", sources: sourceFeed{read: newSourceReader()}, db: db, holder: uuid.NewString(), secret: []byte(secret), peers: poolPeers(os.Getenv("HC_V7_TRUSTED_PEERS")), now: time.Now, wake: make(chan struct{}, 1), done: make(chan struct{}), book: pools.NewBook()}
+	return &poolRuntime{requireActive: FixedGateway(), moveQuality: qualitySwitches("HC_V7_QUALITY_MIGRATION_POOLS"), shortQuality: qualitySwitches("HC_V7_SHORT_QUALITY_POOLS"), operational: os.Getenv("HC_V7_OPERATIONS") == "true", directKeys: os.Getenv("HC_V7_DIRECT_GROUP_KEYS") == "true", sources: sourceFeed{read: newSourceReader()}, db: db, holder: uuid.NewString(), secret: []byte(secret), peers: poolPeers(os.Getenv("HC_V7_TRUSTED_PEERS")), now: time.Now, wake: make(chan struct{}, 1), done: make(chan struct{}), book: pools.NewBook()}
 }
 
 func (r *poolRuntime) leader() bool {
@@ -225,6 +229,7 @@ func (r *poolRuntime) reload() error {
 	if err := r.db.Select("id", "name", "key", "base_url", "status", "type", "models", "group", "model_mapping", "channel_info").Find(&channels).Error; err != nil {
 		return err
 	}
+	view.equivalent = map[int]string{}
 	for _, ch := range channels {
 		c := byID[ch.Id]
 		marker := r.pseudonym("credential", ch.Id, schedulerCredentialFingerprint(ch))
@@ -243,6 +248,9 @@ func (r *poolRuntime) reload() error {
 		}
 		view.Catalog[ch.Id] = pools.CatalogEntry{ID: ch.Id, Name: ch.Name, Groups: strings.Split(ch.Group, ","), Models: ch.GetModels(), Mapping: mapping, Revision: c.Revision, Multi: ch.ChannelInfo.IsMultiKey, Enabled: ch.Status == common.ChannelStatusEnabled && !model.IsChannelQuarantined(ch.Id), Supported: ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeNewAPI || ch.Type == constant.ChannelTypeSub2API}
 		view.Markers[ch.Id] = marker
+		if len(r.secret) >= 32 && ch.Key != "" && ch.BaseURL != nil && strings.HasPrefix(*ch.BaseURL, "https://") && !ch.ChannelInfo.IsMultiKey {
+			view.equivalent[ch.Id] = r.pseudonym("equal-source-v1", ch.Type, schedulerCredentialFingerprint(ch))
+		}
 	}
 	old := r.view.Swap(view)
 	r.storageFault.Store(false)
@@ -325,7 +333,12 @@ func (r *poolRuntime) run(ctx context.Context) {
 		jobs.Go(func() { r.planningLoop(ctx, minute.C) })
 	}
 	if r.operational && !common.QualityLab {
-		jobs.Go(func() { r.automaticLoop(ctx) })
+		if r.requireActive {
+			jobs.Go(func() { r.watchGatewayFeed(ctx) })
+			jobs.Go(func() { r.watchRoster(ctx) })
+		} else {
+			jobs.Go(func() { r.automaticLoop(ctx) })
+		}
 	}
 	for {
 		select {
@@ -369,6 +382,9 @@ func poolBindingToken(tx *gorm.DB, b pools.Binding, now int64) (*model.Token, er
 }
 
 func (r *poolRuntime) bind(tx *gorm.DB, v *poolView, cfg *pools.Config, b pools.Binding) error {
+	if r.requireActive {
+		return errors.New("fixed_gateway_binding")
+	}
 	if !pools.ValidID(b.Station) || b.GroupID <= 0 || b.GroupID > pools.MaxMoney || b.TokenID <= 0 || len(r.peers) == 0 || len(r.secret) < 32 {
 		return errors.New("trusted_ingress_required")
 	}
@@ -417,4 +433,62 @@ func poolModelAllowed(tok *model.Token, name string) bool {
 	}
 	names := tok.GetModelLimitsMap()
 	return names[name] || names[ratio_setting.FormatMatchingModelName(name)] || names[ratio_setting.RoutingMatchModelName(name)]
+}
+
+// GatewayReadiness is a point-in-time, non-identifying read of the private
+// scheduler. A loaded UI, a running leader and a usable plan are distinct.
+type GatewayReadiness struct {
+	Leader    bool `json:"leader"`
+	Ledger    bool `json:"ledger"`
+	Published bool `json:"published"`
+	Armed     int  `json:"armed"`
+	Routable  int  `json:"routable"`
+	Protected int  `json:"protected"`
+}
+
+func FixedGatewayReadiness() *GatewayReadiness {
+	if !FixedGateway() || common.QualityLab {
+		return nil
+	}
+	health := &GatewayReadiness{}
+	r := schedulerPools.Load()
+	if r == nil || !r.requireActive {
+		return health
+	}
+	v, set := r.view.Load(), r.plans.Load()
+	health.Leader = r.leader()
+	health.Ledger = r.ledger != nil && r.ledger.ready()
+	if v == nil {
+		return health
+	}
+	now := r.now()
+	running := health.Leader && health.Ledger && r.operational && r.directKeys && !v.Settings.Stop && ChannelSchedulerEnabled()
+	for _, cfg := range v.Configs {
+		for name, mc := range cfg.Models {
+			if mc.Current == nil || mc.Current.Strategy == "native" || mc.Mode.Mode == pools.Off {
+				continue
+			}
+			active := mc.Mode.Mode == pools.Active && mc.RolloutBP > 0
+			if active {
+				health.Armed++
+			}
+			if set == nil || cfg.Binding == nil || v.Tokens[cfg.Binding.TokenID] != cfg.ID {
+				continue
+			}
+			p := set.Plans[poolKey{cfg.ID, name}]
+			if p == nil || p.ID == "" || p.Version != cfg.RoutingVersion || p.SettingsVersion != v.Settings.Version ||
+				p.Generation != cfg.Binding.Generation || p.ValidUntil <= now.Unix() {
+				continue
+			}
+			health.Published = true
+			if !active || !running || !autoPlanReady(v, cfg, name, p, now) {
+				continue
+			}
+			health.Routable++
+			if p.ShortApplied {
+				health.Protected++
+			}
+		}
+	}
+	return health
 }

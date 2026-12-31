@@ -155,7 +155,22 @@ export function Rounds(props: Props) {
       header: t('Historical actual'),
       cell: (l) => (
         <div className='quality-history-share'>
-          <div>b {pct(l.base)}</div>
+          <div>
+            b {pct(l.base)}{' '}
+            {l.candidate_base != null && l.base !== l.candidate_base && (
+              <>→ {pct(l.candidate_base)}</>
+            )}
+          </div>
+          {l.cost_rate != null && (
+            <div>
+              {t('Effective rate')} ×{l.cost_rate}
+            </div>
+          )}
+          {l.cache_pct != null && (
+            <div>
+              {t('Cache')} {pct(l.cache_pct)}
+            </div>
+          )}
           <div>
             {t('Planned')} {pct(l.planned)}
           </div>
@@ -190,6 +205,26 @@ export function Rounds(props: Props) {
         'Filtering highlights an account. The denominator always includes the whole request model pool.'
       )}
     >
+      {current.plan_id && (
+        <div className='text-muted-foreground mb-2 text-xs break-all'>
+          PlanID {current.plan_id} · v{current.routing_version} ·{' '}
+          {current.profile}
+          {!!current.plan_at_ms && (
+            <div className='mt-1 break-normal'>
+              {t('Plan inputs as of')} {clock(current.plan_at_ms)}
+              {current.at > current.plan_at_ms && (
+                <span>
+                  {' '}
+                  ·{' '}
+                  {t(
+                    'Replay includes newer evidence. Published shares remain fixed until the next plan.'
+                  )}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <QualityTable
         layout='comparison'
         columns={columns}
