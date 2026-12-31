@@ -14,6 +14,11 @@ def as_time(stamp):
     return datetime.datetime.fromtimestamp(stamp/1000, datetime.timezone.utc).isoformat()
 
 
+def monitoring_open(stamp):
+    # DMIT1 uses UTC+8. A night break resets streaks even in an offline process.
+    return 1 <= (stamp // 3600000) % 24 < 18
+
+
 def state(db, model, expected, since=0, good=None, why=None):
     deadline = time.monotonic()+18
     last = None
@@ -127,15 +132,85 @@ def verify_recovery(folder,model,db,previous):
     assert state(db,model,0,good=0)['plan_id']!=previous
     at=publish(folder,model,'clear')
     state(db,model,0,at,good=0,why='waiting_full_scores')
-    in_window = lambda stamp: 1 <= (stamp//3600000)%24 < 18
     for sample in (1,2,3):
         stamp=publish(folder,model,'gold')
-        if not in_window(stamp):
+        if not monitoring_open(stamp):
             state(db,model,0,stamp,good=1)
             print('overnight fixture does not accumulate a recovery streak')
             return
         state(db,model,(sample-1)*50,stamp,good=sample)
     print('review retained across restart, same-ID clear held, independent recovery 0/50/100')
+
+
+def stage_expiry(folder):
+    """Give the existing local probes a shared, sub-second expiration."""
+    path = folder / 'gateway.json'
+    data = json.loads(path.read_bytes())
+    cutoff = int(time.time()) + 12
+    for i, stream in enumerate(data['streams']):
+        until = cutoff * 1000 + 180 + i * 40
+        last = stream['events'][-1]
+        assert last['probe_id'] == stream['latest']['probe_id']
+        last['valid_until_ms'] = until
+        stream['latest']['valid_until'] = as_time(until)
+    path.write_text(json.dumps(data))
+    return cutoff
+
+
+def verify_expiry(models, db, scope, keys, visits, cutoff):
+    """Exercise the planner timer without writing the feed or a config again."""
+    base, cert = scope
+    assert base.startswith(('http://127.0.0.1:', 'https://127.0.0.1:'))
+    scopes = [(group, model) for group in keys for model in models]
+    assert len(scopes) == 6
+
+    def latest():
+        rows = db.execute("""select document from pool_records where id in
+            (select max(id) from pool_records where kind='plan' group by pool_id,model)""")
+        plans = [json.loads(value) for value, in rows]
+        return {(p['pool_id'], p['model']): p for p in plans}
+
+    while set(before := latest()) != set(scopes):
+        assert time.time() < cutoff, 'gateway did not finish startup'
+        time.sleep(.1)
+    assert all(p['valid_until'] == cutoff and p['short_quality_applied'] for p in before.values())
+    assert time.time() < cutoff
+    barrier = threading.Barrier(len(scopes), timeout=8)
+
+    def send(pair):
+        group, model = pair
+        with requests.Session() as client:
+            client.trust_env = False
+            barrier.wait()
+            response = client.post(base + '/v1/chat/completions', verify=cert, timeout=7,
+                headers={'Authorization': 'Bearer sk-' + keys[group]},
+                json={'model': model, 'messages': [{'role': 'user', 'content': 'expiry fixture'}]})
+            assert response.status_code == 200 and 'fixture-ok' in response.text, (pair, response.status_code)
+            return response.headers['X-Oneapi-Request-Id']
+
+    time.sleep(max(0, cutoff + .02 - time.time()))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(scopes)) as worker:
+        ids = list(worker.map(send, scopes))
+    assert len(visits) == len(set(ids)) == len(scopes)
+    deadline = time.monotonic() + 8
+    while True:
+        dispatch = dict(db.execute("select request_id, document from pool_records where kind='dispatch'"))
+        settled = db.execute("select count(*) from pool_records where kind='final'").fetchone()[0]
+        if set(ids) == set(dispatch) and settled == len(ids):
+            break
+        assert time.monotonic() < deadline, 'incomplete rollover ledger'
+        time.sleep(.1)
+    after = latest()
+    for pair, request_id in zip(scopes, ids):
+        plan = after[pair]
+        event = json.loads(dispatch[request_id])
+        assert (event['pool_id'], event['model']) == pair
+        assert event['plan_id'] == plan['plan_id'] != before[pair]['plan_id']
+        assert event['mode'] == 'active' and event['decision'] == 'normal'
+        assert plan['as_of_ms'] >= cutoff * 1000 and not plan.get('short_quality_applied')
+        assert all(l['quality_source'] == 'dmit_window' and l['cost_micros'] is not None
+                   and l['cost_until'] > plan['data_as_of'] for l in plan['lanes'] if l['share'] > 0)
+    print('All six expired plans replaced without a feed update, new plan and final ledger verified')
 
 
 def verify_handoff(folder, model, db, scope, key, visits):
@@ -162,15 +237,23 @@ def verify_handoff(folder, model, db, scope, key, visits):
         raise AssertionError(('missing concentrated plan',expected))
 
     phases = [(None,100,40),('failed',8,10),('failed',0,5),('gold',0,5),('gold',50,16),('gold',100,32)]
+    night_case = False
     for step, (event, expected, count) in enumerate(phases):
+        if step == 1:
+            # An explicit review is enforceable at all hours. Two artificial
+            # overnight scores must never be treated as consecutive failures.
+            now = int(time.time()*1000)
+            night_case = not monitoring_open(now) or not monitoring_open(now+15000)
+        if night_case:
+            event, expected = {1: ('review', 0), 2: ('clear', 0), 3: ('gold', 0)}[step]
         at = publish(folder,model,event,22) if event else 1
-        overnight = not 1 <= (at//3600000)%24 < 18
+        overnight = not monitoring_open(at)
         if event=='gold' and overnight:
             expected=0
         plan, a, b = read_plan(at,expected)
         if step==0:
             time.sleep(.6)
-        if step in (1,2):
+        if step in (1,2) and not night_case:
             assert a['low_sample'] and a['reason']=='lower_delivery_tier'
             assert a['short_quality']['standby'] and 'quality_standby' in plan['warnings']
             assert b['short_quality']['base']==1 and abs(b['share']-expected/100)<1e-8
@@ -192,7 +275,7 @@ def verify_handoff(folder, model, db, scope, key, visits):
         assert set(selected).issubset({21,22})
         if step==0:
             assert 0<selected[21]<10 and selected[22]>=20
-        if step==1:
+        if step==1 and not night_case:
             assert 8<=selected[21]<=10
         if expected==0:
             assert selected=={21:count}
@@ -212,7 +295,8 @@ def verify_handoff(folder, model, db, scope, key, visits):
             if step==1 and channel==21:
                 assert ev['reason_code']=='quality_standby'
         print('local handoff',step,plan['plan_id'][:8],'H',expected,'target',round(b['share'],6),'verified',dict(selected))
-        if event=='gold' and overnight:
+        if event == 'gold' and (night_case or overnight):
+            assert b['short_quality']['state']['mode'] == 'stop'
             print('night break: no recovery assumed')
             break
 
@@ -300,13 +384,27 @@ def verify_migration(folder, model, db, scope, keys, visits, login):
     assert send('F', shared)[0] == 21
     assert send('R', shared)[0] == other
     print('All four Responses session headers kept their owners, same client label isolated between R and F')
-    publish(folder, model, 'failed', 21)
-    time.sleep(.01)
-    after = publish(folder, model, 'failed', 21)
+    now = int(time.time()*1000)
+    night_case = not (monitoring_open(now) and monitoring_open(now+1000))
+    if not night_case:
+        publish(folder, model, 'failed', 21)
+        time.sleep(.01)
+        after = publish(folder, model, 'failed', 21)
+    else:
+        after = publish(folder, model, 'review', 21)
+        print('Night fixture uses an explicit review, no synthetic failure streak')
     plan = snapshot(after, True)
     print('F prior owner paused, alternative meets health, sample, quality and cost limits', plan['plan_id'][:8])
     send('F', first_owner[1][0], parent=first_owner[1][1], expect=False)
     send('F', first_owner[2][0], extra={'X-Codex-Turn-State': 'nonportable-fixture'}, expect=False)
+    if night_case:
+        # A pending review blocks even a portable turn. Only an explicit
+        # clearance makes it eligible to move while recovery still needs gold.
+        send('F', shared, expect=False)
+        after = publish(folder, model, 'clear', 21)
+        plan = snapshot(after, True)
+        prior = next(lane for lane in plan['lanes'] if lane['channel_id'] == 21)
+        assert prior['short_quality']['state']['why'] == 'waiting_full_scores'
     target, _, rid = send('F', shared)
     event, final = receipt(rid)
     assert target == 22 and event['decision'] == 'quality_migration' and not event.get('fresh', False)

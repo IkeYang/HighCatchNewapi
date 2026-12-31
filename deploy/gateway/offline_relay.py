@@ -28,7 +28,8 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from authorize import encode, marker
 from business import transact
-from offline_recovery import verify_interruption, verify_recovery, verify_handoff, verify_migration, verify_concurrency
+from offline_recovery import (verify_interruption, verify_recovery, verify_handoff, verify_migration,
+                              verify_concurrency, stage_expiry, verify_expiry)
 from seed import users, GROUPS
 
 MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra']
@@ -650,6 +651,7 @@ def main():
     parser.add_argument('--concurrent', action='store_true', help='Exercise all 24 public inference combinations concurrently')
     parser.add_argument('--migration', action='store_true', help='Exercise affinity and same-pool quality migration')
     parser.add_argument('--intake', action='store_true', help='Verify the private account inbox against an isolated socket')
+    parser.add_argument('--expiry', action='store_true', help='Verify fixed-group dispatch as all six plans expire')
     parser.add_argument('--handoff',action='store_true',help='Run the concentrated delivery test in a fresh fixture')
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -676,6 +678,8 @@ def main():
         if args.intake:
             NOW = int(time.time()*1000)-72000
         db = seed(folder, 'http://127.0.0.1:'+str(mock.server_port), tenant)
+        if args.expiry:
+            cutoff = stage_expiry(folder)
         if args.intake:
             from offline_intake import verify_intake
             try:
@@ -688,9 +692,11 @@ def main():
             try:
                 base = 'http://127.0.0.1:'+str(port)
                 with edge_fixture(args.edge_test, port, folder) as scope:
-                    if args.handoff or args.migration or args.concurrent or args.sdk:
+                    if args.handoff or args.migration or args.concurrent or args.sdk or args.expiry:
                         try:
-                            if args.sdk:
+                            if args.expiry:
+                                verify_expiry(MODELS, db, scope or (base, True), keys, visits, cutoff)
+                            elif args.sdk:
                                 from offline_recovery import verify_sdk
                                 verify_sdk(MODELS, db, scope, keys, visits)
                             elif args.concurrent:

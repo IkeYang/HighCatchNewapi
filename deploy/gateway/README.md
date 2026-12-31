@@ -63,10 +63,14 @@ GOMAXPROCS=4 go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$out/edge" 
 (cd "$out" && sha256sum highcatch > SHA256SUMS && sha256sum edge > edge.sum)
 go test -c -o "$out/hcv7edge.test" ./cmd/hcv7edge
 python3 -B deploy/gateway/offline_relay.py "$out/highcatch" --edge-test "$out/hcv7edge.test"
-for mode in sdk intake concurrent handoff migration; do
+for mode in sdk intake concurrent handoff migration expiry; do
   python3 -B deploy/gateway/offline_relay.py "$out/highcatch" --edge-test "$out/hcv7edge.test" "--$mode"
 done
 ```
+
+在 `--expiry` 中，六份回环计划的双测有效期落在同一秒。测试不再更新文件，并发请求须等待后台按实际有效期发布新计划。每笔都核对组、模型、新计划编号、实际派发和最终账本。正式服务不延长旧输入的有效期。临近截止时，固定分组入口最多等待至该整秒截止后的第 2 秒，未获得有效计划时拒绝请求。
+
+`--handoff` 和 `--migration` 在监测时段验证连续异常触发的暂停。休息期不累计连续检测次数，改用明确待复核和解除状态验证暂停、迁移与恢复限制。日间和夜间结果分别保留，不能用其中一种替代另一种。
 
 对真实但完全隔离的测试库注入 `TEST_MYSQL_DSN` 和 `TEST_POSTGRES_DSN` 后运行 `go test -count=1 -v ./service -run 'TestPoolSourceMatrix|TestGatewayDispatchAttemptResults'`，确认三种数据库均执行且无跳过。不可使用线上库。
 
