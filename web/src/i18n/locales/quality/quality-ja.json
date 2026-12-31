@@ -449,6 +449,9 @@
     "Plan inputs as of": "計画の基準時刻",
     "Replay includes newer evidence. Published shares remain fixed until the next plan.": "再計算にはその時点の情報を使います。公開済み配分は次の計画まで維持されます。",
     "Initial plan": "初回の計画",
-    "Same account confirmed after a plan refresh": "計画の更新後も同じアカウントが選択されました"
+    "Same account confirmed after a plan refresh": "計画の更新後も同じアカウントが選択されました",
+    "Placements under earlier plans": "以前の計画による初回割り当て",
+    "Already included in the actual counts. Unmapped placements affect only the pool total.": "実績に集計済みです。未紐付けのアカウントはグループ全体の件数にのみ含まれます。",
+    "Next plan handover": "次の計画切り替え"
   }
 }

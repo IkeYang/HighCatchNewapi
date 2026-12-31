@@ -16,7 +16,28 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Account, Lane, Round } from './types'
+import type { Account, Lane, Round, PlanReference } from './types'
+
+// Prefer the exact placement interval over a previous row where the same
+// plan was the target. Never seek into evidence after the selected event.
+export function locatePlan(rows: Round[], linked: PlanReference) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]
+    if (row.at > linked.at) continue
+    if (
+      row.plan_id === linked.id ||
+      row.overlap?.some(
+        (part) =>
+          part.plan_id === linked.id &&
+          part.first_ms <= linked.at &&
+          linked.at <= part.last_ms
+      )
+    ) {
+      return i
+    }
+  }
+  return undefined
+}
 
 export function label(account: Account) {
   if (

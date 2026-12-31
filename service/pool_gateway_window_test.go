@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -455,4 +456,100 @@ func testGatewayDispatchAttemptResults(t *testing.T, db *gorm.DB) {
 		require.Len(t, items, 1)
 		require.NotContains(t, items[0], "attempt_result", i)
 	}
+}
+
+func testGatewayReplayOverlappingPlans(t *testing.T, gateway *gorm.DB) {
+	db := gateway.Begin()
+	require.NoError(t, db.Error)
+	defer func() { require.NoError(t, db.Rollback().Error) }()
+	start := time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC).UnixMilli()
+	raw, view := gatewaySample(start)
+	f, err := raw.mapped(view, raw.Synced)
+	require.NoError(t, err)
+	d := frozenQuality{pool: "F", model: "alias", generation: 1, requireRecorded: true, current: pools.ShortDefaults("F"),
+		lines: f.Bindings, probes: [][]qualityProbe{f.streams[f.Bindings[0]]},
+		meta: historyMeta{DualCadence: true, Source: "dmit_v2", From: start, To: start + 60000, Accounts: []historyAccount{{ID: "line"}}}}
+	write := func(phase, id, plan string, stamp, version int64, item any) {
+		t.Helper()
+		doc, err := common.Marshal(item)
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&model.PoolRecord{KeyHash: id, EventHash: id, Kind: phase, PoolID: "F", Model: "alias", Stamp: stamp / 1000, Version: version, PlanID: plan, Document: string(doc)}).Error)
+	}
+	// Computation began at +2050, while the previous pointer still served requests.
+	for i, offset := range []int64{100, 2050, 2050, 4000} {
+		p := evidencePlan()
+		p.ID, p.AsOfMS, p.Version = fmt.Sprint("p", i), start+offset, int64(i+1)
+		p.AsOf, p.ValidUntil, p.Digest, p.Mapping = p.AsOfMS/1000, start/1000+60, "test", "same"
+		p.ShortPolicy = &d.current
+		p.Lanes[0].Share, p.Lanes[1].Share = .3+.1*float64(i), .7-.1*float64(i)
+		write("plan", p.ID, p.ID, p.AsOfMS, p.Version, persistedPlan(p))
+	}
+	add := func(id string, offset int64, plan int, channel int) {
+		t.Helper()
+		e := poolEvent{PoolID: "F", Model: "alias", Phase: "dispatch", RequestID: id, DispatchID: id, Mode: pools.Active, Fresh: true, First: true, Decision: "normal", Attempt: 1, Stamp: start + offset, ChannelID: channel, Revision: "local-3", Actual: "actual", PlanID: fmt.Sprint("p", plan), Version: int64(plan + 1)}
+		write("dispatch", fmt.Sprint(id, offset), e.PlanID, e.Stamp, e.Version, e)
+	}
+	add("later", 4000, 2, 12)
+	add("unchanged", 2049, 0, 12)
+	add("new", 2190, 2, 12)
+	add("inflight", 2050, 0, 12)
+	add("inflight", 2055, 0, 12) // duplicate dispatch
+	add("also", 2075, 0, 12)
+	add("unmapped", 2080, 0, 13)
+	add("same-time", 2099, 1, 12)
+	require.NoError(t, d.readRecords(t.Context(), &poolRuntime{db: db}))
+	require.NoError(t, d.timeline())
+	replay, err := d.compare(t.Context(), 1, d.current, "")
+	require.NoError(t, err)
+	assert.Equal(t, 7, replay.Counts.Normal)
+	assert.NotContains(t, replay.Gaps, "missing_dispatch")
+	var mapped int
+	for _, row := range replay.Rows {
+		lane := row.Lanes[0]
+		mapped += lane.Sent
+		switch row.At - start {
+		case 2050:
+			assert.Equal(t, "p2", row.PlanID)
+			assert.Equal(t, start+2050, row.PlanAt)
+			require.NotNil(t, lane.Planned)
+			assert.InDelta(t, 50., *lane.Planned, 1e-9)
+			assert.Equal(t, 4, lane.Sent)
+			assert.Equal(t, 5, lane.Total)
+			require.Len(t, row.Overlap, 3)
+			assert.Equal(t, shortOverlap{PlanID: "p0", PlanAt: start + 100, Version: 1, ID: "line", Planned: common.GetPointer(30.), First: start + 2050, Last: start + 2075, Sent: 2}, row.Overlap[0])
+			assert.Equal(t, shortOverlap{PlanID: "p0", PlanAt: start + 100, Version: 1, First: start + 2080, Last: start + 2080, Sent: 1}, row.Overlap[1])
+			assert.Equal(t, "p1", row.Overlap[2].PlanID)
+			assert.Equal(t, 1, row.Overlap[2].Sent)
+		case 4000:
+			require.Len(t, row.Overlap, 1)
+			assert.Equal(t, "p2", row.Overlap[0].PlanID)
+			assert.Equal(t, "p3", row.PlanID)
+			assert.Equal(t, 1, lane.Sent)
+			assert.Equal(t, 1, lane.Total)
+		}
+	}
+	assert.Equal(t, 6, mapped)
+	// Never credit a placement to a different credential.
+	replaced := d
+	replaced.lines = append([]qualityBinding(nil), d.lines...)
+	replaced.lines[0].Revision = "local-4"
+	reset, err := replaced.compare(t.Context(), 2, d.current, "")
+	require.NoError(t, err)
+	assert.Contains(t, reset.Gaps, "missing_dispatch")
+	for _, row := range reset.Rows {
+		assert.Zero(t, row.Lanes[0].Sent)
+		assert.Equal(t, -1, row.Lanes[0].Total)
+		for _, part := range row.Overlap {
+			assert.Empty(t, part.ID)
+			assert.Nil(t, part.Planned)
+		}
+	}
+
+	add("before-origin", 2049, 1, 12)
+	add("outside-plan", 2500, 9, 12)
+	add("unlisted", 2501, 2, 18)
+	testData := frozenQuality{pool: "F", model: "alias", generation: 1, meta: d.meta}
+	require.NoError(t, testData.readRecords(t.Context(), &poolRuntime{db: db}))
+	assert.Equal(t, 7, testData.counts.Normal)
+	assert.Contains(t, testData.meta.Gaps, "missing_dispatch")
 }

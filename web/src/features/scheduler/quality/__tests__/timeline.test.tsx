@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { Timeline } from '../Timeline'
 import type { Lane, Snapshot, Replay } from '../types'
@@ -174,4 +174,93 @@ it('keeps the full time and duration of a simulated pause inside its row on smal
   const pause = screen.getByRole('button', { name: /Simulated pause/ })
   expect(pause).toHaveClass('max-w-full', 'whitespace-normal')
   expect(pause).toHaveTextContent('10:20:00')
+})
+
+it('opens the recorded placement plan separately from the target at the cursor', async () => {
+  const user = userEvent.setup()
+  const onPlan = vi.fn()
+  const state = {
+    x: 100,
+    h: 100,
+    mode: 'live',
+    why: 'normal',
+    entered: false,
+    bad: 0,
+    fast: 0,
+    good: 1,
+  }
+  const result: Replay = {
+    seq: 2,
+    data_id: 'locked',
+    digest: 'sample',
+    gaps: [],
+    rows: [
+      {
+        at: stamp - 500,
+        plan_id: 'outgoing',
+        routing_version: 2,
+        lanes: [
+          {
+            id: 'A',
+            observed: false,
+            planned: 40,
+            sent: 0,
+            total: 0,
+            current: state,
+            adjusted: state,
+          },
+        ],
+      },
+      {
+        at: stamp,
+        plan_id: 'incoming',
+        routing_version: 3,
+        plan_at_ms: stamp,
+        overlap: [
+          {
+            plan_id: 'outgoing',
+            routing_version: 2,
+            plan_at_ms: stamp - 4000,
+            first_ms: stamp + 10,
+            last_ms: stamp + 95,
+            id: 'A',
+            sent: 2,
+            planned: 40,
+          },
+        ],
+        lanes: [
+          {
+            id: 'A',
+            observed: false,
+            planned: 60,
+            sent: 3,
+            total: 4,
+            current: state,
+            adjusted: state,
+          },
+        ],
+      },
+    ],
+  }
+  render(
+    <Timeline
+      data={{ ...data, from_ms: stamp - 500, source: 'dmit_v2' }}
+      result={result}
+      focus='A'
+      zone='Asia/Shanghai'
+      example={false}
+      onPlan={onPlan}
+    />
+  )
+  const next = screen.getByRole('button', { name: 'Next plan handover' })
+  await user.click(next)
+  expect(next).toBeDisabled()
+  expect(screen.getByText('Placements under earlier plans')).toBeVisible()
+  expect(screen.getByText(/PlanID incoming/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: /PlanID outgoing/ }))
+  expect(onPlan).toHaveBeenLastCalledWith({ id: 'outgoing', at: stamp + 10 })
+  await user.click(
+    screen.getByRole('button', { name: 'Open this dispatch plan' })
+  )
+  expect(onPlan).toHaveBeenLastCalledWith({ id: 'incoming', at: stamp })
 })

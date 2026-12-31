@@ -449,6 +449,9 @@
     "Plan inputs as of": "Données du plan au",
     "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Le rejeu utilise les données disponibles à cet instant. Les parts publiées restent fixes jusqu’au plan suivant.",
     "Initial plan": "Plan initial",
-    "Same account confirmed after a plan refresh": "Le même compte a été retenu après la mise à jour du plan"
+    "Same account confirmed after a plan refresh": "Le même compte a été retenu après la mise à jour du plan",
+    "Placements under earlier plans": "Affectations selon des plans antérieurs",
+    "Already included in the actual counts. Unmapped placements affect only the pool total.": "Ces requêtes sont déjà incluses dans les décomptes réels. Les affectations sans correspondance ne comptent que dans le total du groupe.",
+    "Next plan handover": "Prochain changement de plan"
   }
 }

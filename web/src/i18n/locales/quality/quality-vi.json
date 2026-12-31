@@ -449,6 +449,9 @@
     "Plan inputs as of": "Thời điểm dữ liệu kế hoạch",
     "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Phát lại dùng dữ liệu có tại thời điểm này. Tỷ lệ đã công bố giữ nguyên đến kế hoạch tiếp theo.",
     "Initial plan": "Kế hoạch ban đầu",
-    "Same account confirmed after a plan refresh": "Sau khi cập nhật kế hoạch, hệ thống vẫn chọn cùng tài khoản"
+    "Same account confirmed after a plan refresh": "Sau khi cập nhật kế hoạch, hệ thống vẫn chọn cùng tài khoản",
+    "Placements under earlier plans": "Lượt phân phối đầu tiên theo kế hoạch trước",
+    "Already included in the actual counts. Unmapped placements affect only the pool total.": "Các lượt này đã được tính vào số liệu thực tế. Lượt chưa liên kết chỉ được tính vào tổng của nhóm.",
+    "Next plan handover": "Lần chuyển kế hoạch tiếp theo"
   }
 }

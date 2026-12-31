@@ -5,6 +5,8 @@ Requires requests, argon2-cffi and cryptography. No real environment, channel, o
 """
 import argparse
 import base64
+from bisect import bisect_right
+from collections import Counter
 import contextlib
 import copy
 import datetime
@@ -244,6 +246,38 @@ def administrator(base):
     return api
 
 
+def assert_placement_links(data, replay, events):
+    """Check every isolated normal placement, including plan handovers."""
+    assert replay['counts']['normal'] == len(events)
+    assert 'missing_dispatch' not in replay['gaps']
+    accounts = {a['channel_id']: a['id'] for a in data['accounts']}
+    assert len(accounts) == len(data['accounts'])  # These fixtures never rotate credentials.
+    starts = [row['at'] for row in replay['rows']]
+    counts, totals, overlaps = Counter(), Counter(), {}
+    for event in events:
+        when = event['stamp_ms']
+        i = bisect_right(starts, when) - 1
+        assert i >= 0 and when < data['to_ms']
+        account = accounts[event['channel_id']]
+        counts[i, account] += 1
+        totals[i] += 1
+        if replay['rows'][i].get('plan_id') != event['plan_id']:
+            key = (i, account, event['plan_id'], event['config_version'])
+            overlaps.setdefault(key, []).append(when)
+    for i, row in enumerate(replay['rows']):
+        for lane in row['lanes']:
+            assert lane['sent'] == counts.pop((i, lane['id']), 0)
+            if lane['sent']:
+                assert lane['total'] == totals[i]
+        for part in row.get('overlap', []):
+            times = overlaps.pop((i, part['id'], part['plan_id'], part['routing_version']))
+            assert part['sent'] == len(times)
+            assert part['plan_at_ms'] <= part['first_ms'] == min(times)
+            assert part['last_ms'] == max(times)
+            assert 0 < part['planned'] <= 100
+    assert not counts and not overlaps
+
+
 def assert_real_replay(api, db):
     # Reconcile the exact first placements. A retry or continuation is
     # shown separately, and is excluded from this denominator.
@@ -274,6 +308,7 @@ def assert_real_replay(api, db):
                 paired = 0
                 for orig, simulated in zip(replay['rows'], recomputed['rows']):
                     assert orig.get('plan_id') == simulated.get('plan_id')
+                    assert orig.get('overlap') == simulated.get('overlap')
                     if not orig.get('plan_id'):
                         continue
                     for a, b in zip(orig['lanes'], simulated['lanes']):
@@ -308,8 +343,7 @@ def assert_real_replay(api, db):
             assert sent == len(expected) and sent >= 2
             assert all(lane['current'].get('feasible') == lane['adjusted'].get('feasible')
                        for row in replay['rows'] for lane in row['lanes'])
-            assert all(any(row.get('plan_id') == ev['plan_id'] and
-                           any(lane['sent'] for lane in row['lanes']) for row in replay['rows']) for ev in expected)
+            assert_placement_links(data, replay, expected)
             if group == 'R' and model == MODELS[0]:
                 print('traffic classes', replay.get('counts'))
                 assert replay['counts']['retry'] == 2

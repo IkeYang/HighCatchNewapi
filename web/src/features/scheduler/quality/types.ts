@@ -156,6 +156,16 @@ export type Lane = {
 }
 export type PlanReference = { id: string; at: number }
 export type Round = {
+  overlap?: {
+    id?: string
+    plan_id: string
+    plan_at_ms: number
+    routing_version: number
+    first_ms: number
+    last_ms: number
+    planned?: number
+    sent: number
+  }[]
   plan_at_ms?: number
   routing_version?: number
   profile?: string

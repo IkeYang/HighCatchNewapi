@@ -108,6 +108,14 @@ export const Timeline = memo(function Timeline(props: Props) {
     [rows, focus, view, index, left, right, detail]
   )
   const filter = props.focus
+  const handovers = useMemo(
+    () =>
+      rows.flatMap((row, i) =>
+        row.overlap?.some((part) => !filter || part.id === filter) ? [i] : []
+      ),
+    [rows, filter]
+  )
+  const nextHandover = handovers.find((i) => i > index)
   const events = useMemo(() => episodes(rows, filter), [rows, filter])
   const actions = [
     ...new Set(
@@ -484,6 +492,18 @@ export const Timeline = memo(function Timeline(props: Props) {
           <span className='mr-auto tabular-nums' aria-live='polite'>
             #{number(index + 1)} · {clock(rows[index].at)}
           </span>
+          {handovers.length > 0 && (
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={nextHandover == null}
+              onClick={() => {
+                if (nextHandover != null) jump(nextHandover)
+              }}
+            >
+              {t('Next plan handover')}
+            </Button>
+          )}
           {props.onPlan && rows[index].plan_id && (
             <Button
               variant='outline'
@@ -576,6 +596,7 @@ export const Timeline = memo(function Timeline(props: Props) {
       </Block>
       <Events {...props} events={events} select={jump} />
       <Rounds
+        onPlan={props.onPlan}
         dualCadence={props.data.dual_cadence}
         accounts={accounts}
         rows={rows}

@@ -21,6 +21,7 @@ import { expect, it } from 'vitest'
 import { replayCsv } from '../replay-csv'
 import {
   actual,
+  locatePlan,
   compareTargets,
   chartDefault,
   chartInterval,
@@ -384,4 +385,106 @@ it('exports the whole frozen model pool without source identifiers, sessions or 
   expect(
     replayCsv(data, { ...result, data_id: 'mismatch' }, p, 'F', 2)
   ).toEqual([])
+})
+
+it('exports first placements with the overlap subset and omits plan identifiers', () => {
+  const data = {
+    data_id: 'frozen',
+    version: 5,
+    source: 'dmit_v2',
+    synced_ms: 110,
+    from_ms: 1,
+    to_ms: 110,
+    duplicates: 0,
+    unmapped: 0,
+    valid: 1,
+    unknown: 0,
+    gaps: [],
+    accounts: [
+      {
+        id: 'A',
+        account_id: 'private-account',
+        channel_id: 12,
+        actual_model: 'private-model',
+        historical: false,
+      },
+    ],
+  }
+  const rows: Round[] = [
+    {
+      at: 10,
+      plan_id: 'private-target',
+      lanes: [{ ...lane(100), sent: 4, total: 10 }],
+      overlap: [
+        {
+          id: 'A',
+          sent: 2,
+          plan_id: 'private-one',
+          first_ms: 13,
+          last_ms: 22,
+          routing_version: 1,
+          plan_at_ms: 1,
+        },
+        {
+          id: 'A',
+          sent: 1,
+          plan_id: 'private-two',
+          first_ms: 40,
+          last_ms: 40,
+          routing_version: 2,
+          plan_at_ms: 2,
+        },
+        {
+          sent: 1,
+          plan_id: 'private-one',
+          first_ms: 35,
+          last_ms: 35,
+          routing_version: 1,
+          plan_at_ms: 1,
+        },
+      ],
+    },
+  ]
+  const lines = replayCsv(
+    data,
+    { data_id: 'frozen', digest: 'sample', seq: 1, gaps: [], rows },
+    p,
+    'K',
+    1
+  )
+  const [keys, values] = lines.map((line) =>
+    line.trim().slice(1, -1).split('","')
+  )
+  expect(lines.join('')).not.toMatch(/private/)
+  expect(
+    Object.fromEntries(keys.map((key, i) => [key, values[i]]))
+  ).toMatchObject({
+    actual_pct: '40',
+    actual_sent: '4',
+    actual_total: '10',
+    overlap_sent: '3',
+  })
+})
+
+it('links a placement to the exact handover row without borrowing a later plan', () => {
+  const rows = rounds(lane(100), lane(100), lane(100))
+  rows[0].plan_id = 'outgoing'
+  rows[1].plan_id = 'incoming'
+  const at = rows[1].at + 20
+  rows[1].overlap = [
+    {
+      id: 'A',
+      plan_id: 'outgoing',
+      plan_at_ms: rows[0].at,
+      routing_version: 1,
+      sent: 1,
+      first_ms: at,
+      last_ms: at,
+    },
+  ]
+  rows[2].plan_id = 'next'
+  expect(locatePlan(rows, { id: 'outgoing', at })).toBe(1)
+  expect(locatePlan(rows, { id: 'outgoing', at: rows[0].at })).toBe(0)
+  expect(locatePlan(rows, { id: 'next', at })).toBeUndefined()
+  expect(locatePlan(rows, { id: 'absent', at })).toBeUndefined()
 })

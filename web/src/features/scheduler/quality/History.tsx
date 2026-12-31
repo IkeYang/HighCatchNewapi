@@ -35,7 +35,7 @@ import { Pick } from '../pools/Fields'
 import type { PoolId } from '../pools/types'
 import { HistoryStats } from './HistoryStats'
 import { replayCsv } from './replay-csv'
-import { label, windowOf } from './series'
+import { label, locatePlan, windowOf } from './series'
 import { displayTime, parseTime } from './time-range'
 import { Timeline } from './Timeline'
 import type {
@@ -164,24 +164,24 @@ export function History(props: Props) {
     accounts.find((a) => a.channel_id === props.channel)
   // Never substitute today's channel identity when a credential has changed.
   // Match a lane that was part of this exact recorded plan.
-  let matched: number | undefined
-  if (linked && result) {
-    for (let i = result.rows.length - 1; i >= 0; i--) {
-      const row = result.rows[i]
-      if (row.plan_id === linked.id && row.at <= linked.at) {
-        matched = i
-        break
-      }
-    }
-  }
+  const matched = linked && result ? locatePlan(result.rows, linked) : undefined
   const linkedRow =
     matched != null && matched >= 0 ? result?.rows[matched] : undefined
   const linkedChannel =
+    linked &&
     linkedRow &&
     accounts.find(
       (a) =>
         a.channel_id === props.channel &&
-        linkedRow.lanes.some((l) => l.id === a.id && l.planned != null)
+        (linkedRow.plan_id === linked.id
+          ? linkedRow.lanes.some((l) => l.id === a.id && l.planned != null)
+          : linkedRow.overlap?.some(
+              (part) =>
+                part.id === a.id &&
+                part.plan_id === linked.id &&
+                part.first_ms <= linked.at &&
+                part.last_ms >= linked.at
+            ))
     )
   let preferred = linked ? linkedChannel?.id : byChannel?.id
   if (fromMonitor) preferred = data?.location?.id
@@ -491,7 +491,10 @@ export function History(props: Props) {
           <span className='font-mono'>PlanID {linked.id.slice(0, 12)}</span>
           {linkedRow ? (
             <span>
-              {t('Located published plan')} · {clock(linkedRow.at)}
+              {linkedRow.plan_id === linked.id
+                ? t('Located published plan')
+                : t('Placements under earlier plans')}{' '}
+              · {clock(linkedRow.at)}
             </span>
           ) : (
             <span className='text-amber-800 dark:text-amber-300'>

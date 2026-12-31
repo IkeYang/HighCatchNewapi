@@ -61,6 +61,15 @@ type historyMeta struct {
 	Gaps         []string         `json:"gaps"`
 	Accounts     []historyAccount `json:"accounts"`
 }
+
+// A verified normal first placement keeps references to its own immutable
+// evidence. The latest plan by calculation time may still have been in flight.
+type frozenPlacement struct {
+	Stamp int64
+	Plan  *pools.Snapshot
+	Lane  *pools.Lane
+}
+
 type frozenQuality struct {
 	requireRecorded bool
 	meta            historyMeta
@@ -74,7 +83,7 @@ type frozenQuality struct {
 	times           []int64
 	plans           []*pools.Snapshot
 	estimate        *pools.Snapshot
-	dispatches      []poolEvent
+	dispatches      []frozenPlacement
 	moves           []qualityMove
 	counts          *shortTrafficCounts
 	faults          []shortFault
@@ -255,9 +264,14 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 			continue
 		}
 		plan := plans[e.PlanID]
-		if plan == nil || plan.ID != rec.PlanID || plan.Version != e.Version || e.Stamp < planTimeMS(plan) || e.Stamp >= plan.ValidUntil*1000 || e.DispatchID == "" || !slices.ContainsFunc(plan.Lanes, func(l pools.Lane) bool {
+		if plan == nil || plan.ID != rec.PlanID || plan.Version != e.Version || e.Stamp < planTimeMS(plan) || e.Stamp >= plan.ValidUntil*1000 || e.DispatchID == "" {
+			d.gap("missing_dispatch")
+			continue
+		}
+		idx := slices.IndexFunc(plan.Lanes, func(l pools.Lane) bool {
 			return l.ID == e.ChannelID && l.Revision == e.Revision && l.Actual == e.Actual && l.Share > 0
-		}) {
+		})
+		if idx < 0 {
 			d.gap("missing_dispatch")
 			continue
 		}
@@ -265,7 +279,7 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 			continue
 		}
 		requestIDs[e.RequestID] = true
-		d.dispatches = append(d.dispatches, poolEvent{Stamp: e.Stamp, ChannelID: e.ChannelID, Actual: e.Actual, Revision: e.Revision, PlanID: e.PlanID})
+		d.dispatches = append(d.dispatches, frozenPlacement{Stamp: e.Stamp, Plan: plan, Lane: &plan.Lanes[idx]})
 		d.bytes += 768
 		if d.bytes > 64<<20 {
 			return errors.New("quality_window_too_large")
@@ -275,7 +289,7 @@ func (d *frozenQuality) readRecords(ctx context.Context, r *poolRuntime) error {
 	if len(d.moves) == 0 {
 		d.gap("missing_session")
 	}
-	slices.SortStableFunc(d.dispatches, func(a, b poolEvent) int { return cmp.Compare(a.Stamp, b.Stamp) })
+	slices.SortStableFunc(d.dispatches, func(a, b frozenPlacement) int { return cmp.Compare(a.Stamp, b.Stamp) })
 	return rows.Err()
 }
 

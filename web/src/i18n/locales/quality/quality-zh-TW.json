@@ -449,6 +449,9 @@
     "Plan inputs as of": "計畫輸入時間",
     "Replay includes newer evidence. Published shares remain fixed until the next plan.": "回放按此刻可見的證據重算。已發布份額在下次切換計畫前保持不變。",
     "Initial plan": "初選計畫",
-    "Same account confirmed after a plan refresh": "計畫更新後重新選中了同一帳號"
+    "Same account confirmed after a plan refresh": "計畫更新後重新選中了同一帳號",
+    "Placements under earlier plans": "按舊計畫首次派送的請求",
+    "Already included in the actual counts. Unmapped placements affect only the pool total.": "這些派送已計入實際統計。未綁定帳號的派送只計入全組總數。",
+    "Next plan handover": "下一次計畫交接"
   }
 }

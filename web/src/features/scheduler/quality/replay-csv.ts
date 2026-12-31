@@ -90,6 +90,9 @@ export function replayCsv(
       ...metrics.map((m) => `adjusted_${m}`),
       'clearance_unknown',
       'actual_pct',
+      'actual_sent',
+      'actual_total',
+      'overlap_sent',
       'config_version',
       'profile',
       'candidate_profile',
@@ -110,6 +113,10 @@ export function replayCsv(
     const beijing = new Date(row.at + 8 * 3600000)
       .toISOString()
       .replace('Z', '+08:00')
+    const overlap = new Map<string, number>()
+    for (const part of row.overlap ?? []) {
+      if (part.id) overlap.set(part.id, (overlap.get(part.id) ?? 0) + part.sent)
+    }
     for (const lane of row.lanes) {
       lines.push(
         toCsvLine(
@@ -137,6 +144,9 @@ export function replayCsv(
             ...numbers(lane.adjusted),
             lane.adjusted.why === 'clearance_unknown',
             lane.total > 0 ? (100 * lane.sent) / lane.total : undefined,
+            lane.total >= 0 ? lane.sent : undefined,
+            lane.total >= 0 ? lane.total : undefined,
+            lane.total >= 0 ? (overlap.get(lane.id) ?? 0) : undefined,
             row.routing_version,
             ['balanced', 'conservative', 'aggressive', 'original'].find(
               (p) => p === row.profile

@@ -148,7 +148,10 @@ def stage_expiry(folder):
     data = json.loads(path.read_bytes())
     cutoff = int(time.time()) + 12
     for i, stream in enumerate(data['streams']):
-        until = cutoff * 1000 + 180 + i * 40
+        # Reproduce the 805 ms gap observed between the whole-second
+        # plan cutoff and the final natural evidence expiration.
+        until = cutoff * 1000 + 805 - i * 20
+        assert until > cutoff * 1000
         last = stream['events'][-1]
         assert last['probe_id'] == stream['latest']['probe_id']
         last['valid_until_ms'] = until
@@ -207,7 +210,10 @@ def verify_expiry(models, db, scope, keys, visits, cutoff):
         assert (event['pool_id'], event['model']) == pair
         assert event['plan_id'] == plan['plan_id'] != before[pair]['plan_id']
         assert event['mode'] == 'active' and event['decision'] == 'normal'
-        assert plan['as_of_ms'] >= cutoff * 1000 and not plan.get('short_quality_applied')
+        assert plan['as_of_ms'] >= cutoff * 1000 + 805 and not plan.get('short_quality_applied')
+        assert plan['as_of_ms'] <= event['stamp_ms'] < plan['valid_until'] * 1000
+        print('Rollover', *pair, 'new basis and dispatch ms from cutoff',
+              plan['as_of_ms'] - cutoff * 1000, event['stamp_ms'] - cutoff * 1000)
         assert all(l['quality_source'] == 'dmit_window' and l['cost_micros'] is not None
                    and l['cost_until'] > plan['data_as_of'] for l in plan['lanes'] if l['share'] > 0)
     print('All six expired plans replaced without a feed update, new plan and final ledger verified')

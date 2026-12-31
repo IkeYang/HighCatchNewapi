@@ -408,6 +408,7 @@ func TestPoolSourceMatrix(t *testing.T) {
 			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"rapid":1.08,"flagship":1.5,"official_k":2.18}`))
 			require.NoError(t, db.AutoMigrate(tables...))
 			require.NoError(t, model.MigratePools(db))
+			t.Run("overlapping_plans", func(t *testing.T) { testGatewayReplayOverlappingPlans(t, db) })
 			require.NoError(t, run.renew())
 			for _, pid := range pools.IDs {
 				g := sourceBinding[pid]

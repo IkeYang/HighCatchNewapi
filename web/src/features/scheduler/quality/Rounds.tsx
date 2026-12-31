@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { StaticDataTableColumn } from '@/components/data-table'
@@ -26,11 +26,12 @@ import { Button } from '@/components/ui/button'
 import { Block, Pager } from '../pools/Fields'
 import { QualityTable } from './QualityTable'
 import { actual, delta, label, roundPageSize } from './series'
-import type { Account, Lane, Round, State } from './types'
+import type { Account, Lane, Round, State, PlanReference } from './types'
 import { useText } from './use-text'
 
 type Props = {
   dualCadence?: boolean
+  onPlan?: (plan: PlanReference) => void
   accounts: Account[]
   rows: Round[]
   focus: string
@@ -38,6 +39,98 @@ type Props = {
   selected: number
   select: (i: number) => void
   zone: string
+}
+
+function PlacementOrigins(props: {
+  entries: NonNullable<Round['overlap']>
+  names: Map<string, string>
+  zone: string
+  onPlan?: Props['onPlan']
+}) {
+  const { t } = useTranslation()
+  const { number, clock, pct } = useText(props.zone)
+  const [page, change] = useState(0)
+  const size = 8
+  const time = (ms: number) =>
+    clock(ms) + new Date(ms).toISOString().slice(19, 23)
+  return (
+    <div className='mb-3 grid min-w-0 gap-2'>
+      <h4 className='text-sm font-medium'>
+        {t('Placements under earlier plans')}
+      </h4>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Already included in the actual counts. Unmapped placements affect only the pool total.'
+        )}
+      </p>
+      <QualityTable
+        layout='comparison'
+        data={props.entries.slice(page * size, (page + 1) * size)}
+        getRowKey={(part) => `${part.plan_id}/${part.id ?? ''}`}
+        columns={[
+          {
+            id: 'plan',
+            header: t('Plan inputs as of'),
+            cell: (part) => (
+              <div className='flex flex-wrap items-center gap-1'>
+                {props.onPlan ? (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    title={part.plan_id}
+                    onClick={() =>
+                      props.onPlan?.({ id: part.plan_id, at: part.first_ms })
+                    }
+                  >
+                    PlanID {part.plan_id.slice(0, 12)}
+                  </Button>
+                ) : (
+                  <span>PlanID {part.plan_id.slice(0, 12)}</span>
+                )}
+                <span className='text-xs tabular-nums'>
+                  v{part.routing_version} · {time(part.plan_at_ms)}
+                </span>
+              </div>
+            ),
+          },
+          {
+            id: 'account',
+            header: t('Account'),
+            cell: (part) =>
+              part.id && props.names.has(part.id)
+                ? props.names.get(part.id)
+                : t('Unmapped'),
+          },
+          {
+            id: 'planned',
+            header: t('Planned'),
+            cell: (part) => pct(part.planned),
+          },
+          {
+            id: 'sent',
+            header: t('Normal first placements'),
+            cell: (part) => number(part.sent),
+          },
+          {
+            id: 'time',
+            header: t('Time'),
+            cell: (part) => (
+              <span className='tabular-nums'>
+                {time(part.first_ms)}
+                {part.last_ms !== part.first_ms && <> – {time(part.last_ms)}</>}
+              </span>
+            ),
+          },
+        ]}
+      />
+      <Pager
+        page={page}
+        size={size}
+        total={props.entries.length}
+        onChange={change}
+      />
+    </div>
+  )
 }
 
 export function Rounds(props: Props) {
@@ -48,6 +141,9 @@ export function Rounds(props: Props) {
   const page = Math.floor(props.selected / size)
   const names = new Map(props.accounts.map((a) => [a.id, label(a)]))
   const current = props.rows[props.selected]
+  const origins = current.overlap?.filter(
+    (part) => !props.focus || part.id === props.focus
+  )
   const active = props.selected
   useEffect(() => {
     const box = ref.current
@@ -224,6 +320,15 @@ export function Rounds(props: Props) {
             </div>
           )}
         </div>
+      )}
+      {!!origins?.length && (
+        <PlacementOrigins
+          key={`${current.at}/${props.focus}`}
+          entries={origins}
+          names={names}
+          zone={props.zone}
+          onPlan={props.onPlan}
+        />
       )}
       <QualityTable
         layout='comparison'

@@ -449,6 +449,9 @@
     "Plan inputs as of": "Данные плана на",
     "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Повтор учитывает доступные на этот момент данные. Опубликованные доли действуют до следующего плана.",
     "Initial plan": "Исходный план",
-    "Same account confirmed after a plan refresh": "После обновления плана снова выбран тот же аккаунт"
+    "Same account confirmed after a plan refresh": "После обновления плана снова выбран тот же аккаунт",
+    "Placements under earlier plans": "Первые назначения по предыдущим планам",
+    "Already included in the actual counts. Unmapped placements affect only the pool total.": "Эти назначения уже включены в фактическую статистику. Назначения без привязки учтены только в общем числе по группе.",
+    "Next plan handover": "Следующая смена плана"
   }
 }

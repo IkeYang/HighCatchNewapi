@@ -52,7 +52,23 @@ type shortLane struct {
 	Current     shortPoint `json:"current"`
 	Adjusted    shortPoint `json:"adjusted"`
 }
+
+// Only the subset dispatched under a different verified plan is listed.
+// Sent is already included in the row's actual counts. Without a binding
+// the placement contributes to the denominator only.
+type shortOverlap struct {
+	PlanID  string   `json:"plan_id"`
+	PlanAt  int64    `json:"plan_at_ms"`
+	Version int64    `json:"routing_version"`
+	ID      string   `json:"id,omitempty"`
+	Planned *float64 `json:"planned,omitempty"`
+	First   int64    `json:"first_ms"`
+	Last    int64    `json:"last_ms"`
+	Sent    int      `json:"sent"`
+}
+
 type shortRow struct {
+	Overlap []shortOverlap `json:"overlap,omitempty"`
 	// PlanAt is the basis of Planned. A later observation may change both
 	// replays before the scheduler publishes its next immutable plan.
 	PlanAt  int64       `json:"plan_at_ms,omitempty"`
@@ -322,35 +338,53 @@ func (d *frozenQuality) compareTrial(ctx context.Context, seq int64, policy pool
 			bindings = append(bindings, line)
 			row.Lanes = append(row.Lanes, lane)
 		}
-		// Count the segment [at, next) only with its own historical plan.
+		// Use event time for [at, end) and the verified dispatch plan for
+		// provenance. A new plan's as-of time precedes the atomic publish.
 		end := d.meta.To
 		if index+1 < len(d.times) {
 			end = d.times[index+1]
 		}
 		total := 0
-		complete := plan != nil && !slices.Contains(d.meta.Gaps, "missing_dispatch")
+		complete := !slices.Contains(d.meta.Gaps, "missing_dispatch")
+		type origin struct{ plan, account string }
+		overlaps := map[origin]int{}
 		for di < len(d.dispatches) && d.dispatches[di].Stamp < end {
 			e := d.dispatches[di]
 			di++
-			idx, ok := byChannel[e.ChannelID]
-			if !ok && plan != nil && plan.ID == e.PlanID {
-				// Unmapped dispatches remain part of the actual denominator.
-				total++
-				continue
-			}
-			if !ok || plan == nil || plan.ID != e.PlanID || bindings[idx].Revision != e.Revision || bindings[idx].Actual != e.Actual {
+			idx, ok := byChannel[e.Lane.ID]
+			if e.Stamp < at || ok && !bindings[idx].matches(*e.Lane) {
 				complete = false
 				out.gap("missing_dispatch")
 				continue
 			}
-			row.Lanes[idx].Sent++
 			total++
+			key := origin{plan: e.Plan.ID}
+			if ok {
+				row.Lanes[idx].Sent++
+				key.account = row.Lanes[idx].ID
+			}
+			if row.PlanID == key.plan {
+				continue
+			}
+			j, found := overlaps[key]
+			if !found {
+				j = len(row.Overlap)
+				overlaps[key] = j
+				part := shortOverlap{PlanID: key.plan, PlanAt: planTimeMS(e.Plan), Version: e.Plan.Version, ID: key.account, First: e.Stamp}
+				if ok {
+					part.Planned = common.GetPointer(100 * e.Lane.Share)
+				}
+				row.Overlap = append(row.Overlap, part)
+			}
+			row.Overlap[j].Last = e.Stamp
+			row.Overlap[j].Sent++
 		}
 		for i := range row.Lanes {
-			if !complete || row.Lanes[i].Planned == nil {
-				row.Lanes[i].Total = -1
+			lane := &row.Lanes[i]
+			if !complete || lane.Planned == nil && lane.Sent == 0 {
+				lane.Total = -1
 			} else {
-				row.Lanes[i].Total = total
+				lane.Total = total
 			}
 		}
 		input := plan
