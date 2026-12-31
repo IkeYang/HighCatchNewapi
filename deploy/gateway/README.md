@@ -93,8 +93,14 @@ done
 - 程序回退保留当前业务库。旧库快照不能直接覆盖在线库，会丢失备份以来的额度和派发记录。确需灾难恢复时，先单独停接 V7 请求，等未结算请求结束，保留故障现场，确认恢复点和增量账本，再恢复同一时点的数据库、日志队列和匹配的设置。不得混用其他快照的 WAL 或 SHM 文件。
 - 证书续期使用新的私有临时目录。执行 `bash deploy/gateway/cert.sh <新目录绝对路径> <专用IPv4> <原签发目录绝对路径>`。仅更新该实例的服务端证书和对应私钥。重启 `hcv7edge.service` 前备份旧证书对。用原 CA 复核服务端证书和 IP，测试模型目录。签发密钥不得上传。
 
+## SQLite 并发与会话终止
+
+正式固定网关使用多连接 SQLite，WAL 允许只读快照与写入并行。设置 `HC_V7_REQUIRE_ACTIVE=true` 且 `SQLITE_MAX_OPEN_CONNS` 大于 1 时，未显式指定 `_txlock` 的 SQLite 连接默认使用 `BEGIN IMMEDIATE`。这让写事务在读取可变状态之前取得写入权，避免计划发布与后台退出重叠时，旧快照升级写入失败。调度控制快照以只读事务加载。保留原有 3500 毫秒锁等待上限，超时按失败处理，不能重放计费或撤销事务。
+
+按 ASVS V7.4.1 要求，退出必须在服务端终止会话。运行 `go test -race -count=1 ./model -run 'TestSQLiteConnectionPolicy|TestRevokeUserSessionByRefreshHashRequiresSecret|TestRotateUserSessionRefreshRaceAndReuse'` 可核对撤销期间调度写入、失效、刷新凭据校验和只读并发。保持原有权限、来源校验、Cookie 和过期规则。上游不可用或数据库写入失败时仍需核对操作结果。
+
 ## 变更依据
 
 沿用 New API 管理登录、权限和令牌生命周期。号池复用项目的表格、对话框、确认弹窗和已有表单。策略编辑复用已有调参组件并增加可拖动曲线、对照预览和原子版本提交。业务请求先检查服务端分组和模型范围，每次派发再次核对授权和可用计划。固定组不会切换到原生无约束路由。
 
-参考 [OWASP ASVS 5.0.0](https://github.com/OWASP/ASVS/releases/tag/v5.0.0) 的 V8.2.1–V8.2.3、V8.3.1–V8.3.2、V14.2.6、V16.2.5、V16.5.1–V16.5.3，以及 [Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)、[CSRF Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) 和 [Secrets Management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)。验证范围包括普通固定组授权、模型限制、停用与轮换、日志脱敏、计划失效和私有续传。未做整站 ASVS 认证。
+参考 [OWASP ASVS 5.0.0](https://github.com/OWASP/ASVS/releases/tag/v5.0.0) 的 V7.4.1、V8.2.1–V8.2.3、V8.3.1–V8.3.2、V14.2.6、V16.2.5、V16.5.1–V16.5.3，以及 [Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)、[CSRF Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) 和 [Secrets Management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)。验证范围包括普通固定组授权、模型限制、停用与轮换、日志脱敏、计划失效和私有续传。未做整站 ASVS 认证。

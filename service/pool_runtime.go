@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"net/netip"
@@ -209,11 +210,13 @@ func (r *poolRuntime) reload() error {
 	r.refresh.Lock()
 	defer r.refresh.Unlock()
 	var view *poolView
+	// A read-only snapshot should not reserve SQLite's only writer.
+	options := &sql.TxOptions{ReadOnly: r.db.Dialector.Name() == "sqlite"}
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var err error
 		view, err = readPoolControls(tx)
 		return err
-	})
+	}, options)
 	if err != nil {
 		r.storageFault.Store(true)
 		return err

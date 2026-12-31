@@ -175,6 +175,13 @@ func openSQLiteDatabase() (*gorm.DB, error) {
 	if !hasBusyTimeout || os.Getenv("SQLITE_BUSY_TIMEOUT_MS") != "" {
 		values.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout))
 	}
+	// V7 publishes plans while the console and the ledger update other rows.
+	// A deferred WAL reader cannot wait on busy_timeout after another writer
+	// has committed (SQLITE_BUSY_SNAPSHOT). Reserve the writer before reading
+	// any mutable state. Never replay a transaction with external side effects.
+	if maxOpen > 1 && os.Getenv("HC_V7_REQUIRE_ACTIVE") == "true" && !values.Has("_txlock") {
+		values.Set("_txlock", "immediate")
+	}
 	guarded, err := sqliteguard.Open(dsn + "?" + values.Encode())
 	if err != nil {
 		return nil, err

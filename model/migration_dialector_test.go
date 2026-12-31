@@ -78,6 +78,63 @@ func TestSQLiteConnectionPolicy(t *testing.T) {
 		assert.Equal(t, 16, value)
 	})
 
+	t.Run("fixed_gateway_logout_during_scheduler_write", func(t *testing.T) {
+		t.Setenv("HC_V7_REQUIRE_ACTIVE", "true")
+		t.Setenv("SQLITE_MAX_OPEN_CONNS", "5")
+		t.Setenv("SQLITE_BUSY_TIMEOUT_MS", "35")
+		common.SQLitePath = filepath.Join(t.TempDir(), "gateway.db") + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+		db, err := openSQLiteDatabase()
+		require.NoError(t, err)
+		pool, err := db.DB()
+		require.NoError(t, err)
+		previous := DB
+		DB = db
+		t.Cleanup(func() {
+			DB = previous
+			assert.NoError(t, pool.Close())
+		})
+		setupUserSessionTest(t)
+		createUserSessionTestUser(t, 105, 1)
+		session := newTestUserSession("gateway-browser", 105, time.Now().Unix())
+		require.NoError(t, CreateUserSession(session))
+		require.NoError(t, db.AutoMigrate(&PoolLease{}))
+		require.NoError(t, db.Create(&PoolLease{Scope: "primary"}).Error)
+		write := func() error {
+			return db.Model(&PoolLease{}).Where("scope = ?", "primary").UpdateColumn("epoch", gorm.Expr("epoch + 1")).Error
+		}
+
+		// The scheduler can still renew its lease with a WAL reader open.
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			var row PoolLease
+			if err := tx.First(&row).Error; err != nil {
+				return err
+			}
+			return write()
+		}, &sql.TxOptions{ReadOnly: true}))
+
+		// Interleave a different writer after checking the session, exactly
+		// where a deferred SQLite transaction would lose its WAL snapshot.
+		observed := false
+		var interleaved error
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:overlap_logout", func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Dest.(*UserSession); ok && !observed {
+				observed = true
+				interleaved = write()
+			}
+		}))
+		revoked, err := RevokeUserSessionByRefreshHash(session.SID, session.RefreshHash, "logout")
+		require.True(t, observed)
+		require.NoError(t, err)
+		require.True(t, revoked)
+		assert.ErrorContains(t, interleaved, "locked")
+		_, err = GetUserSessionCached(session.SID)
+		assert.ErrorIs(t, err, ErrUserSessionInactive)
+		require.NoError(t, write())
+		var lease PoolLease
+		require.NoError(t, db.First(&lease).Error)
+		assert.EqualValues(t, 2, lease.Epoch)
+	})
+
 	t.Run("busy_timeout_on_every_connection_and_reopen", func(t *testing.T) {
 		t.Setenv("SQLITE_MAX_OPEN_CONNS", "2")
 		t.Setenv("SQLITE_BUSY_TIMEOUT_MS", "40")
