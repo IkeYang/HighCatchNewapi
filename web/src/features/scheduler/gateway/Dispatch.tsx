@@ -41,6 +41,7 @@ import { Playback } from './Playback'
 import type { View, Weight } from './types'
 
 type Event = HistoryItem & {
+  selected_plan_id?: string
   quality_move?: {
     from: number
     to: number
@@ -613,6 +614,26 @@ export default function Dispatch(props: View) {
             PlanID {row.plan_id ?? '—'} · v{row.record_version} ·{' '}
             {row.request_id}
           </p>
+          {row.selected_plan_id && row.selected_plan_id !== row.plan_id && (
+            <div className='text-muted-foreground flex flex-wrap items-center gap-2 text-xs'>
+              {t('Same account confirmed after a plan refresh')}
+              <Button
+                size='sm'
+                variant='outline'
+                title={row.selected_plan_id}
+                onClick={() => {
+                  if (row.selected_plan_id)
+                    {props.followPlan(
+                      'quality',
+                      { id: row.selected_plan_id, at: eventTime(row) },
+                      row.channel_id
+                    )}
+                }}
+              >
+                {t('Initial plan')} · {row.selected_plan_id.slice(0, 12)}
+              </Button>
+            </div>
+          )}
           {result && (
             <p className='text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums'>
               <span>

@@ -164,6 +164,8 @@ type Reservation struct {
 	Eligible          []int
 	Normal, Recompute bool
 	protected         bool
+	basis             *Snapshot
+	admitted          []int
 	exposure          Exposure
 	deltas            []delta
 	active            bool
@@ -534,6 +536,42 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.reserveLocked(p, ids, user, shadow, s, now)
+}
+
+// Reconfirm replaces a pending first placement during a routine refresh.
+// Run the allocator on the new mix with the original native admission set.
+// An already prepared request cannot be sent to a different credential.
+// Undo and reselect under one lock, without journal, database or network I/O.
+func (b *Book) Reconfirm(r *Reservation, p *Snapshot, user string, s Settings, now time.Time) *Reservation {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.recovering || r == nil || !r.Normal || !r.active || r.recording || !b.pending[r] ||
+		r.exposure.Shadow || r.exposure.User != user || r.basis == nil || len(r.admitted) == 0 || p == nil {
+		return nil
+	}
+	old := r.basis
+	if p.ID == "" || r.PlanID == p.ID || old.ID != r.PlanID || old.Pool != p.Pool || old.Model != p.Model ||
+		r.Version != p.Version || old.SettingsVersion != p.SettingsVersion || p.SettingsVersion != s.Version ||
+		old.Generation != p.Generation || old.Mapping != p.Mapping || old.ShortApplied != p.ShortApplied ||
+		old.ValidUntil <= now.Unix() || p.ValidUntil <= now.Unix() {
+		return nil
+	}
+	b.cancelLocked(r)
+	next := b.reserveLocked(p, r.admitted, user, false, s, now)
+	if next == nil {
+		return nil
+	}
+	if !next.Normal || next.ID != r.ID || next.Revision != r.Revision {
+		if next.active {
+			b.cancelLocked(next)
+		}
+		return nil
+	}
+	return next
+}
+
+func (b *Book) reserveLocked(p *Snapshot, ids []int, user string, shadow bool, s Settings, now time.Time) *Reservation {
 	all, personal := b.counts(p.Pool, user, shadow, s, now, nil)
 	res := &Reservation{Version: p.Version, PlanID: p.ID, protected: p.ShortApplied && p.ValidUntil > now.Unix()}
 	admitted := make(map[int]bool, len(ids))
@@ -678,6 +716,9 @@ func (b *Book) Reserve(p *Snapshot, ids []int, user string, shadow bool, s Setti
 		}
 	}
 	res.ID, res.Revision, res.exposure = winner.l.ID, winner.l.Revision, winner.exposure
+	if res.Normal && !shadow {
+		res.basis, res.admitted = p, slices.Clone(ids)
+	}
 	res.active = true
 	b.pending[res] = true
 	return res

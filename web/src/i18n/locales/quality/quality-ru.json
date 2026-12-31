@@ -447,6 +447,8 @@
     "Review the draft or manual allocation for this model first.": "Сначала проверьте черновик или ручное распределение этой модели.",
     "The group key does not cover every selected model.": "Ключ группы не разрешает все выбранные модели.",
     "Plan inputs as of": "Данные плана на",
-    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Повтор учитывает доступные на этот момент данные. Опубликованные доли действуют до следующего плана."
+    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Повтор учитывает доступные на этот момент данные. Опубликованные доли действуют до следующего плана.",
+    "Initial plan": "Исходный план",
+    "Same account confirmed after a plan refresh": "После обновления плана снова выбран тот же аккаунт"
   }
 }

@@ -226,3 +226,64 @@ func TestGatewayRecordsOnlyCommittedPlacements(t *testing.T) {
 	require.Equal(t, slow.ID, retry.ID)
 	b.Cancel(retry)
 }
+
+func TestGatewayReconfirmPlacement(t *testing.T) {
+	s := DefaultSettings()
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Snapshot)
+		allow  bool
+	}{
+		{"refresh", func(p *Snapshot) { p.Lanes[0].TechnicalN++ }, true},
+		{"still_selected", func(p *Snapshot) { p.Lanes[0].Share, p.Lanes[1].Share = .65, .35 }, true},
+		{"different_winner", func(p *Snapshot) { p.Lanes[0].Share, p.Lanes[1].Share = .10, .90 }, false},
+		{"price", func(p *Snapshot) { p.Lanes[0].Cost = ptr(*p.Revenue + 1) }, false},
+		{"paused", func(p *Snapshot) { p.Lanes[0].Reason = "paused" }, false},
+		{"zero", func(p *Snapshot) { p.Lanes[0].Share = 0 }, false},
+		{"expired", func(p *Snapshot) { p.ValidUntil = instant.Unix() }, false},
+		{"revision", func(p *Snapshot) { p.Lanes[0].Revision = "changed" }, false},
+		{"changed_profile", func(p *Snapshot) { p.Version++ }, false},
+		{"settings", func(p *Snapshot) { p.SettingsVersion++ }, false},
+		{"mapping", func(p *Snapshot) { p.Mapping = "changed" }, false},
+		{"generation", func(p *Snapshot) { p.Generation++ }, false},
+		{"different_model", func(p *Snapshot) { p.Model = "another" }, false},
+		{"different_pool", func(p *Snapshot) { p.Pool = Official }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBook()
+			old, p := testPlan(Flagship, .6, .4), testPlan(Flagship, .6, .4)
+			old.ShortApplied, p.ShortApplied = true, true
+			old.SettingsVersion, p.SettingsVersion = s.Version, s.Version
+			p.ID = "new"
+			tc.mutate(p)
+			ids := []int{1, 2}
+			r := b.Reserve(old, ids, "user", false, s, instant)
+			require.NotNil(t, r)
+			require.Equal(t, 1, r.ID)
+			ids[0] = 2 // the original native candidate buffer can be reused
+			next := b.Reconfirm(r, p, "user", s, instant)
+			b.Cancel(r)
+			require.Equal(t, tc.allow, next != nil)
+			if next != nil {
+				require.Equal(t, r.ID, next.ID)
+				require.Equal(t, p.ID, next.PlanID)
+				require.Equal(t, 1, b.Pending())
+				require.True(t, b.CommitRecorded(next, p, 1, p.Pool, "user", s, instant, func(e Exposure) bool { return true }))
+				require.Nil(t, b.Reconfirm(r, p, "user", s, instant))
+			}
+			require.Zero(t, b.Pending())
+			m, _ := b.counts(old.Pool, "user", false, s, instant, nil)
+			expected := 0
+			if tc.allow {
+				expected = 1
+			}
+			require.Equal(t, expected, m.n)
+			retry := b.Reserve(old, []int{1, 2}, "user", false, s, instant)
+			require.NotNil(t, retry)
+			if tc.allow && tc.name == "refresh" {
+				require.Equal(t, 2, retry.ID, "do not spend the same share twice")
+			}
+			b.Cancel(retry)
+		})
+	}
+}

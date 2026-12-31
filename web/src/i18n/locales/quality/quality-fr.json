@@ -447,6 +447,8 @@
     "Review the draft or manual allocation for this model first.": "Vérifiez d’abord le brouillon ou la répartition manuelle de ce modèle.",
     "The group key does not cover every selected model.": "La clé de groupe ne couvre pas tous les modèles choisis.",
     "Plan inputs as of": "Données du plan au",
-    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Le rejeu utilise les données disponibles à cet instant. Les parts publiées restent fixes jusqu’au plan suivant."
+    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Le rejeu utilise les données disponibles à cet instant. Les parts publiées restent fixes jusqu’au plan suivant.",
+    "Initial plan": "Plan initial",
+    "Same account confirmed after a plan refresh": "Le même compte a été retenu après la mise à jour du plan"
   }
 }

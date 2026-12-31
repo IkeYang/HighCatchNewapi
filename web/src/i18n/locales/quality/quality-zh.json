@@ -447,6 +447,8 @@
     "Review the draft or manual allocation for this model first.": "请先检查该模型的草稿或手动分配。",
     "The group key does not cover every selected model.": "该分组的令牌未授权全部选中模型。",
     "Plan inputs as of": "计划输入时间",
-    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "回放按本时刻可见的证据重算。已发布份额在下次切换计划前保持不变。"
+    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "回放按本时刻可见的证据重算。已发布份额在下次切换计划前保持不变。",
+    "Initial plan": "初选计划",
+    "Same account confirmed after a plan refresh": "计划刷新后重新选中了同一账号"
   }
 }

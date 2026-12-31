@@ -393,6 +393,7 @@ it('ties only actual dispatches to the exact plan and can open all request phase
     record_id: 33,
     record_version: 5,
     plan_id: 'published-plan-5',
+    selected_plan_id: 'original-plan-4',
     request_id: 'request-xyz',
     channel_id: 17,
     attempt_no: 1,
@@ -451,6 +452,12 @@ it('ties only actual dispatches to the exact plan and can open all request phase
   )
   expect(screen.getByText('Failed')).toBeInTheDocument()
   expect(screen.getByText('378 ms')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: /Initial plan/ }))
+  expect(props.followPlan).toHaveBeenLastCalledWith(
+    'quality',
+    { id: event.selected_plan_id, at: event.stamp_ms },
+    17
+  )
   expect(screen.getByText(/TTFT.*68 ms/)).toBeInTheDocument()
   expect(screen.getByText(/120 cached.*160 input tokens/)).toBeInTheDocument()
   expect(urls[0].searchParams.get('phase')).toBe('dispatch')

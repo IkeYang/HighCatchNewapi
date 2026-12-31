@@ -447,6 +447,8 @@
     "Review the draft or manual allocation for this model first.": "Hãy kiểm tra bản nháp hoặc phân bổ thủ công của mô hình trước.",
     "The group key does not cover every selected model.": "Khóa nhóm không cấp quyền cho tất cả mô hình đã chọn.",
     "Plan inputs as of": "Thời điểm dữ liệu kế hoạch",
-    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Phát lại dùng dữ liệu có tại thời điểm này. Tỷ lệ đã công bố giữ nguyên đến kế hoạch tiếp theo."
+    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Phát lại dùng dữ liệu có tại thời điểm này. Tỷ lệ đã công bố giữ nguyên đến kế hoạch tiếp theo.",
+    "Initial plan": "Kế hoạch ban đầu",
+    "Same account confirmed after a plan refresh": "Sau khi cập nhật kế hoạch, hệ thống vẫn chọn cùng tài khoản"
   }
 }

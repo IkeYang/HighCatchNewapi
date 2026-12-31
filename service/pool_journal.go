@@ -34,6 +34,7 @@ type poolEvent struct {
 	ChannelID     int             `json:"channel_id,omitempty"`
 	Revision      string          `json:"credential_revision,omitempty"`
 	PlanID        string          `json:"plan_id,omitempty"`
+	SelectedPlan  string          `json:"selected_plan_id,omitempty"`
 	Mode          string          `json:"mode"`
 	Decision      string          `json:"decision"`
 	Reason        string          `json:"reason_code"`

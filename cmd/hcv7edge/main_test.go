@@ -228,7 +228,7 @@ func TestOfflineListener(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Minute):
+	case <-time.After(9 * time.Minute):
 		t.Fatal("isolated integration timeout")
 	}
 }

@@ -447,6 +447,8 @@
     "Review the draft or manual allocation for this model first.": "モデルの下書きまたは手動配分を先に確認してください。",
     "The group key does not cover every selected model.": "グループキーで一部のモデルを利用できません。",
     "Plan inputs as of": "計画の基準時刻",
-    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "再計算にはその時点の情報を使います。公開済み配分は次の計画まで維持されます。"
+    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "再計算にはその時点の情報を使います。公開済み配分は次の計画まで維持されます。",
+    "Initial plan": "初回の計画",
+    "Same account confirmed after a plan refresh": "計画の更新後も同じアカウントが選択されました"
   }
 }

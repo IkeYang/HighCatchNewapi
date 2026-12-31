@@ -447,6 +447,8 @@
     "Review the draft or manual allocation for this model first.": "Review the draft or manual allocation for this model first.",
     "The group key does not cover every selected model.": "The group key does not cover every selected model.",
     "Plan inputs as of": "Plan inputs as of",
-    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Replay includes newer evidence. Published shares remain fixed until the next plan."
+    "Replay includes newer evidence. Published shares remain fixed until the next plan.": "Replay includes newer evidence. Published shares remain fixed until the next plan.",
+    "Initial plan": "Initial plan",
+    "Same account confirmed after a plan refresh": "Same account confirmed after a plan refresh"
   }
 }

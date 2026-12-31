@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	scheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -269,6 +270,91 @@ func TestPoolAllocationEarlyExit(t *testing.T) {
 				require.Empty(t, final.DispatchID)
 				require.Zero(t, final.Attempt)
 			}
+		})
+	}
+}
+
+// Rotate a real publication at the two boundaries around the durable intent.
+// No original reservation or precharge may be reused for a different account.
+func TestGatewayRefreshDuringDispatch(t *testing.T) {
+	old := channelSchedulerEngine
+	channelSchedulerEngine = scheduler.New(filepath.Join(t.TempDir(), "native.json"))
+	t.Cleanup(func() { channelSchedulerEngine = old })
+	_, err := channelSchedulerEngine.PatchConfig(common.GetPointer("auto"), nil)
+	require.NoError(t, err)
+	for _, stage := range []string{"precharge", "intent", "paused", "revoked", "rebalanced"} {
+		t.Run(stage, func(t *testing.T) {
+			r, j := fixtureAllocationJournal(t)
+			r.operational, r.requireActive = true, true
+			now := r.now()
+			_, v := gatewaySample(now.UnixMilli())
+			cfg := v.Configs["F"]
+			policy := cfg.Models["alias"]
+			policy.Mode = pools.Mode{Mode: pools.Active, RolloutBP: 10000}
+			cfg.Models["alias"] = policy
+			cfg.RoutingVersion = 4
+			v.Configs["F"] = cfg
+			first, next := evidencePlan(), evidencePlan()
+			first.ID, next.ID = "selected", "refreshed"
+			for _, plan := range []*pools.Snapshot{first, next} {
+				plan.ShortApplied, plan.Status, plan.SettingsVersion, plan.Version = true, "ready", v.Settings.Version, cfg.RoutingVersion
+				plan.ValidUntil = now.Unix() + 120
+				for i := range plan.Lanes {
+					lane := &plan.Lanes[i]
+					lane.ValidUntil = plan.ValidUntil
+					v.Catalog[lane.ID] = pools.CatalogEntry{ID: lane.ID, Revision: lane.Revision, Enabled: true, Supported: true, Models: []string{"alias"}, Mapping: map[string]string{"alias": "actual"}, Groups: []string{"flagship"}}
+				}
+			}
+			publish := func(s *pools.Snapshot) {
+				r.plans.Store(&poolPlanSet{Plans: map[poolKey]*pools.Snapshot{{"F", "alias"}: s}})
+			}
+			r.view.Store(v)
+			publish(first)
+			p := &poolRequest{runtime: r, initial: true, text: true, model: "alias", localToken: 22, id: "test-reconfirm",
+				tenant: VerifiedSubTenant{pool: "F", customer: "affe0031", group: "flagship", generation: 1}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			c.Set(poolContextKey, p)
+			defer cancelPoolReservation(c)
+			pick := p.initialChoice()
+			require.NotNil(t, pick)
+			id, _ := pick([]int{12, 13})
+			require.Equal(t, 13, id)
+			ev := poolEvent{Phase: "intent", RequestID: p.id, Attempt: 1, DispatchID: "dispatch", Stamp: now.UnixMilli(), PoolID: "F", Model: "alias", Mode: pools.Active,
+				Actual: "actual", ChannelID: id, PlanID: first.ID, Revision: "local-3", Decision: "normal", Fresh: true, First: true, Version: cfg.RoutingVersion}
+			if stage == "precharge" {
+				publish(next)
+			}
+			require.True(t, p.confirmDispatch(c, &ev, cfg, p.plan(), now))
+			require.True(t, j.append(ev))
+			switch stage {
+			case "paused":
+				next.Lanes[1].Short = &pools.ShortWeight{State: &pools.ShortState{Mode: "stop"}}
+			case "revoked":
+				next.Lanes[1].Revision = "another"
+			case "rebalanced":
+				next.Lanes[0].Share, next.Lanes[1].Share = .9, .1
+			}
+			publish(next)
+			if stage != "precharge" && stage != "intent" {
+				require.False(t, p.confirmDispatch(c, &ev, cfg, next, now))
+				cancelPoolReservation(c)
+				require.Zero(t, r.book.Pending())
+				return
+			}
+			require.True(t, p.confirmDispatch(c, &ev, cfg, next, now))
+			require.True(t, p.recordDispatch(&ev, next, v.Settings, now))
+			require.Zero(t, r.book.Pending())
+			require.True(t, j.flush(t.Context()))
+			var rows []model.PoolRecord
+			require.NoError(t, r.db.Where("kind = ?", "dispatch").Find(&rows).Error)
+			require.Len(t, rows, 1)
+			var saved poolEvent
+			require.NoError(t, common.UnmarshalJsonStr(rows[0].Document, &saved))
+			require.Equal(t, first.ID, saved.SelectedPlan)
+			require.Equal(t, next.ID, saved.PlanID)
+			require.NotNil(t, saved.Exposure)
+			require.Equal(t, id, saved.ChannelID)
 		})
 	}
 }

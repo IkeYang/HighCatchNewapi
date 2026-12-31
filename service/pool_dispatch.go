@@ -174,6 +174,51 @@ func (p *poolRequest) evidence(c *gin.Context, ch *model.Channel, info *relaycom
 	return ev
 }
 
+// Confirm against a single current publication, both before the intent and
+// immediately before recording dispatch. A periodic plan rotation must not
+// silently reuse the old decision or cost an otherwise valid first request.
+func (p *poolRequest) confirmDispatch(c *gin.Context, ev *poolEvent, cfg pools.Config, plan *pools.Snapshot, now time.Time) bool {
+	r := p.runtime
+	v := r.view.Load()
+	ch := v.Catalog[ev.ChannelID]
+	owner := p.isOwner(c, ev.ChannelID)
+	if plan == nil || plan.SettingsVersion != v.Settings.Version || plan.Version != cfg.RoutingVersion ||
+		ev.Revision != ch.Revision || ev.Actual != ch.Actual(p.model) || ev.Mode != pools.Active ||
+		!p.permittedLane(cfg, ev.ChannelID, owner) {
+		return false
+	}
+	state := schedulerRequest(c)
+	if state.qualityMigration && p.move != nil && p.move.To == ev.ChannelID &&
+		p.move.Generation == p.tenant.generation && state.bindingState == "quality_migration_pending" {
+		if target, allowed := qualityMigrationTarget(c, p.move.From); !allowed || target != ev.ChannelID {
+			return false
+		}
+		ev.Decision, ev.Fresh = "quality_migration", false
+	} else if p.count == 0 && !owner {
+		res := p.reservation
+		if res == nil || res.ID != ev.ChannelID || res.Revision != ev.Revision || !ev.Fresh {
+			return false
+		}
+		if res.PlanID != plan.ID {
+			next := r.book.Reconfirm(res, plan, p.tenant.customer, v.Settings, now)
+			if next == nil {
+				return false
+			}
+			p.reservation = next
+			ev.Decision, ev.Reason, ev.Eligible = next.Decision, next.Reason, slices.Clone(next.Eligible)
+			ev.First, ev.EstimatedLoss = next.Normal, next.EstimatedLoss
+			if next.Recompute {
+				r.signal()
+			}
+		}
+	}
+	if ev.PlanID != "" && ev.PlanID != plan.ID && ev.SelectedPlan == "" {
+		ev.SelectedPlan = ev.PlanID
+	}
+	ev.PlanID = plan.ID
+	return p.plan() == plan
+}
+
 var errPoolChanged = errors.New("relay_selection_changed")
 
 // BeforePoolDispatch is the last application boundary before http.Client.Do.
@@ -220,23 +265,8 @@ func BeforePoolDispatch(c *gin.Context, req *http.Request, info *relaycommon.Rel
 		return errPoolChanged
 	}
 	ev := p.evidence(c, ch, info, cfg, r.now())
-	if p.strict() {
-		plan := p.plan()
-		owner := p.isOwner(c, ch.Id)
-		migration := false
-		if state.qualityMigration && p.move != nil && p.move.To == ch.Id && p.move.Generation == p.tenant.generation && state.bindingState == "quality_migration_pending" {
-			target, allowed := qualityMigrationTarget(c, p.move.From)
-			migration = allowed && target == ch.Id
-		}
-		if plan == nil || !p.permittedLane(cfg, ch.Id, owner) || ev.Actual != view.Catalog[ch.Id].Actual(p.model) ||
-			(p.count == 0 && !owner && !migration && (p.reservation == nil || p.reservation.ID != ch.Id || p.reservation.PlanID != plan.ID)) {
-			return errPoolChanged
-		}
-		if migration {
-			ev.Decision = "quality_migration"
-			ev.Fresh = false
-		}
-		ev.PlanID = plan.ID
+	if p.strict() && !p.confirmDispatch(c, &ev, cfg, p.plan(), r.now()) {
+		return errPoolChanged
 	}
 	if !r.ledger.append(ev) && (p.reservation != nil || p.strict()) {
 		return errPoolChanged
@@ -252,8 +282,8 @@ func BeforePoolDispatch(c *gin.Context, req *http.Request, info *relaycommon.Rel
 		// The intent may have overlapped a new plan or loss of leadership.
 		// Recheck even an owner or migration before entering the transport.
 		plan := p.plan()
-		if plan == nil || plan.ID != ev.PlanID || p.mode(current) != pools.Active ||
-			!p.permittedLane(current, ch.Id, p.isOwner(c, ch.Id)) || !p.recordDispatch(&ev, plan, view.Settings, now) {
+		if plan == nil || plan.SettingsVersion != view.Settings.Version ||
+			!p.confirmDispatch(c, &ev, current, plan, now) || !p.recordDispatch(&ev, plan, view.Settings, now) {
 			ev.Phase, ev.Exposure = "canceled", nil
 			r.ledger.append(ev)
 			r.signal()
