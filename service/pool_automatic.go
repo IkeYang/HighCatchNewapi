@@ -37,13 +37,13 @@ type qualityScore struct {
 	Until    int64                   `json:"valid_until"`
 }
 type accountMeasurement struct {
-	CachePct *float64 `json:"cache_pct"`
-	Models   int      `json:"model_count"`
+	Reference *pools.CacheReference `json:"-"`
+	CachePct  *float64              `json:"cache_pct"`
+	Models    int                   `json:"model_count"`
 }
 type measuredInputs struct {
 	CacheLinks   map[int]subCacheLink
 	ReceivedMS   int64
-	ModelCache   map[subCacheKey]*pools.CacheReference
 	GroupRate    *float64
 	AsOf         int64
 	ByChannel    map[inputIdentity]map[string]sourceSample
@@ -412,7 +412,7 @@ func (o *operatingInputs) apply(l *pools.Lane, policy pools.Policy, rateMode boo
 		default:
 			l.SubCacheStatus = "empty"
 		}
-		ref := o.group.ModelCache[subCacheKey{l.ID, l.Revision, policy.Model, l.Actual}]
+		ref := o.group.AccountCache[id].Reference
 		if ref != nil && ref.AsOf <= at && at < ref.Until && l.SubCacheStatus == "empty" {
 			l.SubCacheStatus = "matched"
 			l.SubCache = ref
@@ -421,10 +421,10 @@ func (o *operatingInputs) apply(l *pools.Lane, policy pools.Policy, rateMode boo
 			}
 		}
 	}
-	if l.Cache == nil && o.group.AsOf+900 > at {
+	if l.Cache == nil && o.group.ReceivedMS == 0 && o.group.AsOf+900 > at {
 		if cache, ok := o.group.AccountCache[id]; ok && cache.CachePct != nil {
 			l.Cache = cache.CachePct
-			l.CacheSource, l.CacheUntil = "sub_hourly_account_average", o.group.AsOf+900
+			l.CacheSource, l.CacheUntil = pools.SubCacheSource, o.group.AsOf+900
 		}
 	}
 	if m.Cache != nil {

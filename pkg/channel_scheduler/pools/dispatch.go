@@ -10,9 +10,11 @@ import (
 	"time"
 )
 
-// CacheReference is a frozen SUB account/model observation for planning only.
+// CacheReference is a frozen account's rolling hour across all SUB models in
+// its group. Different V7 models refer to the same observation for planning.
 // It never counts as a delivery, a provider invoice or a V7 cache measurement.
 type CacheReference struct {
+	Models   int     `json:"model_count,omitempty"`
 	AsOf     int64   `json:"as_of"`
 	Until    int64   `json:"valid_until"`
 	Latest   int64   `json:"latest"`
@@ -22,7 +24,7 @@ type CacheReference struct {
 	Percent  float64 `json:"cache_pct"`
 }
 
-const SubCacheSource = "sub_hourly_model"
+const SubCacheSource = "sub_hourly_account_average"
 
 // Lane is evidence for one credential and actual model. Missing financial and
 // performance evidence is represented by nil, never by a fabricated zero.

@@ -386,7 +386,6 @@
     "Short-term protection": "短期保護",
     "This token only guards the pool. Use a separate fixed-group key for API requests.": "このトークンはグループの検証専用です。API の呼び出しには別の固定グループキーを使用してください。",
     "Q is the long-term grade. n counts maturity samples. H is short-term protection.": "Q は長期評価、n は成熟度のサンプル数、H は短期保護の重みです。",
-    "Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "キャッシュ率、成功率、P95 は選択期間の現行の認証情報と実モデルのリクエストに基づきます。キャッシュ率は入力トークンで加重し、実配分は初回割り当てのみを数えます。横線は未測定を示します。",
     "Monitoring is delayed. Last snapshot": "監視データが遅れています。最終取得時刻",
     "Refresh to load the latest statistics.": "更新して最新の統計を表示してください。",
     "Some requests are still being recorded. Totals are provisional.": "一部のリクエストを記録中です。集計は暫定値です。",
@@ -457,7 +456,6 @@
     "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監視側の倍率データに欠損または遅延があります。一部の倍率は上流から直接取得しています。新しい知能スコアは推定していません。",
     "Cache source": "キャッシュの取得元",
     "Manual only": "手動のみ",
-    "Model samples": "件のグループ・アカウント・モデルにデータあり",
     "Next pull": "次回の取得",
     "Not active in SUB group": "SUB グループに有効なアカウントなし",
     "Not linked to SUB": "SUB 未連携",
@@ -466,12 +464,16 @@
     "Reference only": "参考のみ",
     "SUB cache": "SUB キャッシュ",
     "SUB cache schedule": "SUB キャッシュの取得間隔",
-    "SUB cache · 1h": "SUB キャッシュ・直近 1 時間",
     "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "SUB データは配分計画の欠測のみを補い、V7 の実測統計や請求には含めません。",
     "Used in plan": "計画に採用",
     "V7 and SUB cache": "V7 実測と SUB キャッシュ",
     "Verified account links": "検証済みのアカウントとグループの組み合わせ",
     "Waiting for plan update": "計画の更新待ち",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 は共有の読み取り専用スナップショットを使用します。キャッシュは手動設定、V7 実測、直近 1 時間の一致する SUB データの順に優先します。"
+    "V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "V7 キャッシュ率、成功率、P95 は選択期間の現行の認証情報と実モデルのリクエストに基づきます。キャッシュ率は入力トークンで加重し、実配分は初回割り当てのみを数えます。横線は未測定を示します。",
+    "Rolling 60 min · All models per account, weighted by input tokens": "直近 60 分間・アカウントごとに全モデルを入力トークン数で加重平均",
+    "Account groups with usage": "件のアカウントとグループの組み合わせに利用実績あり",
+    "SUB cache by model (historical)": "モデル別 SUB キャッシュ（過去）",
+    "SUB cache · All models · 1h": "SUB キャッシュ・全モデル・1 時間",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 は共有の読み取り専用スナップショットを使用します。キャッシュは手動設定、V7 実測、SUB のアカウント別全モデル移動平均の順に優先します。"
   }
 }

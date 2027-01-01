@@ -12,7 +12,7 @@ import unittest
 import origin
 import reader
 
-SOL, ASTRA = reader.MODELS
+SOL, ASTRA = 'gpt-6.2-sol', 'gpt-6.3-astra'
 
 
 def approved():
@@ -37,8 +37,8 @@ class Cache(unittest.TestCase):
     def setUp(self):
         self.policy = approved()
         self.now = int(time.time())
-        self.sample = dict(model=SOL, actual_model=SOL, input=80, cached=0, latest=self.now, requests=1)
-        self.account = dict(gid=42, id=7, proof=self.policy['pairs'][0]['proof'], samples=[self.sample])
+        self.sample = dict(model_count=1, input=80, cached=0, latest=self.now, requests=1)
+        self.account = dict(gid=42, id=7, proof=self.policy['pairs'][0]['proof'], hour=self.sample)
 
     def test_scope_requires_verified_import(self):
         self.assertNotIn('test.invalid', json.dumps(self.policy))
@@ -61,9 +61,8 @@ class Cache(unittest.TestCase):
 
     def test_rejects_bad_rows_without_publishing_partial_results(self):
         for bad in [dict(self.account, id=8), self.account,
-                    dict(self.account, gid=58, samples=[self.sample, self.sample]),
-                    *(dict(self.account, gid=58, samples=[dict(self.sample, **override)]) for override in (
-                        dict(actual_model=ASTRA), dict(cached=None), dict(cached=81),
+                    *(dict(self.account, gid=58, hour=dict(self.sample, **override)) for override in (
+                        dict(model_count=2), dict(model_count=0), dict(cached=None), dict(cached=81),
                         dict(input=0), dict(latest=self.now-3601), dict(latest=self.now+1)))]:
             with self.assertRaises((ValueError, KeyError)):
                 reader.select_cache(self.policy, dict(as_of=self.now, accounts=[self.account, bad]))
@@ -100,14 +99,16 @@ class Cache(unittest.TestCase):
             INSERT INTO public.account_groups VALUES
                 (7,42,now()-interval '2 hours'),(7,58,now()-interval '20 minutes');
         """)
-        # Only the first three log entries are usable. Their token-weighted
-        # ratio differs from both the request hit rate and the mean ratio.
-        base = (7, 42, 3, SOL, '', None, False, 50, 40, 10)
-        for row in (base, (7,42,4,SOL,SOL,SOL,False,0,300,None),
+        # The third model is not offered by V7. With its 200 / 1000
+        # the account has 1180 / 2000. When that sample ages out,
+        # the first two contribute 980 / 1000, as in the original fixture.
+        base = (7, 42, 3, SOL, '', None, False, 10, 80, 10)
+        for row in (base, (7,42,4,ASTRA,ASTRA,ASTRA,False,0,900,None),
+                    (7,42,59,'other','other','actual-alias',False,800,200,0),
                     (7,58,2,ASTRA,None,None,None,100,0,None),
                     (7,42,61,*base[3:]), (7,58,24,*base[3:]), (9,42,5,*base[3:]),
-                    (7,42,2,SOL,SOL,ASTRA,False,3,7,0), (7,42,2,SOL,SOL,SOL,True,3,7,0),
-                    (7,42,2,SOL,ASTRA,SOL,False,3,7,0), (*base[:7],100,None,0),
+                    (7,42,2,SOL,SOL,SOL,True,3,7,0), (7,42,2,'',None,'',False,3,7,0),
+                    (7,42,-2,*base[3:]), (*base[:7],100,None,0),
                     (*base[:7],0,0,0), (*base[:7],-1,3,0), (*base[:7],10,-5,0)):
             db.execute("""INSERT INTO public.usage_logs VALUES
                 (%s,%s,now()-%s*interval '1 minute',%s,%s,%s,%s,%s,%s,%s)""", row)
@@ -126,9 +127,15 @@ class Cache(unittest.TestCase):
             self.assertEqual(len(data), 1)
             return reader.select_cache(self.policy, data[0])
         result = read()
-        self.assertEqual([(r['pool'],r['model'],r['requests'],r['input'],r['cached']) for r in result['rows']],
-                         [('R',SOL,2,400,340),('F',ASTRA,1,100,0)])
+        self.assertEqual([(r['pool'],r['model_count'],r['requests'],r['input'],r['cached']) for r in result['rows']],
+                         [('R',3,3,2000,1180),('F',1,1,100,0)])
         self.assertEqual(result['unavailable'], 1)
+        db.execute("UPDATE public.usage_logs SET created_at=now()-interval '60 minutes' WHERE model='other'")
+        hour = read()['rows'][0]
+        self.assertEqual((hour['model_count'], hour['requests'], hour['cached'], hour['input']), (2, 2, 980, 1000))
+        db.execute("DELETE FROM public.usage_logs WHERE group_id=58")
+        no_usage = read()
+        self.assertEqual((len(no_usage['rows']), no_usage['verified']), (1, 2))
         db.execute("UPDATE public.accounts SET credentials = '{}'::jsonb WHERE id=7")
         absent = read()
         self.assertEqual((absent['rows'], absent['changed']), ([], 2))

@@ -775,9 +775,10 @@ it('distinguishes a zero SUB fallback, an unused reference and missing membershi
   const { props, refresh, button } = accounts()
   const row = props.rows[0]
   if (!row.lane) throw new Error('missing lane')
-  row.lane.cache_source = 'sub_hourly_model'
+  row.lane.cache_source = 'sub_hourly_account_average'
   row.lane.sub_cache_status = 'matched'
   row.lane.sub_cache = {
+    model_count: 2,
     cache_pct: 0,
     requests: 3,
     cached: 0,
@@ -794,6 +795,7 @@ it('distinguishes a zero SUB fallback, an unused reference and missing membershi
   expect(cells.getByText('Used in plan').closest('td')).toHaveTextContent(
     /0(?:\.0+)?%/
   )
+  expect(cells.getByText(/Models 2/)).toHaveTextContent(/Requests 3/)
   expect(cells.queryByText(/Cache samples/)).not.toBeInTheDocument()
   row.lane.cache_source = 'manual'
   refresh()

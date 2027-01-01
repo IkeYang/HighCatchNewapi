@@ -386,7 +386,6 @@
     "Short-term protection": "短周期保护",
     "This token only guards the pool. Use a separate fixed-group key for API requests.": "此令牌仅用于校验分组。调用 API 请使用单独的固定组业务密钥。",
     "Q is the long-term grade. n counts maturity samples. H is short-term protection.": "Q 为长期智力，n 为成熟度样本数，H 为短周期保护权重。",
-    "Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "缓存率、成功率和 P95 按所选时段内当前凭据与实际模型的请求统计。缓存率按输入词元加权，实际份额只计首次分配。横线表示暂无实测数据。",
     "Monitoring is delayed. Last snapshot": "监测数据延迟，最近快照时间为",
     "Refresh to load the latest statistics.": "请刷新以查看最新统计。",
     "Some requests are still being recorded. Totals are provisional.": "部分请求还在写入账本，统计结果可能变化。",
@@ -457,7 +456,6 @@
     "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "监测倍率缺失或延迟，部分倍率由上游直接返回。没有据此补算智力分。",
     "Cache source": "缓存来源",
     "Manual only": "仅手动",
-    "Model samples": "个分组账号模型组合有样本",
     "Next pull": "下次拉取",
     "Not active in SUB group": "主站组内无有效账号",
     "Not linked to SUB": "未关联主站",
@@ -466,12 +464,16 @@
     "Reference only": "仅供参考",
     "SUB cache": "主站缓存",
     "SUB cache schedule": "主站缓存拉取频率",
-    "SUB cache · 1h": "主站缓存 · 近 1 小时",
     "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "主站缓存只补充调度计划缺少的数据，不计入 V7 实测统计或账单。",
     "Used in plan": "计划已采用",
     "V7 and SUB cache": "V7 实测与主站缓存",
     "Verified account links": "已核验的账号分组关系",
     "Waiting for plan update": "等待计划更新",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 提供共享只读快照。缓存优先采用手动设置，其次为 V7 实测，缺失时采用主站近 1 小时的匹配数据。"
+    "V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "V7 缓存率、成功率和 P95 按所选时段内当前凭据与实际模型的请求统计。缓存率按输入词元加权，实际份额只计首次分配。横线表示暂无实测数据。",
+    "Rolling 60 min · All models per account, weighted by input tokens": "滚动 60 分钟 · 每个账号汇总所有模型，按输入 token 加权",
+    "Account groups with usage": "条账号分组关系有用量",
+    "SUB cache by model (historical)": "主站分模型缓存（历史）",
+    "SUB cache · All models · 1h": "主站缓存 · 全模型 1 小时",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 提供共享只读快照。缓存优先采用手动设置，其次为 V7 实测，缺失时采用主站同一账号过去 60 分钟的全模型加权平均值。"
   }
 }

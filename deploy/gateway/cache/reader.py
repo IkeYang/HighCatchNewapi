@@ -11,7 +11,6 @@ import time
 
 HOME = Path(__file__).resolve().parent
 POOL = {42: 'R', 58: 'F', 92: 'K'}
-MODELS = ('gpt-6.2-sol', 'gpt-6.3-astra')
 PG = ('-c default_transaction_read_only=on -c statement_timeout=1300 -c lock_timeout=150 '
       '-c application_name=hcv7_cache_only -c max_parallel_workers_per_gather=0 -c work_mem=1MB -c jit=off')
 
@@ -48,23 +47,21 @@ def select_cache(policy, raw):
         if not matched:
             continue
         verified += 1
-        seen = set()
-        for s in account['samples']:
-            model = s['model']
-            if model not in MODELS or model != s['actual_model'] or model in seen:
-                raise ValueError()
-            seen.add(model)
-            if any(type(s[k]) is not int for k in ('input', 'cached', 'requests', 'latest')):
-                raise ValueError()
-            if not (0 <= s['cached'] <= s['input'] <= 10**15 and
-                    0 < s['requests'] <= min(10**7, s['input']) and at-3600 <= s['latest'] <= at):
-                raise ValueError()
-            rows.append(dict(pool=POOL[gid], channel_id=ident, revision=source['revision'],
-                             model=model, actual_model=model, requests=s['requests'],
-                             input=s['input'], cached=s['cached'], latest=s['latest']))
+        s = account['hour']
+        if s is None:
+            continue
+        if any(type(s[k]) is not int for k in ('model_count', 'input', 'cached', 'requests', 'latest')):
+            raise ValueError()
+        if not (0 <= s['cached'] <= s['input'] <= 10**15 and
+                1 <= s['model_count'] <= s['requests'] <= min(10**7, s['input']) and
+                at-3600 <= s['latest'] <= at):
+            raise ValueError()
+        rows.append(dict(pool=POOL[gid], channel_id=ident, revision=source['revision'],
+                         model_count=s['model_count'], requests=s['requests'],
+                         input=s['input'], cached=s['cached'], latest=s['latest']))
     for (gid, ident), source in pairs.items():
         links.append(dict(pool=POOL[gid], channel_id=ident, revision=source['revision'], state='unavailable'))
-    return dict(schema=1, as_of=at, scope=len(policy['pairs']), verified=verified, links=links,
+    return dict(schema=2, as_of=at, scope=len(policy['pairs']), verified=verified, links=links,
                 unavailable=len(pairs), changed=len(raw['accounts'])-verified, rows=rows)
 
 
@@ -90,7 +87,7 @@ def serve():
         return 2
     with socket.socket(fileno=0) as client:
         client.settimeout(1.5)
-        if client.family != socket.AF_UNIX or client.recv(16, socket.MSG_WAITALL) != b'cache-v1\n':
+        if client.family != socket.AF_UNIX or client.recv(16, socket.MSG_WAITALL) != b'cache-v2\n':
             return 1
         try:
             stamp = Path('/run/hcv7cache/started')

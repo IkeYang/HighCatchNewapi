@@ -386,7 +386,6 @@
     "Short-term protection": "Bảo vệ ngắn hạn",
     "This token only guards the pool. Use a separate fixed-group key for API requests.": "Mã này chỉ dùng để kiểm tra nhóm. Hãy dùng khóa nhóm cố định riêng để gọi API.",
     "Q is the long-term grade. n counts maturity samples. H is short-term protection.": "Q là điểm dài hạn, n là số mẫu đánh giá độ trưởng thành, H là trọng số bảo vệ ngắn hạn.",
-    "Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "Bộ nhớ đệm, tỷ lệ thành công và P95 dùng dữ liệu trong kỳ đã chọn của thông tin xác thực và mô hình thực tế hiện tại. Bộ nhớ đệm tính theo số token đầu vào. Tỷ lệ thực chỉ tính lần phân bổ đầu tiên. Dấu gạch là chưa có số đo.",
     "Monitoring is delayed. Last snapshot": "Dữ liệu giám sát bị trễ. Bản chụp gần nhất",
     "Refresh to load the latest statistics.": "Hãy làm mới để tải thống kê mới nhất.",
     "Some requests are still being recorded. Totals are provisional.": "Một số yêu cầu vẫn đang được ghi lại. Tổng số có thể thay đổi.",
@@ -457,7 +456,6 @@
     "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Thiếu hệ số từ hệ thống giám sát hoặc dữ liệu đến chậm. Một số hệ số được lấy trực tiếp từ nhà cung cấp. Không suy đoán điểm trí tuệ mới.",
     "Cache source": "Nguồn bộ nhớ đệm",
     "Manual only": "Chỉ thủ công",
-    "Model samples": "tổ hợp nhóm, tài khoản và mô hình có dữ liệu",
     "Next pull": "Lần lấy tiếp theo",
     "Not active in SUB group": "Không có tài khoản hoạt động trong nhóm SUB",
     "Not linked to SUB": "Chưa liên kết với SUB",
@@ -466,12 +464,16 @@
     "Reference only": "Chỉ tham khảo",
     "SUB cache": "Bộ nhớ đệm SUB",
     "SUB cache schedule": "Tần suất lấy bộ nhớ đệm SUB",
-    "SUB cache · 1h": "Bộ nhớ đệm SUB · 1 giờ qua",
     "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "Dữ liệu SUB chỉ bổ sung phần thiếu trong kế hoạch, không tính vào thống kê hay hóa đơn V7.",
     "Used in plan": "Đã dùng trong kế hoạch",
     "V7 and SUB cache": "Số liệu V7 và bộ nhớ đệm SUB",
     "Verified account links": "Liên kết tài khoản và nhóm đã xác minh",
     "Waiting for plan update": "Đang chờ cập nhật kế hoạch",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 dùng bản chụp chung chỉ đọc. Ưu tiên giá trị thủ công, tiếp đến là số liệu V7, sau cùng là dữ liệu SUB khớp trong giờ qua."
+    "V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "V7 Bộ nhớ đệm, tỷ lệ thành công và P95 dùng dữ liệu trong kỳ đã chọn của thông tin xác thực và mô hình thực tế hiện tại. Bộ nhớ đệm tính theo số token đầu vào. Tỷ lệ thực chỉ tính lần phân bổ đầu tiên. Dấu gạch là chưa có số đo.",
+    "Rolling 60 min · All models per account, weighted by input tokens": "60 phút gần nhất · Tất cả mô hình của từng tài khoản, tính theo số token đầu vào",
+    "Account groups with usage": "liên kết tài khoản và nhóm có sử dụng",
+    "SUB cache by model (historical)": "Bộ nhớ đệm SUB theo mô hình (lịch sử)",
+    "SUB cache · All models · 1h": "Bộ nhớ đệm SUB · Tất cả mô hình · 1 giờ",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 dùng bản chụp chung chỉ đọc. Ưu tiên giá trị thủ công, sau đó là số liệu V7, cuối cùng là trung bình trượt của mọi mô hình trên tài khoản SUB."
   }
 }

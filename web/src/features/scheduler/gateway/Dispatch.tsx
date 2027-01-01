@@ -221,6 +221,7 @@ export default function Dispatch(props: View) {
         'cache_source',
         'sub_cache_status',
         'sub_cache_pct',
+        'sub_cache_model_count',
         'sub_cache_requests',
         'sub_cache_as_of',
       ]),
@@ -266,6 +267,7 @@ export default function Dispatch(props: View) {
               l?.cache_source,
               l?.sub_cache_status,
               l?.sub_cache?.cache_pct,
+              l?.sub_cache?.model_count,
               l?.sub_cache?.requests,
               l?.sub_cache?.as_of,
             ].map((x) => (x == null ? '' : String(x)))

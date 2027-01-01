@@ -97,7 +97,7 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 			if score, ok := op.scores[accountIdentity{Channel: c.ID, Revision: c.Revision}]; ok && score.Score != nil {
 				e.QualityModels = score.Models
 			}
-			if cache, ok := op.group.AccountCache[accountIdentity{Channel: c.ID, Revision: c.Revision}]; ok && cache.CachePct != nil {
+			if cache, ok := op.group.AccountCache[accountIdentity{Channel: c.ID, Revision: c.Revision}]; ok && cache.CachePct != nil && cache.Reference == nil {
 				e.CacheModels = cache.Models
 			}
 		}
@@ -191,14 +191,14 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 				if ready && lane.Share > 0 {
 					e.Selected++
 				}
+				if lane.SubCache != nil && lane.SubCache.Until > now.Unix() {
+					e.SubCache = lane.SubCache
+				}
 				if name != "*" {
 					e.State = lane.Reason
 					e.Share = lane.Share
 					if lane.QualityUntil > now.Unix() {
 						e.Q, e.QualitySource = lane.Q, lane.QualitySource
-					}
-					if lane.SubCache != nil && lane.SubCache.Until > now.Unix() {
-						e.SubCache = lane.SubCache
 					}
 					if lane.CacheUntil == 0 || lane.CacheUntil > now.Unix() {
 						e.Cache, e.CacheSource = lane.Cache, lane.CacheSource

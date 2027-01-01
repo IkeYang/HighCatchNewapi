@@ -18,12 +18,14 @@ WITH eligible AS MATERIALIZED (
   WHERE g.id IN (42,58,92) AND g.deleted_at IS NULL AND g.status='active'
     AND a.platform='openai' AND a.type='apikey' AND a.status='active' AND a.deleted_at IS NULL
 ), totals AS (
-  SELECT a.gid,a.id,u.model,u.actual,count(*) AS samples,
+  -- One reference per approved account/group, irrespective of which V7 model
+  -- is currently displayed. Weight all models by their reported input tokens.
+  SELECT a.gid,a.id,count(DISTINCT u.model) AS models,count(*) AS samples,
          sum(u.tokens)::bigint AS input,sum(u.cached)::bigint AS cached,
          floor(extract(epoch from max(u.created_at)))::bigint AS latest
   FROM eligible a CROSS JOIN LATERAL (
-    SELECT coalesce(nullif(btrim(l.requested_model),''),l.model) AS model,
-           coalesce(nullif(btrim(l.upstream_model),''),l.model) AS actual,
+    SELECT coalesce(nullif(btrim(l.requested_model),''),nullif(btrim(l.model),''),
+                    nullif(btrim(l.upstream_model),'')) AS model,
            l.input_tokens::bigint + l.cache_read_tokens + coalesce(l.cache_creation_tokens,0) AS tokens,
            l.cache_read_tokens AS cached,l.created_at
     FROM public.usage_logs l
@@ -32,15 +34,15 @@ WITH eligible AS MATERIALIZED (
       AND l.cache_read_tokens>=0 AND coalesce(l.cache_creation_tokens,0)>=0
     OFFSET 0
   ) u
-  WHERE u.model IN ('gpt-6.2-sol','gpt-6.3-astra') AND u.actual=u.model AND u.tokens>0
-  GROUP BY 1,2,3,4
+  WHERE u.model IS NOT NULL AND u.tokens>0
+  GROUP BY 1,2
 )
 SELECT jsonb_build_object('as_of',floor(extract(epoch from now()))::bigint,
  'accounts',coalesce(jsonb_agg(jsonb_build_object(
    'gid',e.gid,'id',e.id,'proof',e.proof,
-   'samples',coalesce((SELECT jsonb_agg(jsonb_build_object(
-       'model',t.model,'actual_model',t.actual,'requests',t.samples,
-       'input',t.input,'cached',t.cached,'latest',t.latest) ORDER BY t.model)
-       FROM totals t WHERE t.gid=e.gid AND t.id=e.id),'[]'::jsonb)
- ) ORDER BY e.gid,e.id),'[]'::jsonb)) FROM eligible e;
+   'hour',CASE WHEN t.id IS NOT NULL THEN jsonb_build_object(
+       'model_count',t.models,'requests',t.samples,
+       'input',t.input,'cached',t.cached,'latest',t.latest) END
+ ) ORDER BY e.gid,e.id),'[]'::jsonb))
+ FROM eligible e LEFT JOIN totals t ON t.gid=e.gid AND t.id=e.id;
 ROLLBACK;

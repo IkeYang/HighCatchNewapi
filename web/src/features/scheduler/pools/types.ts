@@ -131,6 +131,7 @@ export type Options = {
   trusted_ingress: boolean
 }
 export type SubCacheReference = {
+  model_count?: number
   as_of: number
   valid_until: number
   latest: number

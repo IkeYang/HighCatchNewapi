@@ -162,13 +162,18 @@ export function SubCacheSync(props: { userId: number; id: PoolId }) {
           role='status'
         >
           <strong className='text-sm'>{t('SUB cache')}</strong>
-          <span>R / F / K · {t('Last hour')}</span>
+          <span>
+            R / F / K ·{' '}
+            {t(
+              'Rolling 60 min · All models per account, weighted by input tokens'
+            )}
+          </span>
           {fetching && <span>{t('Fetching...')}</span>}
           {waiting && <span>{t('Waiting for plan update')}</span>}
           {data.as_of > 0 && (
             <span>
               {t('Last successful pull')} {clock(data.as_of)} ·{' '}
-              {number(data.samples)} {t('Model samples')}
+              {number(data.samples)} {t('Account groups with usage')}
             </span>
           )}
           {!data.fresh && data.as_of > 0 && (

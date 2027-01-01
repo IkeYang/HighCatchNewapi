@@ -386,7 +386,6 @@
     "Short-term protection": "Краткосрочная защита",
     "This token only guards the pool. Use a separate fixed-group key for API requests.": "Этот токен служит для проверки группы. Для запросов API используйте отдельный ключ фиксированной группы.",
     "Q is the long-term grade. n counts maturity samples. H is short-term protection.": "Q — долгосрочная оценка, n — число наблюдений для оценки зрелости, H — краткосрочный защитный вес.",
-    "Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "Кеш, успешность и P95 рассчитаны за выбранный период для текущих учётных данных и фактической модели. Кеш взвешен по входным токенам. Фактическая доля учитывает только первичные назначения. Прочерк означает отсутствие замеров.",
     "Monitoring is delayed. Last snapshot": "Данные мониторинга запаздывают. Последний снимок",
     "Refresh to load the latest statistics.": "Обновите страницу для загрузки новых данных.",
     "Some requests are still being recorded. Totals are provisional.": "Часть запросов ещё записывается. Итоги предварительные.",
@@ -457,7 +456,6 @@
     "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Часть коэффициентов мониторинга отсутствует или запаздывает. Часть коэффициентов получена напрямую от поставщика. Новые оценки качества не вычислялись.",
     "Cache source": "Источник данных кэша",
     "Manual only": "Только вручную",
-    "Model samples": "сочетаний группы, аккаунта и модели с данными",
     "Next pull": "Следующая загрузка",
     "Not active in SUB group": "Нет активного аккаунта в группе SUB",
     "Not linked to SUB": "Нет связи с SUB",
@@ -466,12 +464,16 @@
     "Reference only": "Справочно",
     "SUB cache": "Кэш SUB",
     "SUB cache schedule": "Частота загрузки кэша SUB",
-    "SUB cache · 1h": "Кэш SUB за час",
     "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "Данные SUB дополняют недостающие показатели плана и не входят в статистику и счета V7.",
     "Used in plan": "Учтено в плане",
     "V7 and SUB cache": "Измерения V7 и кэш SUB",
     "Verified account links": "Проверенные связи аккаунтов с группами",
     "Waiting for plan update": "Ожидание обновления плана",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 использует общий снимок только для чтения. Сначала учитывается ручная настройка кэша, затем измерения V7 и подходящие данные SUB за последний час."
+    "V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "V7 Кеш, успешность и P95 рассчитаны за выбранный период для текущих учётных данных и фактической модели. Кеш взвешен по входным токенам. Фактическая доля учитывает только первичные назначения. Прочерк означает отсутствие замеров.",
+    "Rolling 60 min · All models per account, weighted by input tokens": "Последние 60 минут · По всем моделям аккаунта с весом по входным токенам",
+    "Account groups with usage": "связей аккаунтов с группами с данными",
+    "SUB cache by model (historical)": "Кэш SUB по модели (архив)",
+    "SUB cache · All models · 1h": "Кэш SUB · Все модели за час",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 использует общий снимок только для чтения. Приоритет у ручных значений, затем у измерений V7, затем у скользящего среднего по всем моделям аккаунта SUB."
   }
 }

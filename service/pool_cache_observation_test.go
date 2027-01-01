@@ -148,23 +148,28 @@ func TestV7CacheSocketAndSnapshot(t *testing.T) {
 		defer c.Close()
 		packet, _ := io.ReadAll(c)
 		received <- string(packet)
-		_, _ = io.WriteString(c, `{"schema":1,"as_of":1798821443,"scope":2,"verified":1,"unavailable":1,"changed":0,"links":[{"pool":"F","channel_id":7,"revision":"one","state":"verified"},{"pool":"R","channel_id":7,"revision":"one","state":"unavailable"}],"rows":[{"pool":"F","channel_id":7,"revision":"one","model":"gpt-6.2-sol","actual_model":"gpt-6.2-sol","input":100,"cached":0,"requests":2,"latest":1798821343}]}`)
+		_, _ = io.WriteString(c, `{"schema":2,"as_of":1798821443,"scope":2,"verified":1,"unavailable":1,"changed":0,"links":[{"pool":"F","channel_id":7,"revision":"one","state":"verified"},{"pool":"R","channel_id":7,"revision":"one","state":"unavailable"}],"rows":[{"pool":"F","channel_id":7,"revision":"one","model_count":2,"input":100,"cached":0,"requests":2,"latest":1798821343}]}`)
 	}()
 	b, failure := readSubCacheSocket(t.Context(), path)
 	require.Empty(t, failure)
-	assert.Equal(t, "cache-v1\n", <-received)
+	assert.Equal(t, "cache-v2\n", <-received)
 	require.True(t, b.valid())
 	raw := b.Rows[0]
 	b.Rows = append(b.Rows, raw)
-	assert.False(t, b.valid(), "duplicate model")
+	assert.False(t, b.valid(), "duplicate account")
 	b.Rows = b.Rows[:1]
 	b.Rows[0].Cached = nil
 	assert.False(t, b.valid(), "missing counter is not an explicit zero")
 	b.Rows[0].Cached = common.GetPointer(int64(101))
 	assert.False(t, b.valid())
 	b.Rows[0] = raw
-	b.Rows[0].Actual = "gpt-6.3-astra"
-	assert.False(t, b.valid())
+	b.Rows[0].Models = 3
+	assert.False(t, b.valid(), "more models than requests")
+	b.Rows[0].Models = 0
+	assert.False(t, b.valid(), "missing contributing models")
+	b.Rows[0] = raw
+	b.Schema = 1
+	assert.False(t, b.valid(), "old model batches must not become account averages")
 }
 
 func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
@@ -186,9 +191,9 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	r.subCache.read = func(context.Context) (subCacheBatch, string) {
 		calls++
 		stamp := r.now().Unix()
-		return subCacheBatch{Schema: 1, Scope: 2, Verified: 2, AsOf: stamp, Links: []subCacheLink{{"F", 1, "a", "verified"}, {"R", 1, "a", "verified"}}, Rows: []subCacheRow{
-			{Pool: "R", Channel: 1, Revision: "a", Model: name, Actual: name, Input: 100, Cached: common.GetPointer(int64(0)), Requests: 1, Latest: stamp},
-			{Pool: "F", Channel: 1, Revision: "a", Model: name, Actual: name, Input: 200, Cached: common.GetPointer(int64(178)), Requests: 5, Latest: stamp},
+		return subCacheBatch{Schema: 2, Scope: 3, Verified: 3, AsOf: stamp, Links: []subCacheLink{{"F", 1, "a", "verified"}, {"R", 1, "a", "verified"}, {"K", 1, "a", "verified"}}, Rows: []subCacheRow{
+			{Pool: "R", Channel: 1, Revision: "a", Models: 1, Input: 100, Cached: common.GetPointer(int64(0)), Requests: 1, Latest: stamp},
+			{Pool: "F", Channel: 1, Revision: "a", Models: 2, Input: 200, Cached: common.GetPointer(int64(178)), Requests: 5, Latest: stamp},
 		}}, failure
 	}
 	write := func(action, key, raw string) (any, error) {
@@ -201,6 +206,11 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 		return data.(map[string]any)
 	}
 	require.Equal(t, true, status()["enabled"])
+	old := subCacheState{Enabled: true, Interval: 4, Attempt: now.Unix() - 60, ReceivedMS: now.UnixMilli() - 59000,
+		Batch: subCacheBatch{Schema: 1, AsOf: now.Unix() - 60}}
+	require.NoError(t, old.save(r.db, now.Unix()))
+	assert.Equal(t, 4, status()["interval_minutes"])
+	assert.Equal(t, false, status()["fresh"], "schema 1 is never reused")
 	require.Zero(t, calls)
 	require.NoError(t, r.syncSubCache(ctx))
 	require.NoError(t, r.syncSubCache(ctx))
@@ -221,9 +231,10 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	ref := lane("F", name, "a", now, nil, nil)
 	require.NotNil(t, ref.SubCache)
 	assert.Equal(t, "matched", ref.SubCacheStatus)
-	assert.Equal(t, "outside_scope", lane("K", name, "a", now, nil, nil).SubCacheStatus)
+	assert.Equal(t, "empty", lane("K", name, "a", now, nil, nil).SubCacheStatus)
 	assert.Equal(t, "changed", lane("F", name, "b", now, nil, nil).SubCacheStatus)
-	assert.Equal(t, "empty", lane("F", "gpt-6.3-astra", "a", now, nil, nil).SubCacheStatus)
+	assert.Equal(t, "matched", lane("F", "gpt-6.3-astra", "a", now, nil, nil).SubCacheStatus)
+	assert.Equal(t, 2, ref.SubCache.Models)
 	assert.Equal(t, pools.SubCacheSource, ref.CacheSource)
 	assert.Equal(t, common.GetPointer(89.0), ref.Cache)
 	assert.EqualValues(t, 5, ref.SubCache.Requests)
@@ -231,7 +242,9 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	assert.Equal(t, common.GetPointer(0.0), lane("R", name, "a", now, nil, nil).Cache)
 	assert.Nil(t, lane("K", name, "a", now, nil, nil).Cache)
 	assert.Nil(t, lane("F", name, "b", now, nil, nil).Cache)
-	assert.Nil(t, lane("F", "gpt-6.3-astra", "a", now, nil, nil).Cache)
+	assert.Equal(t, ref.SubCache, lane("F", "gpt-6.3-astra", "a", now, nil, nil).SubCache, "one account value for every model")
+	assert.Equal(t, ref.Cache, lane("F", "gpt-6.3-astra", "a", now, nil, nil).Cache)
+	assert.Equal(t, ref.Cache, lane("F", "another-model", "a", now, nil, nil).Cache)
 	assert.Nil(t, lane("F", name, "a", now.Add(-time.Millisecond), nil, nil).Cache)
 	assert.Nil(t, lane("F", name, "a", now.Add(15*time.Minute), nil, nil).Cache)
 	actual := lane("F", name, "a", now, common.GetPointer(0.0), nil)

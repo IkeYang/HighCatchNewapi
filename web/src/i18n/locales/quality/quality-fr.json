@@ -386,7 +386,6 @@
     "Short-term protection": "Protection à court terme",
     "This token only guards the pool. Use a separate fixed-group key for API requests.": "Ce jeton sert à vérifier le groupe. Utilisez une clé de groupe fixe distincte pour les requêtes API.",
     "Q is the long-term grade. n counts maturity samples. H is short-term protection.": "Q est la note à long terme, n le nombre d’échantillons de maturité et H le poids de protection à court terme.",
-    "Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "Cache, succès et P95 portent sur la période sélectionnée pour cet identifiant et ce modèle amont. Le cache est pondéré par les jetons d’entrée. La part réelle compte les premières affectations. Un tiret indique une mesure absente.",
     "Monitoring is delayed. Last snapshot": "Surveillance en retard. Dernier instantané",
     "Refresh to load the latest statistics.": "Actualisez pour charger les statistiques récentes.",
     "Some requests are still being recorded. Totals are provisional.": "Certaines requêtes sont en cours d’enregistrement. Les totaux sont provisoires.",
@@ -457,7 +456,6 @@
     "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Certains taux de suivi sont absents ou en retard. Certains taux proviennent directement du fournisseur. Aucun nouveau score n’a été déduit.",
     "Cache source": "Source du cache",
     "Manual only": "Manuellement uniquement",
-    "Model samples": "combinaisons groupe, compte et modèle avec données",
     "Next pull": "Prochaine synchronisation",
     "Not active in SUB group": "Compte inactif ou absent du groupe SUB",
     "Not linked to SUB": "Sans lien avec SUB",
@@ -466,12 +464,16 @@
     "Reference only": "Pour information",
     "SUB cache": "Cache SUB",
     "SUB cache schedule": "Fréquence de synchronisation du cache SUB",
-    "SUB cache · 1h": "Cache SUB · 1 h",
     "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "Les données SUB complètent les données manquantes du plan sans modifier les statistiques ni la facturation de V7.",
     "Used in plan": "Utilisé dans le plan",
     "V7 and SUB cache": "Mesures V7 et cache SUB",
     "Verified account links": "Liens compte-groupe vérifiés",
     "Waiting for plan update": "Mise à jour du plan en attente",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 utilise un instantané partagé en lecture seule. Priorité du cache aux valeurs manuelles, puis aux mesures V7 et enfin aux données SUB correspondantes de la dernière heure."
+    "V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "V7 Cache, succès et P95 portent sur la période sélectionnée pour cet identifiant et ce modèle amont. Le cache est pondéré par les jetons d’entrée. La part réelle compte les premières affectations. Un tiret indique une mesure absente.",
+    "Rolling 60 min · All models per account, weighted by input tokens": "60 minutes glissantes · Tous les modèles du compte, pondérés par les jetons d’entrée",
+    "Account groups with usage": "liens compte-groupe avec utilisation",
+    "SUB cache by model (historical)": "Cache SUB par modèle (historique)",
+    "SUB cache · All models · 1h": "Cache SUB · Tous les modèles · 1 h",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 utilise un instantané partagé en lecture seule. Le cache privilégie les valeurs manuelles, puis les mesures V7, puis la moyenne glissante du compte SUB sur tous les modèles."
   }
 }

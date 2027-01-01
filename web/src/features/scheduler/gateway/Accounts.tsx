@@ -288,7 +288,7 @@ export function Accounts(props: View) {
     },
     {
       id: 'reference',
-      header: t('SUB cache · 1h'),
+      header: t('SUB cache · All models · 1h'),
       cell: ({ lane }) => {
         const ref = lane?.sub_cache
         if (!ref) {
@@ -306,12 +306,13 @@ export function Accounts(props: View) {
             </span>
           )
         }
-        const used = lane.cache_source === 'sub_hourly_model'
+        const used = lane.cache_source === 'sub_hourly_account_average'
         return two(
           <span className={used ? 'text-primary font-semibold' : ''}>
             {pct(ref.cache_pct)}{' '}
             <span className='text-muted-foreground text-xs font-normal'>
-              · {t('Requests')} {number(ref.requests)}
+              · {t('Models')} {number(ref.model_count)} · {t('Requests')}{' '}
+              {number(ref.requests)}
             </span>
           </span>,
           used ? t('Used in plan') : t('Reference only')
@@ -432,7 +433,7 @@ export function Accounts(props: View) {
             { value: 'actual', label: t('Actual share') },
             { value: 'score', label: t('Intelligence') },
             { value: 'cache', label: t('Measured in V7') },
-            { value: 'reference', label: t('SUB cache · 1h') },
+            { value: 'reference', label: t('SUB cache · All models · 1h') },
             { value: 'cost', label: t('Cost') },
             { value: 'channel', label: t('Channel') },
           ]}
@@ -489,7 +490,7 @@ export function Accounts(props: View) {
           {selected.lane?.sub_cache && (
             <>
               {two(
-                `${t('SUB cache · 1h')} · ${pct(
+                `${t('SUB cache · All models · 1h')} · ${pct(
                   selected.lane.sub_cache.cache_pct
                 )}`,
                 t('{{cached}} cached / {{total}} input tokens', {
@@ -507,7 +508,7 @@ export function Accounts(props: View) {
               )}
               {two(
                 `${t('Cache source')} · ${word(selected.lane.cache_source)}`,
-                `${t('Requests')} · ${number(selected.lane.sub_cache.requests)}`
+                `${t('Models')} ${number(selected.lane.sub_cache.model_count)} · ${t('Requests')} ${number(selected.lane.sub_cache.requests)}`
               )}
             </>
           )}
@@ -571,7 +572,7 @@ export function Accounts(props: View) {
           'Q is the long-term grade. n counts maturity samples. H is short-term protection.'
         )}{' '}
         {t(
-          'Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.'
+          'V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.'
         )}{' '}
         {t(
           'SUB data only fills gaps in planning. V7 statistics and charges stay separate.'

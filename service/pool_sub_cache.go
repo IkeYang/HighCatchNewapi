@@ -36,8 +36,7 @@ type subCacheRow struct {
 	Pool     string `json:"pool"`
 	Channel  int    `json:"channel_id"`
 	Revision string `json:"revision"`
-	Model    string `json:"model"`
-	Actual   string `json:"actual_model"`
+	Models   int    `json:"model_count"`
 	Requests int64  `json:"requests"`
 	Input    int64  `json:"input"`
 	Cached   *int64 `json:"cached"`
@@ -74,11 +73,6 @@ type subCacheState struct {
 	Batch      subCacheBatch `json:"batch"`
 }
 
-type subCacheKey struct {
-	Channel                 int
-	Revision, Model, Actual string
-}
-
 func (r *poolRuntime) hasSubCache() bool {
 	return r != nil && !common.QualityLab && r.requireActive && r.operational && r.subCache.read != nil
 }
@@ -105,7 +99,7 @@ func readSubCacheSocket(ctx context.Context, path string) (subCacheBatch, string
 	if conn.SetDeadline(time.Now().Add(8*time.Second)) != nil {
 		return empty, "unavailable"
 	}
-	if _, err = io.WriteString(conn, "cache-v1\n"); err != nil || conn.(*net.UnixConn).CloseWrite() != nil {
+	if _, err = io.WriteString(conn, "cache-v2\n"); err != nil || conn.(*net.UnixConn).CloseWrite() != nil {
 		return empty, "unavailable"
 	}
 	body, err := io.ReadAll(io.LimitReader(conn, 65537))
@@ -131,16 +125,16 @@ func readSubCacheSocket(ctx context.Context, path string) (subCacheBatch, string
 }
 
 func (b subCacheBatch) valid() bool {
-	if b.Schema != 1 || b.AsOf <= 0 || b.Scope < 1 || b.Scope > 96 || b.Verified < 0 || b.Verified > b.Scope ||
+	if b.Schema != 2 || b.AsOf <= 0 || b.Scope < 1 || b.Scope > 96 || b.Verified < 0 || b.Verified > b.Scope ||
 		b.Unavailable < 0 || b.Unavailable > b.Scope || b.Changed < 0 || b.Changed > b.Scope ||
-		len(b.Links) != b.Scope || b.Verified+b.Unavailable+b.Changed != b.Scope || b.Rows == nil || len(b.Rows) > b.Verified*2 {
+		len(b.Links) != b.Scope || b.Verified+b.Unavailable+b.Changed != b.Scope || b.Rows == nil || len(b.Rows) > b.Verified {
 		return false
 	}
 	type key struct {
 		pool    string
 		channel int
 	}
-	seen := make(map[key]map[string]bool)
+	seen := make(map[key]bool)
 	revisions := map[int]string{}
 	accounts := map[key]subCacheLink{}
 	counts := map[string]int{}
@@ -161,7 +155,7 @@ func (b subCacheBatch) valid() bool {
 	}
 	for _, row := range b.Rows {
 		if !pools.ValidPool(row.Pool) || row.Channel <= 0 || !pools.ValidID(row.Revision) || len(row.Revision) > 40 ||
-			row.Model != "gpt-6.2-sol" && row.Model != "gpt-6.3-astra" || row.Actual != row.Model ||
+			row.Models <= 0 || int64(row.Models) > row.Requests ||
 			row.Requests < 1 || row.Requests > 1e7 || row.Input < row.Requests || row.Input > 1e15 ||
 			row.Cached == nil || *row.Cached < 0 || *row.Cached > row.Input || row.Latest < b.AsOf-3600 || row.Latest > b.AsOf {
 			return false
@@ -170,15 +164,12 @@ func (b subCacheBatch) valid() bool {
 		if accounts[k].State != "verified" || accounts[k].Revision != row.Revision {
 			return false
 		}
-		if seen[k] == nil {
-			seen[k] = map[string]bool{}
-		}
-		if seen[k][row.Model] {
+		if seen[k] {
 			return false
 		}
-		seen[k][row.Model] = true
+		seen[k] = true
 	}
-	return len(seen) <= b.Verified
+	return true
 }
 
 func readSubCacheState(db *gorm.DB) (subCacheState, error) {
@@ -189,8 +180,15 @@ func readSubCacheState(db *gorm.DB) (subCacheState, error) {
 	}
 	var s subCacheState
 	if len(fact.Document) > 65000 || common.UnmarshalJsonStr(fact.Document, &s) != nil || s.Version != fact.Revision ||
-		s.Interval < 1 || s.Interval > 10 || s.Version < 0 || s.Attempt < 0 ||
-		s.ReceivedMS != 0 && (!s.Batch.valid() || s.Batch.AsOf > s.ReceivedMS/1000 || s.Batch.AsOf < s.ReceivedMS/1000-30) ||
+		s.Interval < 1 || s.Interval > 10 || s.Version < 0 || s.Attempt < 0 {
+		return subCacheState{}, errors.New("invalid_cache_state")
+	}
+	if s.Batch.Schema == 1 {
+		// Keep the operator's schedule, but never reuse a model-specific
+		// batch as an account reference. Prior plans stay immutable.
+		s.Batch, s.ReceivedMS, s.Attempt, s.Failure, s.Manual = subCacheBatch{}, 0, 0, "", false
+	}
+	if s.ReceivedMS != 0 && (!s.Batch.valid() || s.Batch.AsOf > s.ReceivedMS/1000 || s.Batch.AsOf < s.ReceivedMS/1000-30) ||
 		s.ReceivedMS == 0 && (s.Batch.AsOf != 0 || len(s.Batch.Rows) != 0) {
 		return subCacheState{}, errors.New("invalid_cache_state")
 	}
@@ -224,7 +222,7 @@ func (r *poolRuntime) publishSubCache(s subCacheState) {
 	}
 	next := &automaticInputs{Groups: map[string]measuredInputs{}}
 	for _, id := range pools.IDs {
-		group := measuredInputs{AsOf: s.Batch.AsOf, ReceivedMS: s.ReceivedMS, ModelCache: map[subCacheKey]*pools.CacheReference{}, CacheLinks: map[int]subCacheLink{}}
+		group := measuredInputs{AsOf: s.Batch.AsOf, ReceivedMS: s.ReceivedMS, AccountCache: map[accountIdentity]accountMeasurement{}, CacheLinks: map[int]subCacheLink{}}
 		for _, link := range s.Batch.Links {
 			if link.Pool == id {
 				group.CacheLinks[link.Channel] = link
@@ -234,9 +232,10 @@ func (r *poolRuntime) publishSubCache(s subCacheState) {
 			if row.Pool != id {
 				continue
 			}
-			key := subCacheKey{row.Channel, row.Revision, row.Model, row.Actual}
-			group.ModelCache[key] = &pools.CacheReference{AsOf: s.Batch.AsOf, Until: s.Batch.AsOf + subCacheTTL,
+			key := accountIdentity{row.Channel, row.Revision}
+			ref := &pools.CacheReference{AsOf: s.Batch.AsOf, Until: s.Batch.AsOf + subCacheTTL, Models: row.Models,
 				Latest: row.Latest, Requests: row.Requests, Input: row.Input, Cached: *row.Cached, Percent: *pct(*row.Cached, row.Input)}
+			group.AccountCache[key] = accountMeasurement{CachePct: &ref.Percent, Models: ref.Models, Reference: ref}
 		}
 		next.Groups[id] = group
 	}
@@ -315,7 +314,7 @@ func (r *poolRuntime) syncSubCache(ctx context.Context) error {
 	return err
 }
 
-// Only summary counts and timestamps are exposed here. Per-model reference
+// Only summary counts and timestamps are exposed here. Account reference
 // values are served with the immutable plan that actually evaluated them.
 func (r *poolRuntime) subCacheStatus(ctx context.Context) (any, error) {
 	if !r.hasSubCache() {

@@ -386,7 +386,6 @@
     "Short-term protection": "短週期保護",
     "This token only guards the pool. Use a separate fixed-group key for API requests.": "此權杖僅用於驗證群組。呼叫 API 請使用獨立的固定群組業務金鑰。",
     "Q is the long-term grade. n counts maturity samples. H is short-term protection.": "Q 為長期智力，n 為成熟度樣本數，H 為短週期保護權重。",
-    "Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "快取率、成功率和 P95 按所選時段內目前憑證與實際模型的請求統計。快取率按輸入詞元加權，實際占比只計首次分配。橫線表示暫無實測資料。",
     "Monitoring is delayed. Last snapshot": "監測資料延遲，最近快照時間為",
     "Refresh to load the latest statistics.": "請重新整理以查看最新統計。",
     "Some requests are still being recorded. Totals are provisional.": "部分請求仍在寫入帳本，統計結果可能變動。",
@@ -457,7 +456,6 @@
     "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監測倍率缺少或延遲，部分倍率由上游直接回傳。未據此補算智力分。",
     "Cache source": "快取來源",
     "Manual only": "僅手動",
-    "Model samples": "個群組帳號模型組合有樣本",
     "Next pull": "下次擷取",
     "Not active in SUB group": "主站群組內無有效帳號",
     "Not linked to SUB": "未連結主站",
@@ -466,12 +464,16 @@
     "Reference only": "僅供參考",
     "SUB cache": "主站快取",
     "SUB cache schedule": "主站快取擷取頻率",
-    "SUB cache · 1h": "主站快取 · 近 1 小時",
     "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "主站快取只補充排程計畫缺少的資料，不計入 V7 實測統計或帳單。",
     "Used in plan": "計畫已採用",
     "V7 and SUB cache": "V7 實測與主站快取",
     "Verified account links": "已核驗的帳號群組關係",
     "Waiting for plan update": "等待計畫更新",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 提供共用唯讀快照。快取優先採用手動設定，其次為 V7 實測，缺少時採用主站近 1 小時的相符資料。"
+    "V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.": "V7 快取率、成功率和 P95 按所選時段內目前憑證與實際模型的請求統計。快取率按輸入詞元加權，實際占比只計首次分配。橫線表示暫無實測資料。",
+    "Rolling 60 min · All models per account, weighted by input tokens": "滾動 60 分鐘 · 每個帳號彙總所有模型，按輸入 token 加權",
+    "Account groups with usage": "筆帳號群組關係有用量",
+    "SUB cache by model (historical)": "主站分模型快取（歷史）",
+    "SUB cache · All models · 1h": "主站快取 · 全模型 1 小時",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 提供共用唯讀快照。快取優先採用手動設定，其次為 V7 實測，缺少時採用主站同一帳號過去 60 分鐘的全模型加權平均值。"
   }
 }

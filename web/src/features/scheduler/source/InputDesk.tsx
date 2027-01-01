@@ -330,7 +330,7 @@ export function Editor(props: EditorProps) {
           <span>
             {data.fixed_gateway
               ? t(
-                  'DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.'
+                  'DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.'
                 )
               : t(
                   'Automatic cache uses a one-hour account average; intelligence uses a six-hour account average.'
