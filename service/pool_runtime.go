@@ -47,6 +47,7 @@ type poolRuntime struct {
 	directKeys    bool
 	requireActive bool
 	sources       sourceFeed
+	subCache      subCacheRuntime
 	db            *gorm.DB
 	now           func() time.Time
 	holder        string
@@ -104,7 +105,12 @@ func newPoolRuntime(db *gorm.DB) *poolRuntime {
 	if secret == "" {
 		secret = os.Getenv("SESSION_SECRET")
 	}
-	return &poolRuntime{requireActive: FixedGateway(), moveQuality: qualitySwitches("HC_V7_QUALITY_MIGRATION_POOLS"), shortQuality: qualitySwitches("HC_V7_SHORT_QUALITY_POOLS"), operational: os.Getenv("HC_V7_OPERATIONS") == "true", directKeys: os.Getenv("HC_V7_DIRECT_GROUP_KEYS") == "true", sources: sourceFeed{read: newSourceReader()}, db: db, holder: uuid.NewString(), secret: []byte(secret), peers: poolPeers(os.Getenv("HC_V7_TRUSTED_PEERS")), now: time.Now, wake: make(chan struct{}, 1), billingWake: make(chan struct{}, 1), done: make(chan struct{}), book: pools.NewBook()}
+	r := &poolRuntime{requireActive: FixedGateway(), moveQuality: qualitySwitches("HC_V7_QUALITY_MIGRATION_POOLS"), shortQuality: qualitySwitches("HC_V7_SHORT_QUALITY_POOLS"), operational: os.Getenv("HC_V7_OPERATIONS") == "true", directKeys: os.Getenv("HC_V7_DIRECT_GROUP_KEYS") == "true", sources: sourceFeed{read: newSourceReader()}, db: db, holder: uuid.NewString(), secret: []byte(secret), peers: poolPeers(os.Getenv("HC_V7_TRUSTED_PEERS")), now: time.Now, wake: make(chan struct{}, 1), billingWake: make(chan struct{}, 1), done: make(chan struct{}), book: pools.NewBook()}
+	r.subCache.wake = make(chan struct{}, 1)
+	if os.Getenv("HC_V7_SUB_CACHE_SOCKET") == subCachePath {
+		r.subCache.read = requestSubCache
+	}
+	return r
 }
 
 func (r *poolRuntime) leader() bool {
@@ -302,6 +308,13 @@ func InitSchedulerPools() error {
 	if err != nil {
 		return err
 	}
+	// Reuse a still-valid reference before issuing the first post-restart plan.
+	// A missing or unavailable source must never block gateway startup.
+	if r.hasSubCache() {
+		if s, err := readSubCacheState(r.db); err == nil {
+			r.publishSubCache(s)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
 	schedulerPools.Store(r)
@@ -339,6 +352,9 @@ func (r *poolRuntime) run(ctx context.Context) {
 	}
 	if r.operational && !common.QualityLab {
 		if r.requireActive {
+			if r.hasSubCache() {
+				jobs.Go(func() { r.runSubCache(ctx) })
+			}
 			jobs.Go(func() { r.watchGatewayFeed(ctx) })
 			if os.Getenv("HC_V7_BILLING_FAILOVER") == "true" {
 				jobs.Go(func() { r.watchGatewayBilling(ctx) })

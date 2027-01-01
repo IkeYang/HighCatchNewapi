@@ -172,6 +172,7 @@ export function usePoolText() {
     dmit_key_rate: t('Effective rate'),
     cold_lower_bound: t('Waiting for data'),
     observed: t('Measured in V7'),
+    sub_hourly_model: t('SUB cache · 1h'),
     profile: t('Allocation and strategy'),
     below_quality_floor: t('Below the intelligence floor'),
     insufficient_cache: t('Insufficient cache contribution'),

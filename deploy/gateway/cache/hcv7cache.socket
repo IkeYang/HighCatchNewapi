@@ -1,0 +1,13 @@
+[Unit]
+Description=HighCatch V7 read-only SUB cache aggregates
+[Socket]
+ListenStream=/run/hcv7cache/cache.sock
+SocketUser=hcv7prod
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=1
+Backlog=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

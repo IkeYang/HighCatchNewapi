@@ -130,7 +130,23 @@ export type Options = {
   tokens: Choice[]
   trusted_ingress: boolean
 }
+export type SubCacheReference = {
+  as_of: number
+  valid_until: number
+  latest: number
+  requests: number
+  input: number
+  cached: number
+  cache_pct: number
+}
 export type Lane = Member & {
+  sub_cache?: SubCacheReference
+  sub_cache_status?:
+    | 'matched'
+    | 'empty'
+    | 'unavailable'
+    | 'changed'
+    | 'outside_scope'
   short_quality?: {
     base: number
     state?: import('../quality/types').State

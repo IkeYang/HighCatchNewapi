@@ -578,6 +578,7 @@ func TestPoolSourceMatrix(t *testing.T) {
 			testDirectPoolKeys(t, run, db)
 			testOperatingInputs(t, run, db, importedID)
 			testPoolQualityRefresh(t, run, db)
+			t.Run("sub_cache", func(t *testing.T) { testSubCacheMatrix(t, run) })
 			testIntakeMatrix(t, run)
 			testBudgetContentionAndLease(t, run, db, importedID)
 		})

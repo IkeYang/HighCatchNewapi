@@ -11,27 +11,28 @@ import (
 )
 
 type operationEntry struct {
-	ID            int               `json:"channel_id"`
-	Name          string            `json:"name"`
-	Revision      string            `json:"credential_revision"`
-	Actual        string            `json:"actual_model"`
-	Saved         operationOverride `json:"saved"`
-	Rate          *float64          `json:"cost_rate"`
-	RateSource    string            `json:"cost_source"`
-	RateExpiry    int64             `json:"cost_until"`
-	Q             *float64          `json:"q_pct"`
-	QualitySource string            `json:"quality_source"`
-	Cache         *float64          `json:"cache_pct"`
-	CacheSource   string            `json:"cache_source"`
-	Models        int               `json:"model_count"`
-	QualityCount  int               `json:"scored"`
-	QualityModels int               `json:"quality_models"`
-	Cached        int               `json:"cached"`
-	CacheModels   int               `json:"cache_models"`
-	Ready         int               `json:"eligible"`
-	Selected      int               `json:"selected"`
-	State         string            `json:"state"`
-	Share         float64           `json:"share"`
+	ID            int                   `json:"channel_id"`
+	Name          string                `json:"name"`
+	Revision      string                `json:"credential_revision"`
+	Actual        string                `json:"actual_model"`
+	Saved         operationOverride     `json:"saved"`
+	Rate          *float64              `json:"cost_rate"`
+	RateSource    string                `json:"cost_source"`
+	RateExpiry    int64                 `json:"cost_until"`
+	Q             *float64              `json:"q_pct"`
+	QualitySource string                `json:"quality_source"`
+	Cache         *float64              `json:"cache_pct"`
+	CacheSource   string                `json:"cache_source"`
+	SubCache      *pools.CacheReference `json:"sub_cache,omitempty"`
+	Models        int                   `json:"model_count"`
+	QualityCount  int                   `json:"scored"`
+	QualityModels int                   `json:"quality_models"`
+	Cached        int                   `json:"cached"`
+	CacheModels   int                   `json:"cache_models"`
+	Ready         int                   `json:"eligible"`
+	Selected      int                   `json:"selected"`
+	State         string                `json:"state"`
+	Share         float64               `json:"share"`
 }
 type operationInfo struct {
 	Fixed          bool             `json:"fixed_gateway,omitempty"`
@@ -195,6 +196,9 @@ func (r *poolRuntime) inputStatus(v *poolView, cfg pools.Config, name string) (o
 					e.Share = lane.Share
 					if lane.QualityUntil > now.Unix() {
 						e.Q, e.QualitySource = lane.Q, lane.QualitySource
+					}
+					if lane.SubCache != nil && lane.SubCache.Until > now.Unix() {
+						e.SubCache = lane.SubCache
 					}
 					if lane.CacheUntil == 0 || lane.CacheUntil > now.Unix() {
 						e.Cache, e.CacheSource = lane.Cache, lane.CacheSource

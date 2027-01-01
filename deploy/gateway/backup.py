@@ -83,6 +83,18 @@ def snapshot(temp, deadline):
         for name in ('identity', 'identity.pub', 'known_hosts', 'peer', 'policy.json'):
             copy_private(intake / name, local / name)
         copy_private(UNITS / 'hcv7prod.service.d' / 'intake.conf', local / 'intake.conf')
+    cache = ROOT / 'cache'
+    if cache.is_symlink():
+        target = os.readlink(cache)
+        if not re.fullmatch(r'releases/[a-z0-9-]+/cache', target) or cache.resolve() != ROOT / target:
+            raise ValueError('Unexpected V7 cache reader path')
+        (temp / 'cache').write_text(target)
+        local = temp / 'cache-config'
+        local.mkdir(mode=0o700)
+        copy_private(cache / 'policy.json', local / 'policy.json')
+        copy_private(UNITS / 'hcv7prod.service.d' / 'sub-cache.conf', local / 'sub-cache.conf')
+        for unit in ('hcv7cache.socket', 'hcv7cache@.service'):
+            copy_private(UNITS / unit, local / unit)
     for unit in ('hcv7prod.service', 'hcv7edge.service', 'hcv7sync.socket', 'hcv7sync@.service'):
         copy_private(UNITS / unit, temp / unit, optional=True)
     for name in ('runtime', 'approved.json', 'server.crt', 'server.key', 'highcatch-v7-ca.pem', 'host', 'ipv4'):

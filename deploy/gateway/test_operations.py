@@ -78,6 +78,12 @@ class Operations(unittest.TestCase):
             (state / 'intake' / name).write_text('test-only')
         (state / 'hcv7prod.service.d').mkdir()
         (state / 'hcv7prod.service.d' / 'intake.conf').write_text('fixture')
+        target = 'releases/test/cache'
+        (state / target).mkdir(parents=True)
+        (state / 'cache').symlink_to(target)
+        for name in ('cache/policy.json', 'hcv7cache.socket', 'hcv7cache@.service',
+                     'hcv7prod.service.d/sub-cache.conf'):
+            (state / name).write_text('test-cache')
         for name in ('runtime', 'approved.json', 'server.crt', 'server.key'):
             (state / name).write_text('temporary')
         db = sqlite3.connect(state / 'gateway.sqlite')
@@ -96,6 +102,10 @@ class Operations(unittest.TestCase):
             self.assertEqual((folder/'intake-config'/'identity').read_text(), 'test-only')
             self.assertEqual([p.name for p in (folder/'journal').iterdir()], [item])
             self.assertEqual((folder/'current').read_text(),'releases/test')
+            self.assertEqual((folder/'cache').read_text(), target)
+            cache_files = {f.name: f.read_text() for f in (folder / 'cache-config').iterdir()}
+            self.assertEqual(cache_files, dict.fromkeys(('policy.json', 'sub-cache.conf',
+                                                        'hcv7cache.socket', 'hcv7cache@.service'), 'test-cache'))
             self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
             (folder / 'runtime').write_text('edited')
             with self.assertRaisesRegex(ValueError, 'checksum mismatch'):

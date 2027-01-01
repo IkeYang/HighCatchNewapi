@@ -41,6 +41,9 @@ type accountMeasurement struct {
 	Models   int      `json:"model_count"`
 }
 type measuredInputs struct {
+	CacheLinks   map[int]subCacheLink
+	ReceivedMS   int64
+	ModelCache   map[subCacheKey]*pools.CacheReference
 	GroupRate    *float64
 	AsOf         int64
 	ByChannel    map[inputIdentity]map[string]sourceSample
@@ -396,6 +399,27 @@ func (o *operatingInputs) apply(l *pools.Lane, policy pools.Policy, rateMode boo
 	}
 	if l.Cache != nil {
 		l.CacheSource = "observed"
+	}
+	if o.group.ReceivedMS > 0 && o.group.ReceivedMS <= now.UnixMilli() && o.group.AsOf+subCacheTTL > at {
+		link, ok := o.group.CacheLinks[l.ID]
+		switch {
+		case !ok:
+			l.SubCacheStatus = "outside_scope"
+		case link.Revision != l.Revision || link.State == "changed":
+			l.SubCacheStatus = "changed"
+		case link.State == "unavailable":
+			l.SubCacheStatus = "unavailable"
+		default:
+			l.SubCacheStatus = "empty"
+		}
+		ref := o.group.ModelCache[subCacheKey{l.ID, l.Revision, policy.Model, l.Actual}]
+		if ref != nil && ref.AsOf <= at && at < ref.Until && l.SubCacheStatus == "empty" {
+			l.SubCacheStatus = "matched"
+			l.SubCache = ref
+			if l.Cache == nil {
+				l.Cache, l.CacheSource, l.CacheUntil = &ref.Percent, pools.SubCacheSource, ref.Until
+			}
+		}
 	}
 	if l.Cache == nil && o.group.AsOf+900 > at {
 		if cache, ok := o.group.AccountCache[id]; ok && cache.CachePct != nil {

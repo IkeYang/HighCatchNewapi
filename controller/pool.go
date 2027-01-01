@@ -141,6 +141,11 @@ func PoolAdmin(action string) gin.HandlerFunc {
 			poolResponse(c, nil, errors.New("idempotency_key_required"))
 			return
 		}
+		if action == "sub-cache-schedule" || action == "sub-cache-fetch" {
+			data, err := service.PoolSubCacheWrite(c.Request.Context(), c.GetInt("id"), action, c.GetHeader("Idempotency-Key"), body)
+			poolResponse(c, data, err)
+			return
+		}
 		if action == "accounts" {
 			data, err := service.PoolIntakeWrite(c.Request.Context(), c.GetInt("id"), c.GetHeader("Idempotency-Key"), body)
 			poolResponse(c, data, err)

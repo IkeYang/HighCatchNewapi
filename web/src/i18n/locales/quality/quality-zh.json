@@ -365,7 +365,6 @@
     "Newer records": "较新记录",
     "Session migration": "会话迁移",
     "Waiting for the dispatch ledger": "等待派发账本写入",
-    "DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.": "DMIT1 通过共享只读快照提供数据。计划采用有效双测结果和 V7 实测缓存数据。",
     "Stopped": "已停止",
     "Purchase rate change": "采购倍率变化",
     "No recorded policy for part of this period. Only observations and the candidate curve are available there.": "部分时段缺少当时的策略记录，仅显示检测结果和候选曲线。",
@@ -455,6 +454,24 @@
     "Placements under earlier plans": "按旧计划首派的请求",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "这些首派已计入实发统计。未绑定账号的首派只计入全组总数。",
     "Next plan handover": "下一次计划交接",
-    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "监测倍率缺失或延迟，部分倍率由上游直接返回。没有据此补算智力分。"
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "监测倍率缺失或延迟，部分倍率由上游直接返回。没有据此补算智力分。",
+    "Cache source": "缓存来源",
+    "Manual only": "仅手动",
+    "Model samples": "个分组账号模型组合有样本",
+    "Next pull": "下次拉取",
+    "Not active in SUB group": "主站组内无有效账号",
+    "Not linked to SUB": "未关联主站",
+    "Only unexpired references can be used.": "只使用仍在有效期内的参考数据。",
+    "Pull SUB cache now": "立即拉取主站缓存",
+    "Reference only": "仅供参考",
+    "SUB cache": "主站缓存",
+    "SUB cache schedule": "主站缓存拉取频率",
+    "SUB cache · 1h": "主站缓存 · 近 1 小时",
+    "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "主站缓存只补充调度计划缺少的数据，不计入 V7 实测统计或账单。",
+    "Used in plan": "计划已采用",
+    "V7 and SUB cache": "V7 实测与主站缓存",
+    "Verified account links": "已核验的账号分组关系",
+    "Waiting for plan update": "等待计划更新",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 提供共享只读快照。缓存优先采用手动设置，其次为 V7 实测，缺失时采用主站近 1 小时的匹配数据。"
   }
 }

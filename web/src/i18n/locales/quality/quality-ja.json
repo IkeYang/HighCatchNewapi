@@ -365,7 +365,6 @@
     "Newer records": "新しい記録",
     "Session migration": "セッション移行",
     "Waiting for the dispatch ledger": "配信記録の反映待ち",
-    "DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.": "DMIT1 の共有読み取り専用スナップショットを使用します。計画には有効な二重検査結果と V7 の実測キャッシュデータを使用します。",
     "Stopped": "停止済み",
     "Purchase rate change": "仕入れ倍率の変化",
     "No recorded policy for part of this period. Only observations and the candidate curve are available there.": "一部の時間帯にポリシー記録がありません。その間は観測値と候補曲線のみ表示します。",
@@ -455,6 +454,24 @@
     "Placements under earlier plans": "以前の計画による初回割り当て",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "実績に集計済みです。未紐付けのアカウントはグループ全体の件数にのみ含まれます。",
     "Next plan handover": "次の計画切り替え",
-    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監視側の倍率データに欠損または遅延があります。一部の倍率は上流から直接取得しています。新しい知能スコアは推定していません。"
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監視側の倍率データに欠損または遅延があります。一部の倍率は上流から直接取得しています。新しい知能スコアは推定していません。",
+    "Cache source": "キャッシュの取得元",
+    "Manual only": "手動のみ",
+    "Model samples": "件のグループ・アカウント・モデルにデータあり",
+    "Next pull": "次回の取得",
+    "Not active in SUB group": "SUB グループに有効なアカウントなし",
+    "Not linked to SUB": "SUB 未連携",
+    "Only unexpired references can be used.": "有効期間内の参考データのみ使用します。",
+    "Pull SUB cache now": "SUB キャッシュを今すぐ取得",
+    "Reference only": "参考のみ",
+    "SUB cache": "SUB キャッシュ",
+    "SUB cache schedule": "SUB キャッシュの取得間隔",
+    "SUB cache · 1h": "SUB キャッシュ・直近 1 時間",
+    "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "SUB データは配分計画の欠測のみを補い、V7 の実測統計や請求には含めません。",
+    "Used in plan": "計画に採用",
+    "V7 and SUB cache": "V7 実測と SUB キャッシュ",
+    "Verified account links": "検証済みのアカウントとグループの組み合わせ",
+    "Waiting for plan update": "計画の更新待ち",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 は共有の読み取り専用スナップショットを使用します。キャッシュは手動設定、V7 実測、直近 1 時間の一致する SUB データの順に優先します。"
   }
 }

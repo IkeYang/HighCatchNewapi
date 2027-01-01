@@ -38,6 +38,7 @@ import { InputDesk } from '../source/InputDesk'
 import { Accounts } from './Accounts'
 import { InventoryContext } from './inventory-context'
 import { boundReading } from './readings'
+import { SubCacheSync } from './SubCacheSync'
 import type {
   Directory,
   Props,
@@ -189,6 +190,7 @@ export default function GatewayDesk(props: Props) {
       times.push(published.valid_until * 1000)
       for (const lane of published.lanes ?? []) {
         if (lane.cost_until) times.push(lane.cost_until * 1000)
+        if (lane.sub_cache) times.push(lane.sub_cache.valid_until * 1000)
       }
     }
     const upcoming = times.filter((n) => Number.isFinite(n) && n > now)
@@ -257,7 +259,10 @@ export default function GatewayDesk(props: Props) {
     return {
       entry,
       unsupported: !entry.models.includes(name),
-      lane,
+      lane:
+        lane?.sub_cache && lane.sub_cache.valid_until * 1000 <= now
+          ? { ...lane, sub_cache: undefined, sub_cache_status: undefined }
+          : lane,
       remote,
       previous,
       link: remote ? previous : undefined,
@@ -380,6 +385,9 @@ export default function GatewayDesk(props: Props) {
                 ))}
             </TabsList>
           </Tabs>
+          {props.sensitive && (!props.tab || props.tab === 'inputs') && (
+            <SubCacheSync userId={props.userId} id={props.id} />
+          )}
           {cfg.isPending && (
             <LoadingState message={t('Loading scheduler...')} />
           )}

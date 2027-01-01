@@ -365,7 +365,6 @@
     "Newer records": "較新記錄",
     "Session migration": "工作階段遷移",
     "Waiting for the dispatch ledger": "等待派送記錄寫入",
-    "DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.": "DMIT1 透過共用唯讀快照提供資料。計畫採用有效雙測結果和 V7 實測快取資料。",
     "Stopped": "已停止",
     "Purchase rate change": "採購倍率變化",
     "No recorded policy for part of this period. Only observations and the candidate curve are available there.": "部分時段缺少當時的策略紀錄，僅顯示檢測結果和候選曲線。",
@@ -455,6 +454,24 @@
     "Placements under earlier plans": "按舊計畫首次派送的請求",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "這些派送已計入實際統計。未綁定帳號的派送只計入全組總數。",
     "Next plan handover": "下一次計畫交接",
-    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監測倍率缺少或延遲，部分倍率由上游直接回傳。未據此補算智力分。"
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "監測倍率缺少或延遲，部分倍率由上游直接回傳。未據此補算智力分。",
+    "Cache source": "快取來源",
+    "Manual only": "僅手動",
+    "Model samples": "個群組帳號模型組合有樣本",
+    "Next pull": "下次擷取",
+    "Not active in SUB group": "主站群組內無有效帳號",
+    "Not linked to SUB": "未連結主站",
+    "Only unexpired references can be used.": "只使用仍在有效期內的參考資料。",
+    "Pull SUB cache now": "立即擷取主站快取",
+    "Reference only": "僅供參考",
+    "SUB cache": "主站快取",
+    "SUB cache schedule": "主站快取擷取頻率",
+    "SUB cache · 1h": "主站快取 · 近 1 小時",
+    "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "主站快取只補充排程計畫缺少的資料，不計入 V7 實測統計或帳單。",
+    "Used in plan": "計畫已採用",
+    "V7 and SUB cache": "V7 實測與主站快取",
+    "Verified account links": "已核驗的帳號群組關係",
+    "Waiting for plan update": "等待計畫更新",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 提供共用唯讀快照。快取優先採用手動設定，其次為 V7 實測，缺少時採用主站近 1 小時的相符資料。"
   }
 }

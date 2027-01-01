@@ -365,7 +365,6 @@
     "Newer records": "Newer records",
     "Session migration": "Session migration",
     "Waiting for the dispatch ledger": "Waiting for the dispatch ledger",
-    "DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.": "DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.",
     "Stopped": "Stopped",
     "Purchase rate change": "Purchase rate change",
     "No recorded policy for part of this period. Only observations and the candidate curve are available there.": "No recorded policy for part of this period. Only observations and the candidate curve are available there.",
@@ -455,6 +454,24 @@
     "Placements under earlier plans": "Placements under earlier plans",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "Already included in the actual counts. Unmapped placements affect only the pool total.",
     "Next plan handover": "Next plan handover",
-    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred."
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.",
+    "Cache source": "Cache source",
+    "Manual only": "Manual only",
+    "Model samples": "Model samples",
+    "Next pull": "Next pull",
+    "Not active in SUB group": "Not active in SUB group",
+    "Not linked to SUB": "Not linked to SUB",
+    "Only unexpired references can be used.": "Only unexpired references can be used.",
+    "Pull SUB cache now": "Pull SUB cache now",
+    "Reference only": "Reference only",
+    "SUB cache": "SUB cache",
+    "SUB cache schedule": "SUB cache schedule",
+    "SUB cache · 1h": "SUB cache · 1h",
+    "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "SUB data only fills gaps in planning. V7 statistics and charges stay separate.",
+    "Used in plan": "Used in plan",
+    "V7 and SUB cache": "V7 and SUB cache",
+    "Verified account links": "Verified account links",
+    "Waiting for plan update": "Waiting for plan update",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour."
   }
 }

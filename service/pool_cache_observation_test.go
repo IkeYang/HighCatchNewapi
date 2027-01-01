@@ -1,11 +1,17 @@
 package service
 
 import (
+	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	scheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
@@ -126,4 +132,164 @@ func TestV7CacheCoverageIsByReportedTokens(t *testing.T) {
 	assert.Equal(t, v.Input, stats.input)
 	assert.Equal(t, v.Cached, stats.cached)
 	require.Equal(t, 20., *pct(v.Cached, v.Input))
+}
+
+func TestV7CacheSocketAndSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub.sock")
+	listener, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	defer listener.Close()
+	received := make(chan string, 1)
+	go func() {
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		packet, _ := io.ReadAll(c)
+		received <- string(packet)
+		_, _ = io.WriteString(c, `{"schema":1,"as_of":1798821443,"scope":2,"verified":1,"unavailable":1,"changed":0,"links":[{"pool":"F","channel_id":7,"revision":"one","state":"verified"},{"pool":"R","channel_id":7,"revision":"one","state":"unavailable"}],"rows":[{"pool":"F","channel_id":7,"revision":"one","model":"gpt-6.2-sol","actual_model":"gpt-6.2-sol","input":100,"cached":0,"requests":2,"latest":1798821343}]}`)
+	}()
+	b, failure := readSubCacheSocket(t.Context(), path)
+	require.Empty(t, failure)
+	assert.Equal(t, "cache-v1\n", <-received)
+	require.True(t, b.valid())
+	raw := b.Rows[0]
+	b.Rows = append(b.Rows, raw)
+	assert.False(t, b.valid(), "duplicate model")
+	b.Rows = b.Rows[:1]
+	b.Rows[0].Cached = nil
+	assert.False(t, b.valid(), "missing counter is not an explicit zero")
+	b.Rows[0].Cached = common.GetPointer(int64(101))
+	assert.False(t, b.valid())
+	b.Rows[0] = raw
+	b.Rows[0].Actual = "gpt-6.3-astra"
+	assert.False(t, b.valid())
+}
+
+func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
+	ctx := t.Context()
+	oldTime, oldRead, oldInputs, oldFixed, oldOps := r.now, r.subCache.read, r.inputs.Load(), r.requireActive, r.operational
+	defer func() {
+		r.requireActive, r.operational, r.now, r.subCache.read = oldFixed, oldOps, oldTime, oldRead
+		r.inputs.Store(oldInputs)
+		require.NoError(t, r.renew())
+	}()
+	now := time.Now().UTC().Truncate(time.Second).Add(300 * time.Millisecond)
+	r.now = func() time.Time { return now }
+	r.requireActive, r.operational = true, true
+	r.inputs.Store(nil)
+	require.NoError(t, r.renew())
+	calls := 0
+	failure := ""
+	const name = "gpt-6.2-sol"
+	r.subCache.read = func(context.Context) (subCacheBatch, string) {
+		calls++
+		stamp := r.now().Unix()
+		return subCacheBatch{Schema: 1, Scope: 2, Verified: 2, AsOf: stamp, Links: []subCacheLink{{"F", 1, "a", "verified"}, {"R", 1, "a", "verified"}}, Rows: []subCacheRow{
+			{Pool: "R", Channel: 1, Revision: "a", Model: name, Actual: name, Input: 100, Cached: common.GetPointer(int64(0)), Requests: 1, Latest: stamp},
+			{Pool: "F", Channel: 1, Revision: "a", Model: name, Actual: name, Input: 200, Cached: common.GetPointer(int64(178)), Requests: 5, Latest: stamp},
+		}}, failure
+	}
+	write := func(action, key, raw string) (any, error) {
+		return PoolSubCacheWrite(ctx, 57, action, key, []byte(raw))
+	}
+	status := func() map[string]any {
+		t.Helper()
+		data, err := PoolRead("sub-cache", "", nil)
+		require.NoError(t, err)
+		return data.(map[string]any)
+	}
+	require.Equal(t, true, status()["enabled"])
+	require.Zero(t, calls)
+	require.NoError(t, r.syncSubCache(ctx))
+	require.NoError(t, r.syncSubCache(ctx))
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, 2, status()["samples"])
+	assert.Nil(t, status()["rows"])
+	lane := func(group, model, rev string, at time.Time, measured, manual *float64) pools.Lane {
+		t.Helper()
+		op, err := r.loadInputs(r.db, r.view.Load().Configs[group])
+		require.NoError(t, err)
+		require.NotNil(t, op)
+		op.manual = operationConfig{Values: map[string]operationOverride{overrideKey(name, 1): {Channel: 1, Revision: "a", Model: name, Actual: name, Cache: manual}}}
+		l := pools.Lane{Member: pools.Member{ID: 1, Revision: rev}, Actual: model, Cache: measured}
+		op.apply(&l, pools.Policy{Model: model}, false, scheduler.Snapshot{}, at, pools.Settings{TTL: 15})
+		return l
+	}
+	first := now
+	ref := lane("F", name, "a", now, nil, nil)
+	require.NotNil(t, ref.SubCache)
+	assert.Equal(t, "matched", ref.SubCacheStatus)
+	assert.Equal(t, "outside_scope", lane("K", name, "a", now, nil, nil).SubCacheStatus)
+	assert.Equal(t, "changed", lane("F", name, "b", now, nil, nil).SubCacheStatus)
+	assert.Equal(t, "empty", lane("F", "gpt-6.3-astra", "a", now, nil, nil).SubCacheStatus)
+	assert.Equal(t, pools.SubCacheSource, ref.CacheSource)
+	assert.Equal(t, common.GetPointer(89.0), ref.Cache)
+	assert.EqualValues(t, 5, ref.SubCache.Requests)
+	assert.Zero(t, ref.TechnicalN)
+	assert.Equal(t, common.GetPointer(0.0), lane("R", name, "a", now, nil, nil).Cache)
+	assert.Nil(t, lane("K", name, "a", now, nil, nil).Cache)
+	assert.Nil(t, lane("F", name, "b", now, nil, nil).Cache)
+	assert.Nil(t, lane("F", "gpt-6.3-astra", "a", now, nil, nil).Cache)
+	assert.Nil(t, lane("F", name, "a", now.Add(-time.Millisecond), nil, nil).Cache)
+	assert.Nil(t, lane("F", name, "a", now.Add(15*time.Minute), nil, nil).Cache)
+	actual := lane("F", name, "a", now, common.GetPointer(0.0), nil)
+	assert.Equal(t, "observed", actual.CacheSource)
+	assert.Equal(t, common.GetPointer(0.0), actual.Cache)
+	assert.NotNil(t, actual.SubCache)
+	manual := lane("F", name, "a", now, actual.Cache, common.GetPointer(40.0))
+	assert.Equal(t, "manual", manual.CacheSource)
+	assert.Equal(t, common.GetPointer(40.0), manual.Cache)
+	assert.Zero(t, manual.CacheUntil)
+	const set = "sub-cache-schedule"
+	const fetch = "sub-cache-fetch"
+	_, err := write(fetch, "pull-before", `{"base_version":0}`)
+	require.ErrorContains(t, err, "sub_cache_cooldown")
+	_, err = write(set, "invalid-int", `{"base_version":0,"enabled":true,"interval_minutes":0}`)
+	require.ErrorContains(t, err, "invalid_cache_control")
+	const off = `{"base_version":0,"enabled":false,"interval_minutes":3}`
+	saved, err := write(set, "switch-off", off)
+	require.NoError(t, err)
+	repeat, err := write(set, "switch-off", off)
+	require.NoError(t, err)
+	assert.Equal(t, saved, repeat)
+	_, err = write(set, "switch-off", `{"base_version":1,"enabled":true,"interval_minutes":5}`)
+	require.ErrorContains(t, err, "idempotency_conflict")
+	_, err = write(set, "old-control", off)
+	require.ErrorContains(t, err, "version_conflict")
+	now = first.Add(4 * time.Minute)
+	require.NoError(t, r.renew())
+	r.inputs.Store(nil)
+	require.NoError(t, r.syncSubCache(ctx))
+	require.Equal(t, 1, calls)
+	assert.Equal(t, ref.Cache, lane("F", name, "a", now, nil, nil).Cache, "restore the last good snapshot on restart")
+	_, err = write(fetch, "pull-now", `{"base_version":1}`)
+	require.NoError(t, err)
+	_, err = write(fetch, "double-click", `{"base_version":2}`)
+	require.ErrorContains(t, err, "sub_cache_busy")
+	failure = "unavailable"
+	require.NoError(t, r.syncSubCache(ctx))
+	assert.Equal(t, "unavailable", status()["failure"])
+	assert.Equal(t, true, status()["manual"])
+	assert.Equal(t, ref.Cache, lane("F", name, "a", now, nil, nil).Cache)
+	_, err = write(fetch, "pull-now", `{"base_version":1}`)
+	require.NoError(t, err)
+	require.NoError(t, r.syncSubCache(ctx))
+	require.Equal(t, 2, calls)
+	now = first.Add(16 * time.Minute)
+	require.NoError(t, r.renew())
+	assert.Equal(t, false, status()["fresh"])
+	assert.Nil(t, lane("F", name, "a", now, nil, nil).Cache)
+	_, err = write(set, "switch-on", `{"base_version":2,"enabled":true,"interval_minutes":3}`)
+	require.NoError(t, err)
+	failure = ""
+	require.NoError(t, r.syncSubCache(ctx))
+	assert.Equal(t, 3, calls)
+	assert.Equal(t, false, status()["manual"])
+	assert.Equal(t, now.Unix(), status()["as_of"])
+	assert.Equal(t, first.Unix(), ref.SubCache.AsOf, "an earlier plan must stay frozen")
+	r.requireActive = false
+	_, err = write(fetch, "other-mode", `{"base_version":3}`)
+	assert.ErrorContains(t, err, "sub_cache_unconfigured")
 }

@@ -39,13 +39,16 @@ func TestPoolAllocationAdminScopes(t *testing.T) {
 		{http.MethodPost, "publish", authz.ChannelSensitiveWrite},
 		{http.MethodPost, "rollback", authz.ChannelSensitiveWrite},
 		{http.MethodPut, "mode", authz.ChannelSensitiveWrite},
+		{http.MethodGet, "sub-cache", authz.ChannelSensitiveWrite},
+		{http.MethodPut, "sub-cache", authz.ChannelSensitiveWrite},
+		{http.MethodPost, "sub-cache/run", authz.ChannelSensitiveWrite},
 		{http.MethodGet, "quality/refresh", authz.ChannelRead},
 		{http.MethodPut, "quality/refresh", authz.ChannelSensitiveWrite},
 		{http.MethodPost, "quality/refresh/run", authz.ChannelSensitiveWrite},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			path := root + ":pool/" + tc.action
-			if tc.action == "quality/refresh" || tc.action == "quality/refresh/run" {
+			if tc.action == "quality/refresh" || tc.action == "quality/refresh/run" || tc.action == "sub-cache" || tc.action == "sub-cache/run" {
 				path = qualityRoot + tc.action
 			}
 			rule, found := middleware.AccessTokenRouteRule(tc.method + " " + path)
@@ -57,7 +60,7 @@ func TestPoolAllocationAdminScopes(t *testing.T) {
 				require.NotEqual(t, service.AccessTokenScopeOf(authz.ChannelOperate), rule.Scope())
 			}
 			paths := []string{root + "R/" + tc.action, root + "F/" + tc.action, root + "K/" + tc.action}
-			if tc.action == "quality/refresh" || tc.action == "quality/refresh/run" {
+			if tc.action == "quality/refresh" || tc.action == "quality/refresh/run" || tc.action == "sub-cache" || tc.action == "sub-cache/run" {
 				paths = []string{qualityRoot + tc.action}
 			}
 			for _, route := range paths {

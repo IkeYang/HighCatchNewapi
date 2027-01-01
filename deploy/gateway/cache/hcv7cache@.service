@@ -1,0 +1,32 @@
+[Unit]
+Description=HighCatch V7 fixed read-only SUB cache query
+[Service]
+ExecStart=/usr/bin/python3 -IB /opt/hcv7prod/cache/reader.py
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+RuntimeMaxSec=9
+TimeoutStopSec=2
+CPUQuota=25%
+CPUWeight=15
+IOWeight=10
+MemoryMax=96M
+MemorySwapMax=0
+TasksMax=24
+Nice=15
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=/etc/hcv7prod /var/lib/hcv7prod /var/lib/highcatch-v7 /var/lib/new-api-v7
+ReadWritePaths=/run/hcv7cache
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes

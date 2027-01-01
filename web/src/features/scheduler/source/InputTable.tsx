@@ -73,6 +73,7 @@ export function InputTable(props: Props) {
     sub: t('SUB usage'),
     sub_hourly_account_average: t('SUB one-hour account average'),
     observed: t('Measured in V7'),
+    sub_hourly_model: t('SUB cache · 1h'),
     verified_rate: t('Verified rate'),
     approved_fallback: t('Confirmed fallback'),
   }
@@ -177,7 +178,17 @@ export function InputTable(props: Props) {
     {
       id: 'cache',
       header: labels.cache_pct,
-      cell: (row) => editor(row, 'cache_pct'),
+      cell: (row) => (
+        <>
+          {editor(row, 'cache_pct')}
+          {row.sub_cache && (
+            <span className='text-muted-foreground text-xs tabular-nums'>
+              {t('SUB cache · 1h')} {pct(row.sub_cache.cache_pct)} ·{' '}
+              {t('Requests')} {number(row.sub_cache.requests)}
+            </span>
+          )}
+        </>
+      ),
     },
     {
       id: 'state',

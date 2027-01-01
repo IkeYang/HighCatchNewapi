@@ -218,6 +218,11 @@ export default function Dispatch(props: View) {
         'reason',
         'cost_rate',
         'cache_pct',
+        'cache_source',
+        'sub_cache_status',
+        'sub_cache_pct',
+        'sub_cache_requests',
+        'sub_cache_as_of',
       ]),
     ]
     for (const item of items) {
@@ -258,6 +263,11 @@ export default function Dispatch(props: View) {
                 : (l?.reason ?? item.reason_code),
               modelRate,
               l?.cache_pct,
+              l?.cache_source,
+              l?.sub_cache_status,
+              l?.sub_cache?.cache_pct,
+              l?.sub_cache?.requests,
+              l?.sub_cache?.as_of,
             ].map((x) => (x == null ? '' : String(x)))
           )
         )

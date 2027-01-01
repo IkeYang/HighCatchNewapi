@@ -10,13 +10,29 @@ import (
 	"time"
 )
 
+// CacheReference is a frozen SUB account/model observation for planning only.
+// It never counts as a delivery, a provider invoice or a V7 cache measurement.
+type CacheReference struct {
+	AsOf     int64   `json:"as_of"`
+	Until    int64   `json:"valid_until"`
+	Latest   int64   `json:"latest"`
+	Requests int64   `json:"requests"`
+	Input    int64   `json:"input"`
+	Cached   int64   `json:"cached"`
+	Percent  float64 `json:"cache_pct"`
+}
+
+const SubCacheSource = "sub_hourly_model"
+
 // Lane is evidence for one credential and actual model. Missing financial and
 // performance evidence is represented by nil, never by a fabricated zero.
 type Lane struct {
-	Short         *ShortWeight `json:"short_quality,omitempty"`
-	QualitySource string       `json:"quality_source,omitempty"`
-	CacheSource   string       `json:"cache_source,omitempty"`
-	CacheUntil    int64        `json:"cache_until,omitempty"`
+	SubCacheStatus string          `json:"sub_cache_status,omitempty"`
+	SubCache       *CacheReference `json:"sub_cache,omitempty"`
+	Short          *ShortWeight    `json:"short_quality,omitempty"`
+	QualitySource  string          `json:"quality_source,omitempty"`
+	CacheSource    string          `json:"cache_source,omitempty"`
+	CacheUntil     int64           `json:"cache_until,omitempty"`
 	Member
 	Actual       string   `json:"actual_model"`
 	Share        float64  `json:"share"`

@@ -451,7 +451,7 @@ func (r *poolRuntime) planIntake(ctx context.Context, next *poolView, cmd intake
 	if err != nil {
 		return nil, err
 	}
-	result := &poolPlanSet{Plans: maps.Clone(current.Plans), Updated: now, evidence: evidence}
+	result := &poolPlanSet{subCacheAt: current.subCacheAt, Plans: maps.Clone(current.Plans), Updated: now, evidence: evidence}
 	native := poolNativeState()
 	for _, id := range slices.Sorted(maps.Keys(changes)) {
 		cfg := next.Configs[id]

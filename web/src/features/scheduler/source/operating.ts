@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { PoolId } from '../pools/types'
+import type { PoolId, SubCacheReference } from '../pools/types'
 
 export type InputName = 'cost_rate' | 'q_pct' | 'cache_pct'
 export type Manual = Partial<Record<InputName, number>>
@@ -33,6 +33,7 @@ export type InputRow = {
   quality_source: string
   cache_pct: number | null
   cache_source: string
+  sub_cache?: SubCacheReference
   model_count: number
   scored: number
   quality_models: number

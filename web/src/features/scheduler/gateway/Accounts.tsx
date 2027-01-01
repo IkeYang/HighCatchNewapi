@@ -87,6 +87,7 @@ export function Accounts(props: View) {
     cost: (r) => r.lane?.cost_micros ?? -1,
     actual: (r) => r.volume?.first_share ?? -1,
     cache: (r) => r.volume?.cache_pct ?? -1,
+    reference: (r) => r.lane?.sub_cache?.cache_pct ?? -1,
     channel: (r) => r.entry.channel_id,
   }
   const attention = props.rows.filter(needsAttention).length
@@ -265,7 +266,7 @@ export function Accounts(props: View) {
     },
     {
       id: 'cache',
-      header: t('Cache / Success'),
+      header: `V7 · ${t('Cache / Success')}`,
       cell: ({ volume }) =>
         two(
           <>
@@ -284,6 +285,38 @@ export function Accounts(props: View) {
           </>,
           pct(volume?.success_pct)
         ),
+    },
+    {
+      id: 'reference',
+      header: t('SUB cache · 1h'),
+      cell: ({ lane }) => {
+        const ref = lane?.sub_cache
+        if (!ref) {
+          const reason = lane?.sub_cache_status
+          if (!reason || reason === 'matched') return '—'
+          const missing = {
+            outside_scope: t('Not linked to SUB'),
+            unavailable: t('Not active in SUB group'),
+            changed: t('Revision changed'),
+            empty: t('No matching usage'),
+          }
+          return (
+            <span className='text-muted-foreground text-xs'>
+              {missing[reason]}
+            </span>
+          )
+        }
+        const used = lane.cache_source === 'sub_hourly_model'
+        return two(
+          <span className={used ? 'text-primary font-semibold' : ''}>
+            {pct(ref.cache_pct)}{' '}
+            <span className='text-muted-foreground text-xs font-normal'>
+              · {t('Requests')} {number(ref.requests)}
+            </span>
+          </span>,
+          used ? t('Used in plan') : t('Reference only')
+        )
+      },
     },
     {
       id: 'weight',
@@ -398,7 +431,8 @@ export function Accounts(props: View) {
             { value: 'target', label: t('Target share') },
             { value: 'actual', label: t('Actual share') },
             { value: 'score', label: t('Intelligence') },
-            { value: 'cache', label: t('Cache') },
+            { value: 'cache', label: t('Measured in V7') },
+            { value: 'reference', label: t('SUB cache · 1h') },
             { value: 'cost', label: t('Cost') },
             { value: 'channel', label: t('Channel') },
           ]}
@@ -451,6 +485,31 @@ export function Accounts(props: View) {
           {two(
             `${word(selected.lane?.cost_status)} · ${rate(selected.lane?.cost_until ? purchase(selected) : q?.rate)}`,
             `${t('Valid until')} ${clock(selected.lane?.cost_until || time(q?.rate_valid_until))}`
+          )}
+          {selected.lane?.sub_cache && (
+            <>
+              {two(
+                `${t('SUB cache · 1h')} · ${pct(
+                  selected.lane.sub_cache.cache_pct
+                )}`,
+                t('{{cached}} cached / {{total}} input tokens', {
+                  cached: number(selected.lane.sub_cache.cached),
+                  total: number(selected.lane.sub_cache.input),
+                })
+              )}
+              {two(
+                `${t('Last updated')} · ${clock(
+                  selected.lane.sub_cache.as_of
+                )}`,
+                `${t('Valid until')} · ${clock(
+                  selected.lane.sub_cache.valid_until
+                )}`
+              )}
+              {two(
+                `${t('Cache source')} · ${word(selected.lane.cache_source)}`,
+                `${t('Requests')} · ${number(selected.lane.sub_cache.requests)}`
+              )}
+            </>
           )}
           <AccountHistory selected={selected} view={props} />
           <div className='col-span-full flex flex-wrap gap-2'>
@@ -513,6 +572,9 @@ export function Accounts(props: View) {
         )}{' '}
         {t(
           'Cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.'
+        )}{' '}
+        {t(
+          'SUB data only fills gaps in planning. V7 statistics and charges stay separate.'
         )}
       </p>
       {plan?.warnings?.includes('quality_standby') && (

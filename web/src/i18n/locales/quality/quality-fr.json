@@ -365,7 +365,6 @@
     "Newer records": "Enregistrements plus récents",
     "Session migration": "Migration de session",
     "Waiting for the dispatch ledger": "En attente du journal de routage",
-    "DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.": "DMIT1 utilise un instantané partagé en lecture seule. Le plan utilise les résultats valides des deux tests et les mesures du cache V7.",
     "Stopped": "Arrêté",
     "Purchase rate change": "Évolution du taux d’achat",
     "No recorded policy for part of this period. Only observations and the candidate curve are available there.": "Aucune règle enregistrée sur certains intervalles. Seules les observations et la courbe proposée y figurent.",
@@ -455,6 +454,24 @@
     "Placements under earlier plans": "Affectations selon des plans antérieurs",
     "Already included in the actual counts. Unmapped placements affect only the pool total.": "Ces requêtes sont déjà incluses dans les décomptes réels. Les affectations sans correspondance ne comptent que dans le total du groupe.",
     "Next plan handover": "Prochain changement de plan",
-    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Certains taux de suivi sont absents ou en retard. Certains taux proviennent directement du fournisseur. Aucun nouveau score n’a été déduit."
+    "Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.": "Certains taux de suivi sont absents ou en retard. Certains taux proviennent directement du fournisseur. Aucun nouveau score n’a été déduit.",
+    "Cache source": "Source du cache",
+    "Manual only": "Manuellement uniquement",
+    "Model samples": "combinaisons groupe, compte et modèle avec données",
+    "Next pull": "Prochaine synchronisation",
+    "Not active in SUB group": "Compte inactif ou absent du groupe SUB",
+    "Not linked to SUB": "Sans lien avec SUB",
+    "Only unexpired references can be used.": "Seules les références encore valides sont utilisables.",
+    "Pull SUB cache now": "Synchroniser le cache SUB",
+    "Reference only": "Pour information",
+    "SUB cache": "Cache SUB",
+    "SUB cache schedule": "Fréquence de synchronisation du cache SUB",
+    "SUB cache · 1h": "Cache SUB · 1 h",
+    "SUB data only fills gaps in planning. V7 statistics and charges stay separate.": "Les données SUB complètent les données manquantes du plan sans modifier les statistiques ni la facturation de V7.",
+    "Used in plan": "Utilisé dans le plan",
+    "V7 and SUB cache": "Mesures V7 et cache SUB",
+    "Verified account links": "Liens compte-groupe vérifiés",
+    "Waiting for plan update": "Mise à jour du plan en attente",
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.": "DMIT1 utilise un instantané partagé en lecture seule. Priorité du cache aux valeurs manuelles, puis aux mesures V7 et enfin aux données SUB correspondantes de la dernière heure."
   }
 }

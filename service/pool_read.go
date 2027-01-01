@@ -411,6 +411,8 @@ func PoolReadContext(ctx context.Context, action, id string, query url.Values) (
 		return r.budget(r.db, r.now())
 	case "status":
 		return r.integrations()
+	case "sub-cache":
+		return r.subCacheStatus(ctx)
 	case "quality-refresh":
 		if r.requireActive {
 			return nil, errQualityRefreshDisabled

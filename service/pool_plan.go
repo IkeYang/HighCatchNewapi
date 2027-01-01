@@ -21,10 +21,11 @@ import (
 // The policy preview and the active plans must observe the same committed
 // evidence. Publication swaps the entire immutable set after the DB commit.
 type poolPlanSet struct {
-	replaced chan struct{}
-	evidence *qualityFile
-	Plans    map[poolKey]*pools.Snapshot
-	Updated  time.Time
+	subCacheAt int64
+	replaced   chan struct{}
+	evidence   *qualityFile
+	Plans      map[poolKey]*pools.Snapshot
+	Updated    time.Time
 }
 
 func (set *poolPlanSet) quality() *qualityFile {
@@ -450,6 +451,9 @@ func (r *poolRuntime) refreshPlans(ctx context.Context, force bool) error {
 	}
 	previous := r.plans.Load()
 	next := &poolPlanSet{Plans: map[poolKey]*pools.Snapshot{}, Updated: now}
+	if inputs := r.inputs.Load(); r.hasSubCache() && inputs != nil {
+		next.subCacheAt = inputs.Groups[pools.Rapid].ReceivedMS
+	}
 	native := poolNativeState()
 	evidence, _ := r.readEvidence(ctx, now, v)
 	next.evidence = evidence
@@ -652,7 +656,7 @@ func (r *poolRuntime) stagePolicyPlans(tx *gorm.DB, v *poolView, cfg pools.Confi
 	if current == nil || cfg.Binding == nil || stage.prepared == nil || cfg.RoutingVersion != stage.Next.Version {
 		return nil, poolConflict("preview_stale", cfg.Version-1)
 	}
-	next := &poolPlanSet{Updated: now, evidence: current.evidence, Plans: maps.Clone(current.Plans)}
+	next := &poolPlanSet{subCacheAt: current.subCacheAt, Updated: now, evidence: current.evidence, Plans: maps.Clone(current.Plans)}
 	for key, previous := range current.Plans {
 		if key.pool != cfg.ID {
 			continue

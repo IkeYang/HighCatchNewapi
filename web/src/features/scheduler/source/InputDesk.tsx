@@ -261,7 +261,7 @@ export function Editor(props: EditorProps) {
           <span className='text-muted-foreground text-xs'>
             {t('Missing rates')} · {number(needs)}　
             {data.fixed_gateway ? (
-              t('Measured in V7')
+              t('V7 and SUB cache')
             ) : (
               <>
                 {t('SUB usage')} · {clock(data.sub_at)}
@@ -330,7 +330,7 @@ export function Editor(props: EditorProps) {
           <span>
             {data.fixed_gateway
               ? t(
-                  'DMIT1 uses one shared read-only snapshot. The plan uses valid dual results and measured V7 cache data.'
+                  'DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then matching SUB data for the last hour.'
                 )
               : t(
                   'Automatic cache uses a one-hour account average; intelligence uses a six-hour account average.'

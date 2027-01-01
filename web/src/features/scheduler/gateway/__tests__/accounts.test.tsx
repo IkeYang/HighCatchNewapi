@@ -38,6 +38,7 @@ import { read, change } from '../../pools/api'
 import { Accounts } from '../Accounts'
 import Dispatch from '../Dispatch'
 import Inventory from '../Inventory'
+import { SubCacheSync } from '../SubCacheSync'
 import type { Props, Directory, View } from '../types'
 
 vi.mock('../../pools/api', () => ({
@@ -768,4 +769,97 @@ it('distinguishes a live supplier quote from an expired monitoring price', async
   Object.assign(row.lane, { cost_until: 1 })
   refresh()
   expect(screen.queryByText(/0\.081×/)).not.toBeInTheDocument()
+})
+
+it('distinguishes a zero SUB fallback, an unused reference and missing membership from V7 traffic', () => {
+  const { props, refresh, button } = accounts()
+  const row = props.rows[0]
+  if (!row.lane) throw new Error('missing lane')
+  row.lane.cache_source = 'sub_hourly_model'
+  row.lane.sub_cache_status = 'matched'
+  row.lane.sub_cache = {
+    cache_pct: 0,
+    requests: 3,
+    cached: 0,
+    input: 12,
+    as_of: 123,
+    latest: 120,
+    valid_until: 1023,
+  }
+  row.volume = undefined
+  refresh()
+  const account = button(/^#17/).closest('tr')
+  if (!account) throw new Error('missing row')
+  const cells = within(account)
+  expect(cells.getByText('Used in plan').closest('td')).toHaveTextContent(
+    /0(?:\.0+)?%/
+  )
+  expect(cells.queryByText(/Cache samples/)).not.toBeInTheDocument()
+  row.lane.cache_source = 'manual'
+  refresh()
+  expect(cells.getByText('Reference only')).toBeVisible()
+  row.lane.sub_cache = undefined
+  row.lane.sub_cache_status = 'unavailable'
+  refresh()
+  expect(cells.getByText('Not active in SUB group')).toBeVisible()
+  row.lane.sub_cache_status = 'empty'
+  refresh()
+  expect(cells.getByText('No matching usage')).toBeVisible()
+})
+
+it('queues a single cache-only pull, respects cooldown and saves the shared SUB schedule', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const user = userEvent.setup()
+  const initial = {
+    configured: true,
+    version: 3,
+    enabled: true,
+    interval_minutes: 5,
+    cooldown: 0,
+    pending: false,
+    running: false,
+    as_of: 0,
+  }
+  vi.mocked(read).mockResolvedValue(initial)
+  vi.mocked(change).mockResolvedValue({ version: 4 })
+  render(
+    <QueryClientProvider client={client}>
+      <SubCacheSync id='R' userId={42} />
+    </QueryClientProvider>
+  )
+  const pull = await screen.findByRole('button', { name: 'Pull SUB cache now' })
+  expect(change).not.toHaveBeenCalled()
+  vi.mocked(read).mockResolvedValue({ ...initial, version: 4, pending: true })
+  await user.click(pull)
+  expect(change).toHaveBeenCalledWith(
+    '/sub-cache/run',
+    'post',
+    { base_version: 3 },
+    'mapping-new'
+  )
+  await waitFor(() => expect(pull).toBeDisabled())
+  await user.click(pull)
+  expect(change).toHaveBeenCalledTimes(1)
+  vi.mocked(read).mockResolvedValue({
+    ...initial,
+    version: 4,
+    cooldown: 56,
+    failure: 'unavailable',
+    last_attempt: 200,
+  })
+  await client.invalidateQueries()
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Refresh failed/)
+  expect(pull).toBeDisabled()
+  await user.click(screen.getByRole('combobox', { name: 'SUB cache schedule' }))
+  await user.click(await screen.findByRole('option', { name: 'Manual only' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(change).toHaveBeenLastCalledWith(
+    '/sub-cache',
+    'put',
+    { base_version: 4, enabled: false, interval_minutes: 5 },
+    'mapping-new'
+  )
+  expect(read).toHaveBeenCalledWith('/sub-cache', expect.any(AbortSignal))
 })

@@ -595,7 +595,10 @@ func (d *frozenQuality) retainPlan(p *pools.Snapshot) error {
 		p.Lanes = prev.Lanes
 	} else {
 		for _, l := range p.Lanes {
-			d.bytes += 608 + len(l.Role) + len(l.Source) + len(l.Actual) + len(l.Revision) + len(l.QualitySource) + len(l.CacheSource) + len(l.Quality) + len(l.Reason)
+			if l.SubCache != nil {
+				d.bytes += 64
+			}
+			d.bytes += 632 + len(l.SubCacheStatus) + len(l.Role) + len(l.Source) + len(l.Actual) + len(l.Revision) + len(l.QualitySource) + len(l.CacheSource) + len(l.Quality) + len(l.Reason)
 		}
 	}
 	if x := p.Plan; x != nil {
