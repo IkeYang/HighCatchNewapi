@@ -120,6 +120,7 @@ export type Weight = Lane & {
 }
 export type Row = {
   unsupported?: boolean
+  accountReference?: Lane['sub_cache']
   entry: Entry
   lane?: Weight
   link?: Link

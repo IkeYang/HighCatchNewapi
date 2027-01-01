@@ -186,10 +186,12 @@ export default function GatewayDesk(props: Props) {
     const times = (dir.isEnabled ? (dir.data?.streams ?? []) : [])
       .flatMap((s) => [s.latest.valid_until, s.latest.rate_valid_until])
       .map((s) => Date.parse(s ?? ''))
-    if (published) {
-      times.push(published.valid_until * 1000)
-      for (const lane of published.lanes ?? []) {
-        if (lane.cost_until) times.push(lane.cost_until * 1000)
+    for (const p of Object.values(props.group.published_plans ?? {})) {
+      times.push(p.valid_until * 1000)
+      for (const lane of p.lanes ?? []) {
+        if (p === published && lane.cost_until) {
+          times.push(lane.cost_until * 1000)
+        }
         if (lane.sub_cache) times.push(lane.sub_cache.valid_until * 1000)
       }
     }
@@ -205,7 +207,7 @@ export default function GatewayDesk(props: Props) {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [dir.data, dir.isEnabled, now, published])
+  }, [dir.data, dir.isEnabled, now, published, props.group.published_plans])
   const report =
     showReport &&
     !summary.isError &&
@@ -221,6 +223,31 @@ export default function GatewayDesk(props: Props) {
     props.unavailable || cfg.isError || (dir.isEnabled && dir.isError)
   const expired = !!published && published.valid_until * 1000 <= now
   const plan = !inconsistent && !failed && !expired ? published : undefined
+  // An unsupported model has no lane. Show just the verified account
+  // aggregate from this group's other current plans, never their eligibility,
+  // share, model-specific history or effective cache source.
+  const accountRefs = new Map<
+    number,
+    Pick<Weight, 'credential_revision' | 'sub_cache'>
+  >()
+  if (plan && !props.tab) {
+    for (const p of Object.values(props.group.published_plans ?? {})) {
+      if (
+        p.config_version !== plan.config_version ||
+        p.valid_until * 1000 <= now
+      ) {
+        continue
+      }
+      for (const l of p.lanes ?? []) {
+        if (l.sub_cache?.model_count && l.sub_cache.valid_until * 1000 > now) {
+          accountRefs.set(l.channel_id, {
+            credential_revision: l.credential_revision,
+            sub_cache: l.sub_cache,
+          })
+        }
+      }
+    }
+  }
   const rows: Row[] = props.group.catalog.map((entry) => {
     const lane = plan?.lanes.find(
       (l) =>
@@ -256,8 +283,16 @@ export default function GatewayDesk(props: Props) {
             ),
           }
         : undefined
+    const reference =
+      !lane && !entry.models.includes(name)
+        ? accountRefs.get(entry.channel_id)
+        : undefined
     return {
       entry,
+      accountReference:
+        reference && reference.credential_revision === entry.credential_revision
+          ? reference.sub_cache
+          : undefined,
       unsupported: !entry.models.includes(name),
       lane:
         lane?.sub_cache && lane.sub_cache.valid_until * 1000 <= now

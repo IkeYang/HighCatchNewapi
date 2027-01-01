@@ -60,6 +60,7 @@ export function Accounts(props: View) {
   const [reverse, flip] = useState(false)
   const [detail, open] = useState(props.channel)
   const selected = props.rows.find((r) => r.entry.channel_id === detail)
+  const selectedCache = selected?.lane?.sub_cache ?? selected?.accountReference
   const tags = {
     zero: t('No normal share'),
     watch: t('Under observation'),
@@ -87,7 +88,8 @@ export function Accounts(props: View) {
     cost: (r) => r.lane?.cost_micros ?? -1,
     actual: (r) => r.volume?.first_share ?? -1,
     cache: (r) => r.volume?.cache_pct ?? -1,
-    reference: (r) => r.lane?.sub_cache?.cache_pct ?? -1,
+    reference: (r) =>
+      (r.lane?.sub_cache ?? r.accountReference)?.cache_pct ?? -1,
     channel: (r) => r.entry.channel_id,
   }
   const attention = props.rows.filter(needsAttention).length
@@ -289,8 +291,8 @@ export function Accounts(props: View) {
     {
       id: 'reference',
       header: t('SUB cache · All models · 1h'),
-      cell: ({ lane }) => {
-        const ref = lane?.sub_cache
+      cell: ({ lane, accountReference }) => {
+        const ref = lane?.sub_cache ?? accountReference
         if (!ref) {
           const reason = lane?.sub_cache_status
           if (!reason || reason === 'matched') return '—'
@@ -306,7 +308,7 @@ export function Accounts(props: View) {
             </span>
           )
         }
-        const used = lane.cache_source === 'sub_hourly_account_average'
+        const used = lane?.cache_source === 'sub_hourly_account_average'
         return two(
           <span className={used ? 'text-primary font-semibold' : ''}>
             {pct(ref.cache_pct)}{' '}
@@ -487,28 +489,24 @@ export function Accounts(props: View) {
             `${word(selected.lane?.cost_status)} · ${rate(selected.lane?.cost_until ? purchase(selected) : q?.rate)}`,
             `${t('Valid until')} ${clock(selected.lane?.cost_until || time(q?.rate_valid_until))}`
           )}
-          {selected.lane?.sub_cache && (
+          {selectedCache && (
             <>
               {two(
                 `${t('SUB cache · All models · 1h')} · ${pct(
-                  selected.lane.sub_cache.cache_pct
+                  selectedCache.cache_pct
                 )}`,
                 t('{{cached}} cached / {{total}} input tokens', {
-                  cached: number(selected.lane.sub_cache.cached),
-                  total: number(selected.lane.sub_cache.input),
+                  cached: number(selectedCache.cached),
+                  total: number(selectedCache.input),
                 })
               )}
               {two(
-                `${t('Last updated')} · ${clock(
-                  selected.lane.sub_cache.as_of
-                )}`,
-                `${t('Valid until')} · ${clock(
-                  selected.lane.sub_cache.valid_until
-                )}`
+                `${t('Last updated')} · ${clock(selectedCache.as_of)}`,
+                `${t('Valid until')} · ${clock(selectedCache.valid_until)}`
               )}
               {two(
-                `${t('Cache source')} · ${word(selected.lane.cache_source)}`,
-                `${t('Models')} ${number(selected.lane.sub_cache.model_count)} · ${t('Requests')} ${number(selected.lane.sub_cache.requests)}`
+                `${t('Cache source')} · ${selected.lane ? word(selected.lane.cache_source) : t('Reference only')}`,
+                `${t('Models')} ${number(selectedCache.model_count)} · ${t('Requests')} ${number(selectedCache.requests)}`
               )}
             </>
           )}

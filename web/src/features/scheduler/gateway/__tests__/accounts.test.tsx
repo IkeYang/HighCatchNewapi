@@ -347,7 +347,7 @@ it('keeps the cache coverage denominator visible in the group statistics', () =>
   expect(screen.getByText(/Cache samples.*5\s*\/\s*8/)).toBeVisible()
 })
 
-function openDesk(expired = false) {
+function openDesk(expired = false, withOtherModel = false) {
   const entry = {
     channel_id: 17,
     enabled: true,
@@ -377,6 +377,43 @@ function openDesk(expired = false) {
       },
     },
   } as unknown as Props
+  const plans = props.group.published_plans
+  if (withOtherModel && plans) {
+    const other = [
+      { channel_id: 81, credential_revision: 'rev1', model_count: 3 },
+      { channel_id: 82, credential_revision: 'rev2', model_count: 3 },
+      { channel_id: 83, credential_revision: 'rev1', model_count: undefined },
+    ]
+    for (const a of other) {
+      props.group.catalog.push({
+        ...props.group.catalog[0],
+        channel_id: a.channel_id,
+        credential_revision: 'rev1',
+        models: ['other'],
+      })
+    }
+    plans.other = {
+      ...plans.alias,
+      plan_id: 'other-plan',
+      lanes: other.map((a) => ({
+        ...plans.alias.lanes[0],
+        channel_id: a.channel_id,
+        credential_revision: a.credential_revision,
+        actual_model: 'other',
+        cache_source: 'sub_hourly_account_average',
+        sub_cache: {
+          cache_pct: 81,
+          requests: 7,
+          input: 100,
+          cached: 81,
+          model_count: a.model_count,
+          latest: 10,
+          as_of: 12,
+          valid_until: plans.alias.valid_until,
+        },
+      })),
+    }
+  }
   vi.mocked(read).mockImplementation(async (path) => {
     if (path.endsWith('/quality/config')) {
       return { version: 7, models: ['alias'] }
@@ -419,6 +456,25 @@ function openDesk(expired = false) {
   )
   return userEvent.setup()
 }
+
+it('keeps an account average visible on unsupported models without importing a sibling share or a different revision', async () => {
+  openDesk(false, true)
+  await screen.findByRole('alert')
+  const table = within(screen.getAllByRole('table')[0])
+  const row = (id: number) => {
+    const account = table
+      .getByRole('button', { name: new RegExp(`^#${id}`) })
+      .closest('tr')
+    if (!account) throw new Error('no account')
+    return within(account)
+  }
+  expect(row(81).getByText(/81(?:\.0+)?%/)).toBeVisible()
+  expect(row(81).getByText('Reference only')).toBeVisible()
+  expect(row(81).getByText('Model not supported')).toBeVisible()
+  expect(row(81).queryByText(/60(?:\.0+)?%/)).toBeNull()
+  expect(row(82).queryByText(/81(?:\.0+)?%/)).toBeNull()
+  expect(row(83).queryByText(/81(?:\.0+)?%/)).toBeNull()
+})
 
 it('keeps the published plan on report timeout, then recovers with the selected shorter window', async () => {
   const user = openDesk()
