@@ -247,6 +247,15 @@ func (r *poolRuntime) publishSubCache(s subCacheState) {
 		return
 	}
 	next := &automaticInputs{Groups: map[string]measuredInputs{}}
+	// The read-only source lists the original SUB memberships. A V7 move
+	// does not change them. Reuse a verified site total only for the same
+	// channel and credential revision, never the original group's subtotal.
+	site := map[int]subCacheLink{}
+	for _, link := range s.Batch.Links {
+		if prior, ok := site[link.Channel]; !ok || prior.State == "verified" {
+			site[link.Channel] = link
+		}
+	}
 	for _, id := range pools.IDs {
 		group := measuredInputs{AsOf: s.Batch.AsOf, ReceivedMS: s.ReceivedMS, AccountCache: map[accountIdentity]accountMeasurement{}, CacheLinks: map[int]subCacheLink{}}
 		for _, link := range s.Batch.Links {
@@ -254,14 +263,20 @@ func (r *poolRuntime) publishSubCache(s subCacheState) {
 				group.CacheLinks[link.Channel] = link
 			}
 		}
+		for cid, link := range site {
+			if _, ok := group.CacheLinks[cid]; !ok && link.State == "verified" {
+				group.CacheLinks[cid] = link
+			}
+		}
 		for _, row := range s.Batch.Rows {
-			if row.Pool != id {
+			link := group.CacheLinks[row.Channel]
+			if link.State != "verified" || link.Pool != row.Pool || link.Revision != row.Revision {
 				continue
 			}
 			key := accountIdentity{row.Channel, row.Revision}
 			ref := &pools.CacheReference{AsOf: s.Batch.AsOf, Until: s.Batch.AsOf + subCacheTTL,
 				Scope: "all_groups", CacheHour: row.observation()}
-			if row.Group != nil {
+			if row.Pool == id && row.Group != nil {
 				sample := row.Group.observation()
 				ref.Group = &sample
 			}

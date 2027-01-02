@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -906,6 +907,105 @@ func TestGatewayRosterRevisionAndDisappearance(t *testing.T) {
 	assert.False(t, intakeFresh(f, time.UnixMilli(f.Synced)))
 }
 
+func TestGatewayReassignLegacyChannel(t *testing.T) {
+	// Pre-intake channels have no local owner in the roster. Their live
+	// credential links prove the approved scope, not the full model catalog.
+	f, v := gatewaySample(evidenceEpoch)
+	now := time.UnixMilli(f.Synced + 1)
+	v.Tokens = map[int]string{1: "F", 2: "K"}
+	ch := v.Catalog[12]
+	ch.Models = []string{"alias", "retired"}
+	v.Catalog[12] = ch
+	a := intakeAccount{intakeRef: intakeRef{33, "remote-a"}, Models: []string{"actual"}}
+	cmd := intakeCommand{Action: "reassign", Channel: 12, ID: 33, Groups: []string{"K"}, Confirm: true}
+	from := v.Configs["F"]
+	from.Binding = &pools.Binding{Station: "sub-main", GroupID: 58, Group: "flagship", TokenID: 1, Generation: 1}
+	v.Configs[from.ID] = from
+	to := pools.Empty("K")
+	to.Binding = &pools.Binding{Station: "sub-main", GroupID: 92, Group: "official_k", TokenID: 2, Generation: 8}
+	p := pools.Defaults("K")
+	p.Model = "alias"
+	p.Members = []pools.Member{{ID: 40, Revision: "local-other", Source: "source", Role: "primary"}}
+	to.Models[p.Model] = pools.ModelConfig{Current: &p}
+	alias := from.QualityMappings[0]
+	alias.Channel, alias.Revision, alias.Generation, alias.Account = 40, "local-other", 8, "V7-40"
+	to.QualityMappings = []pools.QualityMapping{alias}
+	v.Configs["K"] = to
+	r := &poolRuntime{}
+	view := r.rosterRow(v, a, 12, rosterLinks(v, 33)[12], nil)
+	require.Equal(t, "assigned", view.State)
+	assert.Equal(t, map[string]int{"K": 40}, view.Conflicts)
+	_, _, err := alterIntake(v, cmd, a, f, 1, now)
+	require.ErrorContains(t, err, "intake_duplicate_group")
+	assert.Zero(t, from.QualityMappings[0].Until)
+	// An independent key sharing scores cannot prevent the owner from
+	// joining, grant that key ownership, or lose its own pricing identity.
+	alias.QualityOnlyRevision, alias.RemoteRevision = alias.RemoteRevision, ""
+	to.QualityMappings[0] = alias
+	assert.Empty(t, r.rosterRow(v, a, 12, rosterLinks(v, 33)[12], nil).Conflicts)
+	next, changes, err := alterIntake(v, cmd, a, f, 1, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"F": {"alias"}, "K": {"alias"}}, changes)
+	assert.Equal(t, []string{"official_k"}, next.Catalog[12].Groups)
+	assert.Equal(t, []string{"flagship"}, v.Catalog[12].Groups)
+	assert.Zero(t, from.QualityMappings[0].Until)
+	assert.Equal(t, now.UnixMilli(), next.Configs["F"].QualityMappings[0].Until)
+	require.Len(t, next.Configs["K"].QualityMappings, 2)
+	joined := next.Configs["K"].QualityMappings[1]
+	assert.Equal(t, alias, next.Configs["K"].QualityMappings[0])
+	assert.Equal(t, "alias", joined.Model)
+	assert.Equal(t, "actual", joined.Actual)
+	assert.Equal(t, now.UnixMilli(), joined.From)
+	assert.EqualValues(t, 8, joined.Generation)
+	assert.Equal(t, map[int][]pools.QualityMapping{12: {joined}}, rosterLinks(next, 33))
+	evidence, err := f.mapped(next, now.UnixMilli())
+	require.NoError(t, err)
+	for b, events := range evidence.streams {
+		if b.Channel == 12 && b.Pool == "K" {
+			assert.Empty(t, events, "no grades before the start of the new membership")
+		}
+	}
+	changed := a
+	changed.Revision = "new-remote"
+	_, _, err = alterIntake(v, cmd, changed, f, 1, now)
+	require.ErrorContains(t, err, "intake_mapping_review")
+	to.Drains["*"] = map[int]bool{12: true}
+	_, _, err = alterIntake(v, cmd, a, f, 1, now)
+	require.ErrorContains(t, err, "policy_review_required")
+	assert.True(t, to.Drained("alias", 12))
+}
+
+func TestGatewayReassignPreservesActiveHolds(t *testing.T) {
+	start := int64(evidenceEpoch)
+	f, v := gatewaySample(start)
+	cfg := v.Configs["F"]
+	mc := cfg.Models["alias"]
+	mc.Mode = pools.Mode{Mode: pools.Active, RolloutBP: 10000}
+	cfg.Models["alias"] = mc
+	f.Remote[0].Events = nil
+	for i, score := range []int{0, 0, 100, 100, 100, 100, 100, 100} {
+		at := start + int64(i)*30*cadenceMinute
+		e := cadenceGold("sample-"+strconv.Itoa(i), at, score)
+		e.qualityBinding = qualityBinding{}
+		e.Alert, e.Review = common.GetPointer(false), common.GetPointer(false)
+		e.Seen = at + 1200
+		f.Remote[0].Events = append(f.Remote[0].Events, e)
+		f.Synced = at + 1600
+		cutover := f.Synced + 1
+		cfg.QualityMappings[0].Until = cutover
+		evidence, err := f.mapped(v, cutover)
+		require.NoError(t, err)
+		err = checkReassignmentHolds(v, evidence, 12, cutover)
+		if i == 1 || i == 2 {
+			require.ErrorContains(t, err, "active_plan_infeasible", "a new group cannot release a stop after one pass")
+		}
+		if i == 7 {
+			require.NoError(t, err)
+		}
+		require.NoError(t, checkReassignmentHolds(v, evidence, 13, cutover))
+	}
+}
+
 func testIntakeMatrix(t *testing.T, r *poolRuntime) {
 	t.Helper()
 	ctx := t.Context()
@@ -1055,6 +1155,100 @@ func testIntakeMatrix(t *testing.T, r *poolRuntime) {
 	}
 	require.NoError(t, r.reload())
 	assert.Equal(t, "assigned", read(one.ID).State)
+	// Change just K and verify that the continuing F membership is not
+	// re-enrolled or re-priced, even on retries or after a reload.
+	now = now.Add(time.Second)
+	assigned := read(one.ID)
+	keepF := command(assigned, "reassign")
+	keepF.Groups = []string{"F"}
+	_, err = apply("intake-wrong-state", command(waiting, "reassign"))
+	require.ErrorContains(t, err, "intake_changed")
+	for _, invalid := range [][]string{nil, {"K", "F"}, {"F", "F"}, {"A"}} {
+		bad := keepF
+		bad.Groups = invalid
+		_, err = apply("intake-invalid-selection", bad)
+		require.Error(t, err)
+	}
+	keptConfig := r.view.Load().Configs["F"]
+	keptPlan := r.currentPlan("F", "test-mini").ID
+	previous := r.view.Load()
+	previousGroup := previous.Catalog[cid].Groups
+	result, err := apply("intake-keep-F", keepF)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"F"}, result.(intakeReceipt).Groups)
+	repeated, err := apply("intake-keep-F", keepF)
+	require.NoError(t, err)
+	assert.Equal(t, result, repeated)
+	assert.ElementsMatch(t, []string{"flagship", "official_k"}, previousGroup)
+	assert.Equal(t, []string{"F"}, read(one.ID).Groups)
+	assert.Equal(t, int64(1), count(&model.Ability{}, "channel_id", cid))
+	assert.Equal(t, keptPlan, r.currentPlan("F", "test-mini").ID)
+	closedAt := now.UnixMilli()
+	oldK := r.view.Load().Configs["K"]
+	assert.Equal(t, closedAt, oldK.QualityMappings[len(oldK.QualityMappings)-1].Until)
+	assert.False(t, oldK.Allowed("test-mini", cid, true))
+	assert.Len(t, r.currentPlan("K", "test-mini").Lanes, 1)
+	_, err = apply("intake-stale-assignment", keepF)
+	require.ErrorContains(t, err, "intake_changed")
+	require.NoError(t, r.reload())
+	require.Equal(t, keptConfig, r.view.Load().Configs["F"])
+	require.Equal(t, []string{"flagship"}, r.view.Load().Catalog[cid].Groups)
+	now = now.Add(time.Second)
+	joinK := command(read(one.ID), "reassign")
+	joinK.Groups = []string{"F", "K"}
+	// A stale ability in the target must never be silently enabled.
+	stale := model.Ability{ChannelId: cid, Group: "official_k", Model: "other-model"}
+	require.NoError(t, db.Create(&stale).Error)
+	// The same transaction removes F before checking K. A rejection in K
+	// must restore every previously removed F ability and historical link.
+	moveToK := joinK
+	moveToK.Groups = []string{"K"}
+	_, err = apply("intake-rollback", moveToK)
+	require.ErrorContains(t, err, "intake_changed")
+	require.NoError(t, r.reload())
+	assert.Equal(t, []string{"F"}, read(one.ID).Groups)
+	var originalAbility model.Ability
+	require.NoError(t, db.Where(&model.Ability{ChannelId: cid, Group: "flagship", Model: "test-mini"}).Take(&originalAbility).Error)
+	assert.True(t, originalAbility.Enabled)
+	assert.Equal(t, keptConfig, r.view.Load().Configs["F"])
+	_, err = apply("intake-join-K", joinK)
+	require.ErrorContains(t, err, "intake_changed")
+	assert.Equal(t, oldK, r.view.Load().Configs["K"])
+	assert.Equal(t, joinK.Digest, read(one.ID).Digest)
+	require.NoError(t, db.Delete(&stale).Error)
+	// Existing channels can advertise older models outside the fixed key.
+	// This is not a new credential, but a previous review is now stale.
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", cid).Update("models", "test-mini,retired-model").Error)
+	_, err = apply("intake-stale-catalog", joinK)
+	require.ErrorContains(t, err, "credential_changed")
+	require.NoError(t, r.reload())
+	joinK.Digest = read(one.ID).Digest
+	_, err = apply("intake-join-K", joinK)
+	require.NoError(t, err)
+	require.NoError(t, r.reload())
+	assert.Equal(t, keptConfig, r.view.Load().Configs["F"])
+	assert.Equal(t, keptPlan, r.currentPlan("F", "test-mini").ID)
+	assert.ElementsMatch(t, []string{"F", "K"}, read(one.ID).Groups)
+	require.Equal(t, "assigned", read(one.ID).State)
+	rejoined := r.view.Load().Configs["K"].QualityMappings
+	require.Len(t, rejoined, len(oldK.QualityMappings)+1)
+	assert.Equal(t, closedAt, rejoined[len(rejoined)-2].Until)
+	fresh := rejoined[len(rejoined)-1]
+	assert.Equal(t, now.UnixMilli(), fresh.From)
+	assert.True(t, fresh.InitialReview)
+	assert.Zero(t, fresh.Until)
+	assert.Equal(t, "monitor_reassignment", fresh.Source)
+	assert.Equal(t, []string{"test-mini", "retired-model"}, r.view.Load().Catalog[cid].Models)
+	assert.Equal(t, int64(2), count(&model.Ability{}, "channel_id", cid), "the extra legacy model was not added")
+	assert.Len(t, r.currentPlan("K", "test-mini").Lanes, 2)
+	assert.Equal(t, 1, transfers)
+	var audits []model.PoolRecord
+	require.NoError(t, db.Where("kind = ? AND reason = ? AND channel_id = ?", "audit", "intake-reassign", cid).Find(&audits).Error)
+	require.Len(t, audits, 2)
+	for _, audit := range audits {
+		assert.Equal(t, "K", audit.PoolID)
+		assert.Contains(t, audit.Document, "previous_pools")
+	}
 	now = now.Add(time.Second)
 	require.NoError(t, r.updateRoster(ctx, feed(excluded), src))
 	assert.Equal(t, "checking", read(one.ID).State)

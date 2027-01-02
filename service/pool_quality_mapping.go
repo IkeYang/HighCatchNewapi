@@ -156,16 +156,26 @@ func (r *poolRuntime) readEvidence(ctx context.Context, now time.Time, v *poolVi
 	if !file.RemoteFeed {
 		return file, status
 	}
-	projected, err := file.mapped(v, now.UnixMilli())
+	projected, err := r.mappedEvidence(file, v, now)
 	if err != nil {
 		return nil, "unavailable"
+	}
+	return projected, status
+}
+
+// The background refresh and a staged membership change must use the same
+// independent quotes. Do not use a quote from a newer monitor publication.
+func (r *poolRuntime) mappedEvidence(file *qualityFile, v *poolView, now time.Time) (*qualityFile, error) {
+	projected, err := file.mapped(v, now.UnixMilli())
+	if err != nil {
+		return nil, err
 	}
 	if r.requireActive && file.Synced <= now.UnixMilli() {
 		if rates := r.billing.Load(); rates != nil && rates.synced <= file.Synced {
 			projected.directRates = rates.byBinding
 		}
 	}
-	return projected, status
+	return projected, nil
 }
 
 // Build only identities authorized when the evidence became visible locally.

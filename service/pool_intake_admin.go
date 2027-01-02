@@ -21,17 +21,18 @@ import (
 // The digest commits to every affected pool, one exact V7 channel and the
 // current observation. One upstream account may have several V7 aliases.
 type intakeRow struct {
-	ID        int      `json:"monitor_id"`
-	Name      string   `json:"name"`
-	Channel   int      `json:"channel_id"`
-	LocalName string   `json:"channel_name,omitempty"`
-	Source    string   `json:"source,omitempty"`
-	Models    []string `json:"models"`
-	Groups    []string `json:"pools"`
-	First     int64    `json:"first_ms"`
-	Removed   int64    `json:"removed_ms,omitempty"`
-	State     string   `json:"state"`
-	Digest    string   `json:"input_digest,omitempty"`
+	ID        int            `json:"monitor_id"`
+	Name      string         `json:"name"`
+	Channel   int            `json:"channel_id"`
+	LocalName string         `json:"channel_name,omitempty"`
+	Source    string         `json:"source,omitempty"`
+	Models    []string       `json:"models"`
+	Groups    []string       `json:"pools"`
+	Conflicts map[string]int `json:"conflicts,omitempty"`
+	First     int64          `json:"first_ms"`
+	Removed   int64          `json:"removed_ms,omitempty"`
+	State     string         `json:"state"`
+	Digest    string         `json:"input_digest,omitempty"`
 }
 type intakeDirectory struct {
 	Synced     int64       `json:"synced_ms"`
@@ -54,6 +55,25 @@ type intakeReceipt struct {
 	Channel int      `json:"channel_id"`
 	Groups  []string `json:"pools"`
 	Version int64    `json:"version"`
+}
+
+// A second local alias of the same upstream must not double its share in
+// one pool. A quality-only link describes evidence, not credential ownership.
+func intakeConflict(v *poolView, cfg pools.Config, remote, cid int) int {
+	for _, m := range cfg.QualityMappings {
+		if m.Until == 0 && m.Remote == remote && m.Channel != cid && m.QualityOnlyRevision == "" {
+			return m.Channel
+		}
+	}
+	otherID := 0
+	if identity := v.equivalent[cid]; identity != "" && cfg.Binding != nil {
+		for id, other := range v.equivalent {
+			if id != cid && other == identity && (otherID == 0 || id < otherID) && slices.Contains(v.Catalog[id].Groups, cfg.Binding.Group) {
+				otherID = id
+			}
+		}
+	}
+	return otherID
 }
 
 func (r *poolRuntime) rosterRow(v *poolView, a intakeAccount, cid int, links []pools.QualityMapping, scope *intakeSource) intakeRow {
@@ -114,15 +134,23 @@ func (r *poolRuntime) rosterRow(v *poolView, a intakeAccount, cid int, links []p
 		} else {
 			row.State = "models_changed"
 		}
-	case cid > 0 && len(row.Groups) > 0:
+	case cid > 0 && len(row.Groups) > 0 && len(links) > 0:
 		row.State = "assigned"
+		row.Conflicts = map[string]int{}
+		for _, id := range pools.IDs {
+			if !slices.Contains(row.Groups, id) {
+				if other := intakeConflict(v, v.Configs[id], a.ID, cid); other != 0 {
+					row.Conflicts[id] = other
+				}
+			}
+		}
 	case cid > 0:
 		row.State = "review"
 	case a.needsCredential(v, scope):
 		row.State = "syncing"
 	}
 	if cid > 0 {
-		row.Digest = r.pseudonym("intake-action-v1", a, versions, cid, ch, v.Markers[cid], links, row.State)
+		row.Digest = r.pseudonym("intake-action-v2", a, versions, cid, ch, v.Markers[cid], links, row.State, row.Conflicts)
 	}
 	return row
 }
@@ -191,9 +219,16 @@ func intakeActionable(cmd intakeCommand, row intakeRow, observed map[int]intakeA
 	if !cmd.Confirm || cmd.Channel <= 0 || cmd.ID <= 0 || row.Channel != cmd.Channel || cmd.ID != row.ID || row.Digest == "" || row.Digest != cmd.Digest {
 		return false
 	}
-	if cmd.Action == "assign" {
-		return row.State == "waiting" && present && live.Name == row.Name && slices.Equal(live.Models, row.Models) &&
-			len(cmd.Groups) > 0 && len(cmd.Groups) <= len(pools.IDs)
+	if cmd.Action == "assign" || cmd.Action == "reassign" {
+		if !present || live.Name != row.Name || !slices.Equal(live.Models, row.Models) || len(cmd.Groups) == 0 || len(cmd.Groups) > len(pools.IDs) {
+			return false
+		}
+		if cmd.Action == "assign" {
+			return row.State == "waiting"
+		}
+		return row.State == "assigned" && (len(row.Groups) != len(cmd.Groups) || slices.ContainsFunc(cmd.Groups, func(id string) bool {
+			return !slices.Contains(row.Groups, id)
+		}))
 	}
 	return !present && len(cmd.Groups) == 0 && (row.State == "removed" && (cmd.Action == "keep" || cmd.Action == "delete") ||
 		row.State == "removed_changed" && cmd.Action == "keep")
@@ -209,7 +244,7 @@ func PoolIntakeWrite(ctx context.Context, actor int, key string, body []byte) (a
 	}
 	var cmd intakeCommand
 	if strictQuality(body, &cmd) != nil || !cmd.Confirm || cmd.ID < 1 || cmd.Channel < 1 || len(cmd.Digest) != 64 ||
-		(cmd.Action != "keep" && cmd.Action != "delete" && cmd.Action != "assign") {
+		(cmd.Action != "keep" && cmd.Action != "delete" && cmd.Action != "assign" && cmd.Action != "reassign") {
 		return nil, errors.New("invalid_intake_request")
 	}
 	slices.Sort(cmd.Groups)
@@ -261,15 +296,19 @@ func PoolIntakeWrite(ctx context.Context, actor int, key string, body []byte) (a
 	v := r.view.Load()
 	links := rosterLinks(v, cmd.ID)
 	row := r.rosterRow(v, a, cmd.Channel, links[cmd.Channel], nil)
-	if a.Channel != cmd.Channel && len(links[cmd.Channel]) == 0 || !intakeActionable(cmd, row, active) ||
-		cmd.Action == "assign" && (a.intakeRef != active[cmd.ID].intakeRef || len(links) != 0) {
+	if a.Channel != cmd.Channel && len(links[cmd.Channel]) == 0 || !intakeActionable(cmd, row, active) {
 		return nil, poolConflict("intake_changed", a.Version)
 	}
 	receipt := intakeReceipt{Action: cmd.Action, ID: cmd.ID, Channel: cmd.Channel, Groups: row.Groups, Version: a.Version + 1}
-	if cmd.Action == "assign" {
+	if cmd.Action == "assign" || cmd.Action == "reassign" {
+		if cmd.Action == "assign" && len(links) != 0 || cmd.Action == "reassign" && len(links[cmd.Channel]) == 0 {
+			return nil, poolConflict("intake_changed", a.Version)
+		}
+		if a.intakeRef != active[cmd.ID].intakeRef {
+			return nil, poolConflict("monitor_revision", a.Version)
+		}
 		receipt.Groups = cmd.Groups
-	}
-	if cmd.Action != "assign" {
+	} else {
 		if a.Decisions == nil {
 			a.Decisions = map[int]string{}
 		}
@@ -294,9 +333,56 @@ func PoolIntakeWrite(ctx context.Context, actor int, key string, body []byte) (a
 	return receipt, nil
 }
 
-// Build immutable policy changes without holding a database transaction.
-// The only additions permitted are a waiting channel and its exact live
-// models. Existing draft or fixed allocation decisions always require review.
+// A legacy channel can advertise many more models than its approved monitor
+// pairs. Only carry the exact request/actual pairs confirmed for this local
+// credential. Never copy a manual weight, a reserve role or an alias's proof.
+func reassignmentMembers(v *poolView, ch pools.CatalogEntry, a intakeAccount) (map[string]pools.Member, error) {
+	if !ch.Enabled || len(ch.Groups) == 0 || a.Channel == ch.ID && a.Local != ch.Revision {
+		return nil, errors.New("credential_changed")
+	}
+	members := map[string]pools.Member{}
+	observed := map[string]bool{}
+	for _, id := range pools.IDs {
+		cfg := v.Configs[id]
+		if cfg.Binding == nil || !slices.Contains(ch.Groups, cfg.Binding.Group) {
+			continue
+		}
+		for _, link := range cfg.QualityMappings {
+			if link.Channel != ch.ID || link.Until != 0 {
+				continue
+			}
+			if link.Generation != cfg.Binding.Generation || link.Remote != a.ID || link.QualityOnlyRevision != "" ||
+				link.RemoteRevision != a.Revision || link.Revision != ch.Revision || link.Actual != ch.Actual(link.Model) ||
+				!slices.Contains(a.Models, link.Actual) || !slices.Contains(ch.Models, link.Model) {
+				return nil, poolConflict("intake_mapping_review", cfg.Version)
+			}
+			policy := cfg.Policy(link.Model)
+			if policy == nil {
+				return nil, poolConflict("intake_mapping_review", cfg.Version)
+			}
+			index := slices.IndexFunc(policy.Members, func(m pools.Member) bool { return m.ID == ch.ID })
+			if index < 0 || policy.Members[index].Revision != ch.Revision {
+				return nil, poolConflict("intake_mapping_review", cfg.Version)
+			}
+			m := policy.Members[index]
+			if m.Role != "primary" || m.BP != 0 || cfg.Drained(link.Model, ch.ID) {
+				return nil, poolConflict("policy_review_required", cfg.Version)
+			}
+			if prior, exists := members[link.Model]; exists && prior != m {
+				return nil, poolConflict("intake_mapping_review", cfg.Version)
+			}
+			members[link.Model] = m
+			observed[link.Actual] = true
+		}
+	}
+	if len(members) == 0 || len(observed) != len(a.Models) {
+		return nil, poolConflict("intake_mapping_review", a.Version)
+	}
+	return members, nil
+}
+
+// Stage the complete membership change before opening the write transaction.
+// Retained pools keep their policies, evidence windows, abilities and plans.
 func alterIntake(v *poolView, cmd intakeCommand, a intakeAccount, f *qualityFile, actor int, now time.Time) (*poolView, map[string][]string, error) {
 	next := *v
 	next.Catalog, next.Markers, next.equivalent = maps.Clone(v.Catalog), maps.Clone(v.Markers), maps.Clone(v.equivalent)
@@ -309,32 +395,55 @@ func alterIntake(v *poolView, cmd intakeCommand, a intakeAccount, f *qualityFile
 	if ch.ID == 0 || !ch.Supported || ch.Multi {
 		return nil, nil, errors.New("credential_changed")
 	}
-	adding := cmd.Action == "assign"
-	if adding {
+	members := map[string]pools.Member{}
+	source := "monitor_enrolment"
+	switch cmd.Action {
+	case "assign":
 		if a.Channel != ch.ID || a.Local != ch.Revision || a.Source == "" || ch.Enabled || !slices.Equal(ch.Groups, []string{waitingGroup}) ||
 			!slices.Equal(ch.Models, a.Models) || len(ch.Mapping) > 0 {
 			return nil, nil, errors.New("credential_changed")
 		}
-		ch.Groups = nil
+		for _, name := range a.Models {
+			members[name] = pools.Member{ID: ch.ID, Revision: ch.Revision, Role: "primary", Source: a.Source}
+		}
 		ch.Enabled = true
-	} else {
+	case "reassign":
+		var err error
+		members, err = reassignmentMembers(v, ch, a)
+		if err != nil {
+			return nil, nil, err
+		}
+		source = "monitor_reassignment"
+	case "delete":
 		delete(next.Catalog, ch.ID)
 		delete(next.Markers, ch.ID)
 		delete(next.equivalent, ch.ID)
+	default:
+		return nil, nil, errors.New("invalid_intake_request")
 	}
 	member := func(m pools.Member) bool { return m.ID == cmd.Channel }
-	known := map[string]bool{waitingGroup: true}
+	known := map[string]bool{waitingGroup: cmd.Action != "reassign"}
+	groups := []string{}
 	for _, id := range pools.IDs {
 		cfg := v.Configs[id]
 		if cfg.Binding != nil {
 			known[cfg.Binding.Group] = true
 		}
 		selected := slices.Contains(cmd.Groups, id)
-		if selected {
+		wasMember := cfg.Binding != nil && slices.Contains(ch.Groups, cfg.Binding.Group)
+		if selected || cmd.Action == "reassign" && wasMember {
 			if checkSourceScope(cfg) != nil || cfg.Binding.Generation < 1 || v.Tokens[cfg.Binding.TokenID] != id {
 				return nil, nil, errors.New("source_binding_mismatch")
 			}
-			ch.Groups = append(ch.Groups, cfg.Binding.Group)
+		}
+		if selected {
+			groups = append(groups, cfg.Binding.Group)
+		}
+		if cmd.Action == "reassign" && selected == wasMember {
+			continue
+		}
+		if selected && intakeConflict(v, cfg, a.ID, ch.ID) != 0 {
+			return nil, nil, poolConflict("intake_duplicate_group", cfg.Version)
 		}
 		cfg.Models = maps.Clone(cfg.Models)
 		cfg.QualityMappings = slices.Clone(cfg.QualityMappings)
@@ -344,21 +453,19 @@ func alterIntake(v *poolView, cmd intakeCommand, a intakeAccount, f *qualityFile
 				continue
 			}
 			if m.Channel == ch.ID {
-				if adding || m.Remote != a.ID || m.RemoteRevision != a.Revision || m.Revision != ch.Revision || m.From >= now.UnixMilli() {
+				if cmd.Action == "assign" || selected || m.Remote != a.ID || m.RemoteRevision != a.Revision || m.Revision != ch.Revision || m.From >= now.UnixMilli() {
 					return nil, nil, errors.New("intake_shared_channel")
 				}
 				cfg.QualityMappings[j].Until = now.UnixMilli()
 				touched = true
 			}
-			if selected && m.Remote == a.ID {
-				return nil, nil, errors.New("ambiguous_mapping")
-			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(cfg.Models)) {
 			mc := cfg.Models[name]
-			affected := selected && slices.Contains(ch.Models, name)
+			entry, confirmed := members[name]
+			affected := selected && confirmed
 			already := mc.Current != nil && slices.ContainsFunc(mc.Current.Members, member)
-			if adding && already || mc.Draft != nil && (already || affected || slices.ContainsFunc(mc.Draft.Members, member)) {
+			if (cmd.Action == "assign" || selected) && already || mc.Draft != nil && (already || affected || slices.ContainsFunc(mc.Draft.Members, member)) {
 				return nil, nil, poolConflict("policy_review_required", cfg.Version)
 			}
 			if !affected && !already {
@@ -369,20 +476,24 @@ func alterIntake(v *poolView, cmd intakeCommand, a intakeAccount, f *qualityFile
 			}
 			policy := *mc.Current
 			policy.Members = slices.Clone(policy.Members)
-			if adding {
+			if selected {
+				actual := ch.Actual(name)
 				idx := slices.IndexFunc(f.Remote, func(s remoteQuality) bool {
-					return s.Until == 0 && s.Channel == a.ID && s.Model == name && s.Revision == a.Revision
+					return s.Until == 0 && s.Channel == a.ID && s.Model == actual && s.Revision == a.Revision
 				})
-				if idx < 0 || f.Remote[idx].Latest == nil || cfg.Drained(name, ch.ID) || len(cfg.QualityMappings) >= 2048 {
+				if cfg.Drained(name, ch.ID) {
+					return nil, nil, poolConflict("policy_review_required", cfg.Version)
+				}
+				if idx < 0 || f.Remote[idx].Latest == nil || len(cfg.QualityMappings) >= 2048 {
 					return nil, nil, poolConflict("monitor_revision", cfg.Version)
 				}
 				status := f.Remote[idx].Latest
-				policy.Members = append(policy.Members, pools.Member{ID: ch.ID, Revision: ch.Revision, Role: "primary", Source: a.Source})
+				policy.Members = append(policy.Members, entry)
 				cfg.QualityMappings = append(cfg.QualityMappings, pools.QualityMapping{
 					InitialAlert: status.Alert || status.Mode == "alert", InitialReview: status.Mode == "review",
-					Channel: ch.ID, Account: "V7-" + strconv.Itoa(ch.ID), Revision: ch.Revision, Model: name, Actual: name,
+					Channel: ch.ID, Account: "V7-" + strconv.Itoa(ch.ID), Revision: ch.Revision, Model: name, Actual: actual,
 					Remote: a.ID, RemoteRevision: a.Revision, Generation: cfg.Binding.Generation, Version: cfg.Version + 1,
-					From: now.UnixMilli(), Source: "monitor_enrolment", Actor: actor})
+					From: now.UnixMilli(), Source: source, Actor: actor})
 			} else {
 				policy.Members = slices.DeleteFunc(policy.Members, member)
 			}
@@ -402,10 +513,13 @@ func alterIntake(v *poolView, cmd intakeCommand, a intakeAccount, f *qualityFile
 			changes[id] = append(changes[id], name)
 			touched = true
 		}
-		if selected && len(changes[id]) != len(ch.Models) {
+		if selected && len(changes[id]) != len(members) {
 			return nil, nil, errors.New("model_not_authorized")
 		}
-		if !adding {
+		if cmd.Action == "reassign" && !selected && !touched {
+			return nil, nil, poolConflict("intake_mapping_review", cfg.Version)
+		}
+		if cmd.Action == "delete" {
 			cfg.Drains = maps.Clone(cfg.Drains)
 			for key, stopped := range cfg.Drains {
 				if _, exists := stopped[ch.ID]; exists {
@@ -424,19 +538,40 @@ func alterIntake(v *poolView, cmd intakeCommand, a intakeAccount, f *qualityFile
 			}
 		}
 	}
-	if adding {
-		if len(ch.Groups) == 0 || len(strings.Join(ch.Groups, ",")) > 64 {
-			return nil, nil, errors.New("invalid_pool")
-		}
-		next.Catalog[ch.ID] = ch
-	} else {
-		for _, group := range ch.Groups {
-			if !known[group] {
-				return nil, nil, errors.New("intake_shared_channel")
-			}
+	for _, group := range ch.Groups {
+		if !known[group] {
+			return nil, nil, errors.New("intake_shared_channel")
 		}
 	}
+	if cmd.Action != "delete" {
+		if len(groups) == 0 || len(strings.Join(groups, ",")) > 64 {
+			return nil, nil, errors.New("invalid_pool")
+		}
+		ch.Groups = groups
+		next.Catalog[ch.ID] = ch
+	}
 	return &next, changes, nil
+}
+
+// Evaluate the exact pre-change streams, including a link closed at this
+// cutover. A move must never reset a confirmed stop or its recovery steps.
+func checkReassignmentHolds(v *poolView, evidence *qualityFile, cid int, cutover int64) error {
+	for _, b := range evidence.Bindings {
+		if b.Channel != cid || !b.contains(cutover-1) || b.Revision != v.Catalog[cid].Revision {
+			continue
+		}
+		cfg := v.Configs[b.Pool]
+		if cfg.Models[b.Model].Mode.Mode != pools.Active {
+			continue
+		}
+		var cursor replayCursor
+		cursor.advanceCadence(cfg.ShortFor(b.Model), evidence.streams[b], cutover)
+		state, held, _ := cursor.cadenceWeight(cutover)
+		if held || state != nil && (state.Mode == "stop" || state.Mode == "ramp") {
+			return poolConflict("active_plan_infeasible", cfg.Version)
+		}
+	}
+	return nil
 }
 
 func (r *poolRuntime) planIntake(ctx context.Context, next *poolView, cmd intakeCommand, changes map[string][]string, f *qualityFile, now time.Time) (*poolPlanSet, error) {
@@ -447,9 +582,14 @@ func (r *poolRuntime) planIntake(ctx context.Context, next *poolView, cmd intake
 	if current == nil {
 		return nil, model.ErrPoolStandby
 	}
-	evidence, err := f.mapped(next, now.UnixMilli())
+	evidence, err := r.mappedEvidence(f, next, now)
 	if err != nil {
 		return nil, err
+	}
+	if cmd.Action == "reassign" {
+		if err := checkReassignmentHolds(next, evidence, cmd.Channel, now.UnixMilli()); err != nil {
+			return nil, err
+		}
 	}
 	result := &poolPlanSet{subCacheAt: current.subCacheAt, Plans: maps.Clone(current.Plans), Updated: now, evidence: evidence}
 	native := poolNativeState()
@@ -459,7 +599,7 @@ func (r *poolRuntime) planIntake(ctx context.Context, next *poolView, cmd intake
 		if err != nil {
 			return nil, err
 		}
-		if cmd.Action == "assign" {
+		if slices.Contains(cmd.Groups, id) {
 			if d.ops == nil {
 				return nil, errors.New("inputs_disabled")
 			}
@@ -490,7 +630,11 @@ func (r *poolRuntime) planIntake(ctx context.Context, next *poolView, cmd intake
 			result.Plans[k] = p
 		}
 		for name, mc := range cfg.Models {
-			if mc.Mode.Mode == pools.Active && !autoPlanReady(next, cfg, name, plans[poolKey{id, name}], r.now()) {
+			if mc.Mode.Mode != pools.Active {
+				continue
+			}
+			plan := plans[poolKey{id, name}]
+			if !autoPlanReady(next, cfg, name, plan, r.now()) || !plan.ShortApplied || slices.Contains(plan.Warnings, "paused_rescue") {
 				return nil, poolConflict("active_plan_infeasible", cfg.Version-1)
 			}
 		}
@@ -498,7 +642,7 @@ func (r *poolRuntime) planIntake(ctx context.Context, next *poolView, cmd intake
 	return result, nil
 }
 
-func (r *poolRuntime) commitIntakeChannel(tx *gorm.DB, before, next *poolView, cmd intakeCommand, a intakeAccount) error {
+func (r *poolRuntime) commitIntakeChannel(tx *gorm.DB, before, next *poolView, cmd intakeCommand, a intakeAccount, changes map[string][]string) error {
 	if cmd.Action == "keep" {
 		return nil
 	}
@@ -537,29 +681,57 @@ func (r *poolRuntime) commitIntakeChannel(tx *gorm.DB, before, next *poolView, c
 		}
 		return nil
 	}
-	var abilities int64
-	if ch.Status != common.ChannelStatusManuallyDisabled || ch.Group != waitingGroup || ch.BaseURL == nil || (sourceAccount{Base: *ch.BaseURL}).sourceID() != a.Source ||
-		ch.HeaderOverride != nil && *ch.HeaderOverride != "" || ch.ParamOverride != nil && *ch.ParamOverride != "" ||
-		db.Model(&model.Ability{}).Where("channel_id = ?", ch.Id).Count(&abilities).Error != nil || abilities != 0 || model.IsChannelQuarantined(ch.Id) {
+	if model.IsChannelQuarantined(ch.Id) || ch.BaseURL == nil || !strings.HasPrefix(*ch.BaseURL, "https://") || ch.Key == "" ||
+		ch.HeaderOverride != nil && *ch.HeaderOverride != "" && *ch.HeaderOverride != "{}" ||
+		ch.ParamOverride != nil && *ch.ParamOverride != "" && *ch.ParamOverride != "{}" {
 		return poolConflict("intake_changed", a.Version-1)
 	}
-	for _, pid := range cmd.Groups {
-		tok, err := poolBindingToken(db, *next.Configs[pid].Binding, r.now().Unix())
+	updates := map[string]any{"group": strings.Join(next.Catalog[ch.Id].Groups, ",")}
+	if cmd.Action == "assign" {
+		var abilities int64
+		if ch.Status != common.ChannelStatusManuallyDisabled || ch.Group != waitingGroup || (sourceAccount{Base: *ch.BaseURL}).sourceID() != a.Source ||
+			db.Model(&model.Ability{}).Where("channel_id = ?", ch.Id).Count(&abilities).Error != nil || abilities != 0 {
+			return poolConflict("intake_changed", a.Version-1)
+		}
+		updates["status"] = common.ChannelStatusEnabled
+	} else if ch.Status != common.ChannelStatusEnabled || !old.Enabled {
+		return poolConflict("intake_changed", a.Version-1)
+	}
+	// Narrow writes to groups being joined or left. In particular, calling
+	// UpdateAbilities on a legacy channel would grant every historical model.
+	for _, pid := range slices.Sorted(maps.Keys(changes)) {
+		binding := next.Configs[pid].Binding
+		scope := &model.Ability{ChannelId: ch.Id, Group: binding.Group}
+		if !slices.Contains(cmd.Groups, pid) {
+			if err := db.Where(scope).Delete(&model.Ability{}).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		var count int64
+		if db.Model(&model.Ability{}).Where(scope).Count(&count).Error != nil || count != 0 {
+			return poolConflict("intake_changed", a.Version-1)
+		}
+		tok, err := poolBindingToken(db, *binding, r.now().Unix())
 		if err != nil || !tok.ModelLimitsEnabled {
 			return errors.New("fixed_token_required")
 		}
-		for _, name := range ch.GetModels() {
+		for _, name := range changes[pid] {
 			if !poolModelAllowed(tok, name) {
 				return errors.New("model_not_authorized")
 			}
 		}
+		joined := ch
+		joined.Group, joined.Models, joined.Status = binding.Group, strings.Join(changes[pid], ","), common.ChannelStatusEnabled
+		if err := joined.AddAbilities(db); err != nil {
+			return err
+		}
 	}
-	ch.Group, ch.Status = strings.Join(next.Catalog[ch.Id].Groups, ","), common.ChannelStatusEnabled
-	result := db.Model(&model.Channel{}).Where("id = ? AND status = ?", ch.Id, common.ChannelStatusManuallyDisabled).Updates(map[string]any{"group": ch.Group, "status": ch.Status})
+	result := db.Model(&model.Channel{}).Where("id = ? AND status = ?", ch.Id, ch.Status).Updates(updates)
 	if result.Error != nil || result.RowsAffected != 1 {
 		return errors.New("intake_enable_failed")
 	}
-	return ch.AddAbilities(db)
+	return nil
 }
 
 func (r *poolRuntime) publishIntake(ctx context.Context, actor int, cmd intakeCommand, op model.PoolOperation, receipt intakeReceipt, a intakeAccount, v *poolView, f *qualityFile) error {
@@ -609,10 +781,11 @@ func (r *poolRuntime) publishIntake(ctx context.Context, actor int, cmd intakeCo
 			return err
 		}
 		old := prior[a.ID]
-		if old.Version != a.Version-1 || old.ID != cmd.ID || r.rosterRow(v, old, cmd.Channel, rosterLinks(locked, a.ID)[cmd.Channel], nil).Digest != cmd.Digest {
+		previous := r.rosterRow(v, old, cmd.Channel, rosterLinks(locked, a.ID)[cmd.Channel], nil)
+		if old.Version != a.Version-1 || old.ID != cmd.ID || previous.Digest != cmd.Digest {
 			return poolConflict("intake_changed", old.Version)
 		}
-		if err := r.commitIntakeChannel(tx, v, next, cmd, a); err != nil {
+		if err := r.commitIntakeChannel(tx, v, next, cmd, a, changes); err != nil {
 			return err
 		}
 		if err := a.save(tx); err != nil {
@@ -648,6 +821,10 @@ func (r *poolRuntime) publishIntake(ctx context.Context, actor int, cmd intakeCo
 		}
 		audit := map[string]any{"action": reason, "actor_id": actor, "monitor_id": cmd.ID, "channel_id": cmd.Channel, "pools": receipt.Groups, "models": a.Models, "changes": changes}
 		ids := receipt.Groups
+		if cmd.Action == "reassign" {
+			audit["previous_pools"] = previous.Groups
+			ids = slices.Sorted(maps.Keys(changes))
+		}
 		if len(ids) == 0 {
 			ids = []string{""}
 		}

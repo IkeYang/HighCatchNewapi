@@ -188,6 +188,34 @@ func TestV7CacheSocketAndSnapshot(t *testing.T) {
 	assert.False(t, b.valid(), "old model batches must not become account averages")
 }
 
+func TestV7CacheAfterReassignmentUsesOnlyVerifiedSiteHour(t *testing.T) {
+	now := time.Unix(1798821443, 0)
+	r := &poolRuntime{now: func() time.Time { return now }}
+	row := subCacheRow{Pool: "R", Channel: 7, Revision: "current",
+		subCacheHour: subCacheHour{Models: 2, Requests: 4, Input: 100, Cached: common.GetPointer(int64(95)), Latest: now.Unix()},
+		Group:        &subCacheHour{Models: 1, Requests: 1, Input: 10, Cached: common.GetPointer(int64(5)), Latest: now.Unix()}}
+	batch := subCacheBatch{Schema: 3, AsOf: now.Unix(), Scope: 1, Verified: 1, Rows: []subCacheRow{row},
+		Links: []subCacheLink{{"R", 7, "current", "verified"}}}
+	require.True(t, batch.valid())
+	r.publishSubCache(subCacheState{ReceivedMS: now.UnixMilli(), Batch: batch})
+	key := accountIdentity{7, "current"}
+	groups := r.inputs.Load().Groups
+	require.NotNil(t, groups["R"].AccountCache[key].Reference.Group)
+	joined := groups["F"].AccountCache[key].Reference
+	require.NotNil(t, joined)
+	assert.Equal(t, 95., joined.Percent)
+	assert.Equal(t, "verified", groups["F"].CacheLinks[7].State)
+	assert.Nil(t, joined.Group, "the previous pool's own 50%% is not an F measurement")
+	assert.Nil(t, groups["F"].AccountCache[accountIdentity{7, "replaced"}].Reference)
+	assert.Nil(t, groups["F"].AccountCache[accountIdentity{8, "current"}].Reference)
+	batch.Scope, batch.Changed = 2, 1
+	batch.Links = append(batch.Links, subCacheLink{"F", 7, "current", "changed"})
+	require.True(t, batch.valid())
+	r.publishSubCache(subCacheState{ReceivedMS: now.UnixMilli(), Batch: batch})
+	assert.Nil(t, r.inputs.Load().Groups["F"].AccountCache[key].Reference)
+	assert.Equal(t, "changed", r.inputs.Load().Groups["F"].CacheLinks[7].State)
+}
+
 func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	ctx := t.Context()
 	oldTime, oldRead, oldInputs, oldFixed, oldOps := r.now, r.subCache.read, r.inputs.Load(), r.requireActive, r.operational

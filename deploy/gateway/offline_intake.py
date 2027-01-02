@@ -144,6 +144,57 @@ def verify_intake(folder, db, command, env, base, administrator, stream, models,
                 assert len(mapping) == len(lanes)*len(models)
                 assert all(m['source'] == 'monitor_enrolment' and m['from_ms'] > start for m in mapping)
             print('Explicit R/F placement, K isolated, six active plans, no pre-binding intelligence or traffic')
+            original_links = {g: [m for m in api(g, '/quality/mappings')['links'] if m['channel_id'] == cid]
+                              for g in 'RF'}
+            change(api, linked, 'reassign', [], expect=False)
+            change(api, linked, 'reassign', ['F', 'R'], expect=False, code=409)
+            change(api, linked, 'reassign', ['K', 'K'], expect=False)
+            change(api, other, 'reassign', ['K'], expect=False, code=409)
+            if browser:
+                browser('reassign')
+            else:
+                nonce = str(uuid.uuid4())
+                result = change(api, linked, 'reassign', ['F', 'K'], nonce=nonce)
+                assert change(api, linked, 'reassign', ['K', 'F'], nonce=nonce) == result
+                assert result['pools'] == ['F', 'K']
+            change(api, linked, 'reassign', ['R'], expect=False, code=409)
+            moved = current(api, 'assigned')
+            assert sorted(moved['pools']) == ['F', 'K']
+            assert moved['input_digest'] != linked['input_digest']
+            assigned = db.execute('select "group", model from abilities where channel_id=? and enabled=1', (cid,))
+            assert set(assigned) == {(g, model) for model in models for g in ('flagship', 'official_k')}
+            assert db.execute('select status, "group" from channels where id=?', (cid,)).fetchone() == (1, 'flagship,official_k')
+            histories = {}
+            for group in 'RFK':
+                info = api(group)
+                assert info['version'] == (3 if group == 'R' else 2)
+                for name in models:
+                    assert info['effective_modes'][name] == 'active'
+                    lanes = [l for l in info['published_plans'][name]['lanes'] if l['channel_id'] == cid]
+                    assert len(lanes) == (0 if group == 'R' else 1)
+                    if group == 'K':
+                        assert lanes[0]['share'] == 0 and lanes[0].get('q_pct') is None
+                histories[group] = [m for m in api(group, '/quality/mappings')['links'] if m['channel_id'] == cid]
+                assert len(histories[group]) == len(models)
+            assert histories['F'] == original_links['F']
+            cutover = histories['K'][0]['from_ms']
+            assert all(m['until_ms'] == cutover and m['from_ms'] < cutover for m in histories['R'])
+            assert all(m['from_ms'] == cutover and not m['until_ms'] and m['source'] == 'monitor_reassignment'
+                       for m in histories['K'])
+            audits = db.execute("select pool_id from pool_records where kind='audit' and reason='intake-reassign' and channel_id=?", (cid,))
+            assert sorted(audits) == [('K',), ('R',)]
+            print('R/F to F/K committed once, F preserved, R closed, K eligible only for new evidence')
+        with process(folder, command, env, base, administrator) as api:
+            assert sorted(current(api, 'assigned')['pools']) == ['F', 'K']
+            assert sorted(received) == [93, 94]
+            for group in 'RFK':
+                after = [m for m in api(group, '/quality/mappings')['links'] if m['channel_id'] == cid]
+                assert after == histories[group]
+                info = api(group)
+                for name in models:
+                    assert info['effective_modes'][name] == 'active'
+                    assert any(l['channel_id'] == cid for l in info['published_plans'][name]['lanes']) == (group in 'FK')
+            print('Restart restored F/K membership, history and all six active plans')
             publish(10000, True)
             current(api, 'checking')
             publish(32000, True)
@@ -163,9 +214,11 @@ def verify_intake(folder, db, command, env, base, administrator, stream, models,
             assert not db.execute('select 1 from abilities where channel_id=?', (cid,)).fetchone()
             assert not db.execute('select 1 from pool_credentials where channel_id=?', (cid,)).fetchone()
             assert db.execute('select status from channels where id=?', (other['channel_id'],)).fetchone() == (2,)
-            for group in 'RF':
+            for group in 'RFK':
                 links = [m for m in api(group, '/quality/mappings')['links'] if m['channel_id'] == cid]
                 assert len(links) == 2 and all(m['until_ms'] > m['from_ms'] for m in links)
+                if group == 'R':
+                    assert links == histories['R']
             print('Missing roster confirmation, explicit keep/delete, closed links and retained history')
         with process(folder, command, env, base, administrator) as again:
             current(again, 'deleted')

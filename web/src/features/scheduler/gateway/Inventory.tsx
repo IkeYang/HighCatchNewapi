@@ -46,6 +46,7 @@ type Account = {
   models: string[]
   source?: string
   pools: PoolId[]
+  conflicts?: Partial<Record<PoolId, number>>
   state: string
   first_ms: number
   removed_ms?: number
@@ -146,15 +147,18 @@ function Directory({
         a.monitor_id - b.monitor_id
     )
   const act = (row: Account) => {
-    if (row.state !== 'waiting' && !removed(row)) return null
+    let action = t('Assign groups')
+    if (row.state === 'assigned') action = t('Adjust groups')
+    else if (removed(row)) action = t('Review removal')
+    else if (row.state !== 'waiting') return null
     return (
       <Button
-        variant={removed(row) ? 'outline' : 'default'}
+        variant={row.state === 'waiting' ? 'default' : 'outline'}
         size='sm'
         disabled={!writable || !row.input_digest}
         onClick={() => choose(row)}
       >
-        {removed(row) ? t('Review removal') : t('Assign groups')}
+        {action}
       </Button>
     )
   }
@@ -241,13 +245,19 @@ function Directory({
 }
 
 function Details({ row }: { row: Account }) {
+  const { t } = useTranslation()
   return (
-    <div className='space-y-2 rounded-md border p-3 text-start'>
+    <div className='min-w-0 space-y-2 rounded-md border p-3 text-start'>
       <Identity row={row} />
       {!!row.pools.length && (
-        <div className='font-medium'>{row.pools.join(' · ')}</div>
+        <div className='flex flex-wrap items-center gap-1.5'>
+          <span className='text-xs'>{t('Current groups')}</span>
+          <span className='text-foreground font-medium'>
+            {row.pools.join(' · ')}
+          </span>
+        </div>
       )}
-      <div className='text-muted-foreground text-xs'>
+      <div className='text-muted-foreground text-xs wrap-anywhere'>
         {row.models.join(' · ')}
       </div>
     </div>
@@ -281,11 +291,19 @@ export default function Inventory(props: Props) {
       ? rows.find((r) => removed(r) && !ignored.includes(noticeId(r)))
       : undefined
   const row = chosen ?? auto
+  const adjusting = row?.state === 'assigned'
+  const unchanged =
+    adjusting &&
+    poolIds.every((id) => row.pools.includes(id) === groups.includes(id))
   const stale =
     !!row &&
     (!writable ||
       !rows.some(
-        (r) => r.input_digest === row.input_digest && r.state === row.state
+        (r) =>
+          r.channel_id === row.channel_id &&
+          r.monitor_id === row.monitor_id &&
+          r.input_digest === row.input_digest &&
+          r.state === row.state
       ))
   function close(r: Account) {
     if (removed(r)) ignore((list) => [...list, noticeId(r)])
@@ -300,7 +318,7 @@ export default function Inventory(props: Props) {
       action,
     }: {
       target: Account
-      action: 'assign' | 'keep' | 'delete'
+      action: 'assign' | 'reassign' | 'keep' | 'delete'
     }) =>
       change(
         '/accounts',
@@ -311,7 +329,10 @@ export default function Inventory(props: Props) {
           input_digest: target.input_digest,
           action,
           confirm: true,
-          pools: action === 'assign' ? groups : [],
+          pools:
+            action === 'assign' || action === 'reassign'
+              ? poolIds.filter((id) => groups.includes(id))
+              : [],
         },
         operationKey()
       ),
@@ -409,42 +430,97 @@ export default function Inventory(props: Props) {
             </p>
           )}
           {data && (
-            <Directory rows={rows} choose={choose} writable={writable} />
+            <Directory
+              rows={rows}
+              writable={writable && !save.isPending}
+              choose={(account) => {
+                setGroups(
+                  account.state === 'assigned' ? [...account.pools] : []
+                )
+                setMessage('')
+                choose(account)
+              }}
+            />
           )}
         </div>
       </Dialog>
-      {row?.state === 'waiting' && (
+      {row && (row.state === 'waiting' || adjusting) && (
         <ConfirmDialog
           open
+          className='grid-cols-1 [&_[data-slot=alert-dialog-description]]:w-full [&_[data-slot=alert-dialog-header]]:min-w-0'
           onOpenChange={(open) => {
             if (!open && !save.isPending) close(row)
           }}
-          title={t('Assign groups')}
+          title={adjusting ? t('Adjust groups') : t('Assign groups')}
           desc={<Details row={row} />}
-          confirmText={t('Assign and enable')}
+          confirmText={adjusting ? t('Apply groups') : t('Assign and enable')}
           isLoading={save.isPending}
-          disabled={blocked || !groups.length}
-          handleConfirm={() => save.mutate({ target: row, action: 'assign' })}
+          disabled={blocked || !groups.length || unchanged}
+          handleConfirm={() =>
+            save.mutate({
+              target: row,
+              action: adjusting ? 'reassign' : 'assign',
+            })
+          }
         >
-          <fieldset className='space-y-3' disabled={blocked}>
-            {poolIds.map((id) => (
-              <label className='flex items-center gap-2' key={id}>
-                <Checkbox
-                  checked={groups.includes(id)}
-                  onCheckedChange={(value) =>
-                    setGroups((list) =>
-                      value ? [...list, id] : list.filter((p) => p !== id)
-                    )
-                  }
-                />
-                {id} · {groupName[id]}
-              </label>
-            ))}
-          </fieldset>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Only selected groups will be enabled. Traffic still requires valid quality, cost and cache inputs.'
+          <fieldset className='min-w-0 space-y-2' disabled={blocked}>
+            {adjusting && (
+              <legend className='text-muted-foreground mb-2 text-sm'>
+                {t(
+                  'Select all groups to keep or join. Uncheck a group to leave it.'
+                )}
+              </legend>
             )}
+            {poolIds.map((id) => {
+              const current = row.pools.includes(id)
+              const checked = groups.includes(id)
+              const conflict = row.conflicts?.[id]
+              return (
+                <label
+                  className='has-checked:border-primary/50 has-checked:bg-primary/5 flex min-h-11 flex-wrap items-center gap-2 rounded-md border px-3 py-2'
+                  key={id}
+                >
+                  <Checkbox
+                    disabled={blocked || !!conflict}
+                    checked={checked}
+                    onCheckedChange={(value) =>
+                      setGroups((list) =>
+                        value ? [...list, id] : list.filter((p) => p !== id)
+                      )
+                    }
+                  />
+                  <span className='min-w-0 flex-1 wrap-anywhere'>
+                    {id} · {groupName[id]}
+                  </span>
+                  {adjusting && current && (
+                    <Badge variant={checked ? 'secondary' : 'destructive'}>
+                      {checked ? t('Keep') : t('Remove')}
+                    </Badge>
+                  )}
+                  {adjusting && !current && checked && (
+                    <Badge>{t('Add')}</Badge>
+                  )}
+                  {!!conflict && (
+                    <span className='text-muted-foreground basis-full text-xs'>
+                      {t('This credential is already in this group.')} · V7 #
+                      {conflict}
+                    </span>
+                  )}
+                </label>
+              )
+            })}
+          </fieldset>
+          <p className='text-muted-foreground text-xs' aria-live='polite'>
+            {adjusting && !groups.length && t('Select at least one group.')}
+            {adjusting &&
+              groups.length > 0 &&
+              t(
+                'Existing groups keep their history. New groups start collecting scores when you apply.'
+              )}
+            {!adjusting &&
+              t(
+                'Only selected groups will be enabled. Traffic still requires valid quality, cost and cache inputs.'
+              )}
           </p>
           {warn}
         </ConfirmDialog>

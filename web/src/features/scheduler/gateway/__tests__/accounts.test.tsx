@@ -828,7 +828,12 @@ it('explains zero allocations by credential and model even with healthy protecti
   expect(cells.getByText('Technical hold')).toBeVisible()
 })
 
-function accountInbox(state: string, open: boolean, writable = true) {
+function accountInbox(
+  state: string,
+  open: boolean,
+  writable = true,
+  conflicts?: Record<string, number>
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -848,7 +853,8 @@ function accountInbox(state: string, open: boolean, writable = true) {
         pools: state === 'waiting' ? [] : ['K'],
         state,
         first_ms: Date.now() - 50000,
-        removed_ms: state === 'waiting' ? undefined : Date.now() - 1200,
+        removed_ms: state === 'removed' ? Date.now() - 1200 : undefined,
+        conflicts,
         input_digest: 'scope-v1',
       },
     ],
@@ -893,6 +899,110 @@ it('never preselects a group and sends only the reviewed account and chosen memb
       'mapping-new'
     )
   )
+})
+it('preselects the current groups and applies only the final selection after review', async () => {
+  const { user } = accountInbox('assigned', true)
+  const picks = await screen.findAllByRole('button', { name: 'Adjust groups' })
+  await user.click(picks[0])
+  const dialog = within(await screen.findByRole('alertdialog'))
+  const submit = dialog.getByRole('button', { name: 'Apply groups' })
+  const [rapid, flagship, official] = dialog.getAllByRole('checkbox')
+  expect(rapid).not.toBeChecked()
+  expect(flagship).not.toBeChecked()
+  expect(official).toBeChecked()
+  expect(dialog.getByText('Current groups')).toBeVisible()
+  expect(submit).toBeDisabled()
+  expect(dialog.getByText('Keep')).toBeVisible()
+  await user.click(rapid)
+  expect(submit).toBeEnabled()
+  expect(dialog.getByText('Add')).toBeVisible()
+  await user.click(official)
+  expect(dialog.getByText('Remove')).toBeVisible()
+  await user.click(rapid)
+  expect(submit).toBeDisabled()
+  expect(dialog.getByText('Select at least one group.')).toBeVisible()
+  await user.click(flagship)
+  expect(change).not.toHaveBeenCalled()
+  await user.click(submit)
+  await waitFor(() =>
+    expect(change).toHaveBeenCalledWith(
+      '/accounts',
+      'put',
+      {
+        action: 'reassign',
+        monitor_id: 43,
+        channel_id: 23,
+        confirm: true,
+        input_digest: 'scope-v1',
+        pools: ['F'],
+      },
+      'mapping-new'
+    )
+  )
+})
+it('cancels edits and keeps the original group when adding another group from the mobile action', async () => {
+  const { user } = accountInbox('assigned', true)
+  const picks = await screen.findAllByRole('button', { name: 'Adjust groups' })
+  expect(picks).toHaveLength(2)
+  await user.click(picks[1])
+  let dialog = within(await screen.findByRole('alertdialog'))
+  await user.click(dialog.getByRole('checkbox', { name: /Rapid group/ }))
+  await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+  expect(change).not.toHaveBeenCalled()
+  await user.click(picks[0])
+  dialog = within(await screen.findByRole('alertdialog'))
+  expect(
+    dialog.getByRole('checkbox', { name: /Rapid group/ })
+  ).not.toBeChecked()
+  const flagship = dialog.getByRole('checkbox', { name: /Flagship group/ })
+  flagship.focus()
+  await user.keyboard(' ')
+  expect(flagship).toBeChecked()
+  await user.click(dialog.getByRole('button', { name: 'Apply groups' }))
+  await waitFor(() =>
+    expect(change).toHaveBeenCalledWith(
+      '/accounts',
+      'put',
+      expect.objectContaining({ action: 'reassign', pools: ['F', 'K'] }),
+      'mapping-new'
+    )
+  )
+})
+it('blocks a duplicate channel and a selection made against an older account roster', async () => {
+  const { user, client, data } = accountInbox('assigned', true, true, { R: 88 })
+  const picks = await screen.findAllByRole('button', { name: 'Adjust groups' })
+  await user.click(picks[0])
+  const dialog = within(await screen.findByRole('alertdialog'))
+  const [rapid, flagship] = dialog.getAllByRole('checkbox')
+  expect(rapid).toHaveAttribute('aria-disabled', 'true')
+  await user.click(rapid)
+  expect(rapid).not.toBeChecked()
+  expect(dialog.getByText(/#88/)).toBeVisible()
+  await user.click(flagship)
+  const submit = dialog.getByRole('button', { name: 'Apply groups' })
+  expect(submit).toBeEnabled()
+  client.setQueryData(['scheduler', 7, 'v7', 'inventory'], {
+    ...data,
+    rows: [{ ...data.rows[0], pools: ['F'], input_digest: 'newer' }],
+  })
+  await waitFor(() => expect(submit).toBeDisabled())
+  expect(dialog.getByRole('alert')).toBeVisible()
+  await user.click(submit)
+  expect(change).not.toHaveBeenCalled()
+})
+it('keeps the selected groups open for review when the server rejects a move', async () => {
+  const { user } = accountInbox('assigned', true)
+  vi.mocked(change).mockRejectedValueOnce(new Error('active_plan_infeasible'))
+  const picks = await screen.findAllByRole('button', { name: 'Adjust groups' })
+  await user.click(picks[0])
+  const dialog = within(await screen.findByRole('alertdialog'))
+  await user.click(dialog.getByRole('checkbox', { name: /Rapid group/ }))
+  await user.click(dialog.getByRole('button', { name: 'Apply groups' }))
+  expect(await dialog.findByRole('alert')).toBeVisible()
+  expect(dialog.getByRole('checkbox', { name: /Rapid group/ })).toBeChecked()
+  expect(
+    dialog.getByRole('checkbox', { name: /Official K group/ })
+  ).toBeChecked()
 })
 it('prompts once for removal and can retain an existing channel', async () => {
   const { user } = accountInbox('removed', false)

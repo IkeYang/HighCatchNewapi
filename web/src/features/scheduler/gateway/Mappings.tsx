@@ -311,6 +311,7 @@ export function Mappings(props: View & { directory: Directory }) {
       cell: (r) => {
         if (r.quality_only) return t('Quality only · Independent pricing')
         if (r.source === 'monitor_enrolment') return t('Monitor enrolment')
+        if (r.source === 'monitor_reassignment') return t('Group reassignment')
         if (r.source === 'verified_pair') return t('Verified pair')
         if (r.source === 'owner_confirmed') return t('Owner confirmation')
         return t('Operator confirmation')

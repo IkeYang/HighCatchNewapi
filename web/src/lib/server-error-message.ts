@@ -28,6 +28,9 @@ const serverErrorMessageKeys = {
   report_busy: 'Reports are busy. Retry later.',
   report_timeout: 'The report timed out. Select a shorter time range.',
   intake_changed: 'The roster changed. Reopen this account.',
+  intake_duplicate_group: 'This credential is already in this group.',
+  intake_mapping_review:
+    'Check the account and model mappings before adjusting groups.',
   monitor_revision: 'The roster changed. Reopen this account.',
   intake_shared_channel:
     'Another mapping still uses this V7 channel. Review it before removal.',
