@@ -557,8 +557,8 @@ func (d *poolData) applyGatewayEvidence(l *pools.Lane, cfg pools.Config, model s
 			l.CostStatus = "dmit_key_rate"
 			l.CostUntil = status.RateUntil.Unix()
 		}
-		if q, ok := f.directRates[status.billingKey(b)]; ok && rateMode && live && status.acceptsSupplierRate() && l.Cost == nil &&
-			(status.RateUntil == nil || !status.RateUntil.After(d.now)) && q.received <= now && q.expires > d.now.Unix() && q.micros > 0 {
+		if q, ok := f.directRates[status.billingKey(b)].quoteAt(d.now); ok && rateMode && live && status.acceptsSupplierRate() && l.Cost == nil &&
+			(status.RateUntil == nil || !status.RateUntil.After(d.now)) {
 			l.Cost, l.CostUntil, l.CostStatus = common.GetPointer(q.micros), q.expires, "supplier_api"
 		}
 		if rateMode && live && l.Cost == nil && status.RateUntil != nil && !status.RateUntil.After(d.now) {

@@ -347,11 +347,18 @@ func testGatewayQualityOnlyMapping(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, 1, localLane().QualityN)
 	assert.Nil(t, localLane().Cost)
 	calls := 0
+	multiplier := 0.073
+	var until *time.Time
 	client := &http.Client{Transport: quarantineOAuthRoundTripper(func(req *http.Request) (*http.Response, error) {
 		calls++
 		require.Equal(t, "Bearer independent-test-only", req.Header.Get("Authorization"))
 		require.Equal(t, "/v1/sub2api/billing", req.URL.Path)
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","effective_rate_multiplier":0.073,"observed_at":"` + now.Format(time.RFC3339Nano) + `"}`))}, nil
+		body, err := common.Marshal(map[string]any{
+			"object": "sub2api.key_billing", "effective_rate_multiplier": multiplier,
+			"observed_at": now, "valid_until": until,
+		})
+		require.NoError(t, err)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 	})}
 	r.refreshGatewayBilling(t.Context(), client)
 	require.Equal(t, 1, calls)
@@ -361,8 +368,29 @@ func testGatewayQualityOnlyMapping(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, "supplier_api", got.CostStatus)
 	assert.Equal(t, int64(73000), *got.Cost)
 	assert.Equal(t, int64(164000), *lane(owner, 33, "owner-key").Cost)
-	now = now.Add(10 * time.Minute)
-	assert.Nil(t, localLane().Cost)
+	// A plan starts just before the independent quote refresh completes.
+	// It reads the updated price cache after projecting the monitoring feed.
+	first := now
+	now = first.Add(5 * time.Minute)
+	refresh := now
+	multiplier, until = .108, common.GetPointer(now.Add(time.Minute))
+	r.refreshGatewayBilling(t.Context(), client)
+	require.Equal(t, 2, calls)
+	f.directRates = r.billing.Load().byBinding
+	now = refresh.Add(-time.Millisecond)
+	overlap := localLane()
+	require.NotNil(t, overlap.Cost, "the quote valid at the plan cutoff must remain visible")
+	assert.Equal(t, int64(73000), *overlap.Cost)
+	assert.Equal(t, got.CostUntil, overlap.CostUntil)
+	now = first.Add(-time.Millisecond)
+	assert.Nil(t, localLane().Cost, "never backdate either quote")
+	now = refresh
+	updated := localLane()
+	require.NotNil(t, updated.Cost)
+	assert.Equal(t, int64(108000), *updated.Cost)
+	assert.Equal(t, until.Unix(), updated.CostUntil)
+	now = *until
+	assert.Nil(t, localLane().Cost, "never revive an older quote after its replacement expires")
 	raw.Remote[0].Revision = "remote-b"
 	f, err = raw.mapped(v, now.UnixMilli())
 	require.NoError(t, err)

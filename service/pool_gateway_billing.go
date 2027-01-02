@@ -25,9 +25,26 @@ import (
 // verified independently without waiting for a healthy feed to go stale.
 const gatewayFeedDelay = 2 * time.Minute
 
+type gatewayQuote struct {
+	micros, received, expires int64
+}
+
 type gatewayRate struct {
-	micros, received, expires, retryAfter int64
-	refused                               bool
+	gatewayQuote
+	previous   gatewayQuote
+	retryAfter int64
+	refused    bool
+}
+
+// A plan fixes its cutoff before projecting the monitoring feed. If a
+// refresh completes during projection, only the preceding quote was known
+// at that cutoff. Never fall back after the replacement itself expires.
+func (r gatewayRate) quoteAt(cutoff time.Time) (gatewayQuote, bool) {
+	q := r.gatewayQuote
+	if q.received > cutoff.UnixMilli() {
+		q = r.previous
+	}
+	return q, q.micros > 0 && q.received <= cutoff.UnixMilli() && q.expires > cutoff.Unix()
 }
 
 type gatewayRateKey struct {
@@ -142,8 +159,10 @@ func (r *poolRuntime) keyBilling(ctx context.Context, client *http.Client, ch *m
 	if end <= r.now().Unix() {
 		return bad
 	}
-	return gatewayRate{micros: int64(math.Ceil(q.Effective*1e6 - 1e-8)), received: r.now().UnixMilli(), expires: end,
-		retryAfter: max(now.Unix()+60, min(end-60, now.Unix()+300))}
+	return gatewayRate{
+		gatewayQuote: gatewayQuote{micros: int64(math.Ceil(q.Effective*1e6 - 1e-8)), received: r.now().UnixMilli(), expires: end},
+		retryAfter:   max(now.Unix()+60, min(end-60, now.Unix()+300)),
+	}
 }
 
 func (r *poolRuntime) watchGatewayBilling(ctx context.Context) {
@@ -237,6 +256,9 @@ func (r *poolRuntime) refreshGatewayBilling(ctx context.Context, client *http.Cl
 		if q.micros == 0 && !q.refused && old.expires > now.Unix() {
 			old.retryAfter = q.retryAfter
 			q = old
+		} else if q.micros > 0 && old.expires > now.Unix() && old.received < q.received {
+			// Attach history only to this binding, never to the shared lookup.
+			q.previous = old.gatewayQuote
 		}
 		next.byBinding[key] = q
 	}
