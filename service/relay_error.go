@@ -33,6 +33,9 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
 		return PolicyDecision{Action: "stop", Reason: "request_context_done", Source: "system"}
 	}
+	if FixedGateway() && types.IsSkipRetryError(err) && migrationFailureClass(err) == "" {
+		return PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
+	}
 	if perfmetrics.IsStorageQuotaFailure(err) && lossyPrivateRequest(c) == nil {
 		return decideStorageRetry(c, err, retryTimes)
 	}
@@ -208,6 +211,9 @@ func relayRetryFailureCause(c *gin.Context, err *types.NewAPIError) *types.NewAP
 		status := outcome.ErrorStatus
 		if status == 0 {
 			status = http.StatusOK
+			if FixedGateway() && err.StatusCode >= 500 {
+				status = err.StatusCode
+			}
 		}
 		return types.WithOpenAIError(types.OpenAIError{Code: outcome.ErrorCode, Type: outcome.ErrorType}, status)
 	}

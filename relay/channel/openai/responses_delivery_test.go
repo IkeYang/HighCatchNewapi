@@ -663,3 +663,175 @@ func TestResponsesJSONFailureDoesNotDeliverSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestFixedGatewayRejectsUndeliveredFaults(t *testing.T) {
+	t.Setenv("HC_V7_REQUIRE_ACTIVE", "true")
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	for _, tc := range []struct {
+		name, body             string
+		chat, stream, rejected bool
+	}{
+		{"chat stream failure before first token", "data: {\"error\":{\"message\":\"private-marker\",\"type\":\"server_error\"}}\n\ndata: [DONE]\n\n", true, true, false},
+		{"chat role and failed protocol", "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: {\"type\":\"error\",\"message\":\"private-marker\",\"code\":\"content_blocked\"}\n\n", true, true, true},
+		{"chat missing terminal", "data: {\"choices\":[{\"delta\":{\"content\":\"private-marker\"}}]}\n\ndata: [DONE]\n\n", true, true, false},
+		{"chat corrupt frame", "data: private-marker\n\n", true, true, false},
+		{"chat empty json", "{}", true, false, false},
+		{"chat choice rejected", `{"choices":[{"message":{},"error":{"code":"content_blocked","message":"private-marker"}}]}`, true, false, true},
+		{"chat failed finish", `{"choices":[{"message":{"content":"private-marker"},"finish_reason":"failed"}]}`, true, false, false},
+		{"chat stream nested error", "data: {\"choices\":[{\"delta\":{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"private-marker\"}}}]}\n\n", true, true, true},
+		{"response empty completion", "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n", false, true, false},
+		{"response empty object", `{"status":"completed","output":[{}]}`, false, false, false},
+		{"response empty message", `{"status":"completed","output":[{"type":"message","content":[]}]}`, false, false, false},
+		{"chat invalid json", "private-marker", true, false, false},
+		{"chat no type", `{"error":{"message":"private-marker"}}`, true, false, false},
+		{"chat context", `{"error":{"type":"invalid_request_error","message":"private-marker","code":"context_length_exceeded"}}`, true, false, true},
+		{"responses empty body", "", false, false, false},
+		{"responses missing output", `{"message":"private-marker"}`, false, false, false},
+		{"responses wrong envelope", `{"type":"response.failed","response":{"error":{"message":"private-marker"}}}`, false, false, false},
+		{"responses capacity mislabeled validation", "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"model_not_found\",\"message\":\"private-marker\"}}}\n\n", false, true, false},
+		{"responses policy with no structured code", "data: {\"type\":\"error\",\"message\":\"Request blocked by content safety policy. private-marker\"}\n\n", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			path, format := "/v1/responses", types.RelayFormat(types.RelayFormatOpenAIResponses)
+			if tc.chat {
+				path, format = "/v1/chat/completions", types.RelayFormatOpenAI
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+			info := &relaycommon.RelayInfo{IsStream: tc.stream, DisablePing: true, OriginModelName: "test", StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "test"}, RelayFormat: format}
+			res := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
+			var usage *dto.Usage
+			var err *types.NewAPIError
+			switch {
+			case tc.chat && tc.stream:
+				usage, err = OaiStreamHandler(c, info, res)
+			case tc.chat:
+				usage, err = OpenaiHandler(c, info, res)
+			case tc.stream:
+				info.BeginResponseDeliveryWatch()
+				usage, err = OaiResponsesStreamHandler(c, info, res)
+			default:
+				usage, err = OaiResponsesHandler(c, info, res)
+			}
+			assert.Nil(t, usage)
+			assert.False(t, c.Writer.Written())
+			assert.Empty(t, w.Body.String())
+			require.NotNil(t, err)
+			assert.Equal(t, tc.rejected, types.IsSkipRetryError(err))
+			if tc.rejected {
+				assert.Equal(t, 400, err.StatusCode)
+			} else {
+				assert.Equal(t, 502, err.StatusCode)
+			}
+		})
+	}
+}
+
+func TestFixedGatewayCommittedStreamFailure(t *testing.T) {
+	t.Setenv("HC_V7_REQUIRE_ACTIVE", "true")
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, chat := range []bool{false, true} {
+		path, format := "/v1/responses", types.RelayFormat(types.RelayFormatOpenAIResponses)
+		if chat {
+			path, format = "/v1/chat/completions", types.RelayFormatOpenAI
+		}
+		t.Run(path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+			info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true, OriginModelName: "test", StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "test"}, RelayFormat: format}
+			info.BeginResponseDeliveryWatch()
+			_, err := c.Writer.Write([]byte("data: visible text\n\n"))
+			require.NoError(t, err)
+			body := "data: {\"type\":\"error\",\"error\":{\"message\":\"private-marker\",\"code\":\"upstream_error\"}}\n\ndata: [DONE]\n\n"
+			res := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+			handler := OaiResponsesStreamHandler
+			if chat {
+				handler = OaiStreamHandler
+			}
+			_, apiErr := handler(c, info, res)
+			require.Nil(t, apiErr)
+			assert.Contains(t, w.Body.String(), "visible text")
+			assert.NotContains(t, w.Body.String(), "private-marker")
+			assert.NotContains(t, w.Body.String(), "[DONE]")
+			assert.Contains(t, w.Body.String(), "upstream_stream_interrupted")
+			assert.True(t, info.StreamStatus.ResponseFailed())
+		})
+	}
+}
+
+func TestFixedGatewayKeepsDeliverableOutput(t *testing.T) {
+	t.Setenv("HC_V7_REQUIRE_ACTIVE", "true")
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, tc := range []struct {
+		name           string
+		chat, stream   bool
+		body, expected string
+	}{
+		{"normal error discussion is not a provider fault", true, false, `{"choices":[{"message":{"role":"assistant","content":"upstream error: content blocked"},"finish_reason":"stop"}]}`, "content blocked"},
+		{"chat function", true, false, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"sample_tool","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "sample_tool"},
+		{"chat refusal", true, false, `{"choices":[{"message":{"role":"assistant","refusal":"declined","content":null},"finish_reason":"stop"}]}`, "declined"},
+		{"chat length", true, true, `{"choices":[{"delta":{"role":"assistant"}}]}
+{"choices":[{"delta":{"content":"fragment"}}]}
+{"choices":[{"delta":{},"finish_reason":"length"}]}
+{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+[DONE]`, "fragment"},
+		{"chat tool delta", true, true, `{"choices":[{"delta":{"role":"assistant"}}]}
+{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_offline","type":"function","function":{"name":"sample_tool","arguments":"{}"}}]}}]}
+{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+[DONE]`, "sample_tool"},
+		{"responses call", false, false, `{"status":"completed","output":[{"type":"function_call","name":"sample_tool","arguments":"{}"}]}`, "sample_tool"},
+		{"responses background", false, false, `{"id":"task_offline","status":"queued","output":[]}`, "task_offline"},
+		{"responses limit", false, true, `{"type":"response.output_text.delta","delta":"fragment"}
+{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}`, "fragment"},
+		{"responses delta then terminal", false, true, `{"type":"response.output_text.delta","delta":"fragment"}
+{"type":"response.completed","response":{"status":"completed","output":[]}}`, "fragment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			path, format := "/v1/responses", types.RelayFormat(types.RelayFormatOpenAIResponses)
+			handler := OaiResponsesHandler
+			if tc.chat {
+				path, format = "/v1/chat/completions", types.RelayFormatOpenAI
+				handler = OpenaiHandler
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+			info := &relaycommon.RelayInfo{IsStream: tc.stream, DisablePing: true, OriginModelName: "test", StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "test"}, RelayFormat: format}
+			body := tc.body
+			if tc.stream {
+				c.Set(service.SchedulerDeliveryBufferContextKey, time.Millisecond)
+				info.BeginResponseDeliveryWatch()
+				body = "data: " + strings.ReplaceAll(tc.body, "\n", "\n\ndata: ") + "\n\n"
+				if tc.chat {
+					handler = OaiStreamHandler
+				} else {
+					handler = OaiResponsesStreamHandler
+				}
+			}
+			res := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+			usage, err := handler(c, info, res)
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			assert.True(t, c.Writer.Written())
+			assert.Contains(t, w.Body.String(), tc.expected)
+			assert.NotContains(t, w.Body.String(), "upstream_stream_interrupted")
+			if tc.chat && tc.stream {
+				assert.Equal(t, 1, strings.Count(w.Body.String(), "[DONE]"))
+				assert.Equal(t, 1, strings.Count(w.Body.String(), tc.expected))
+				if tc.name == "chat length" {
+					assert.NotContains(t, w.Body.String(), "prompt_tokens")
+					assert.Equal(t, 3, usage.PromptTokens)
+					assert.Equal(t, 5, usage.CompletionTokens)
+				}
+			}
+		})
+	}
+}

@@ -121,6 +121,9 @@ func ScheduledResponseEventReplaySafe(root gjson.Result) bool {
 	switch eventType {
 	case "response.created", "response.in_progress", "response.completed", "response.done", "response.failed", "response.incomplete", "error":
 		return true
+	case "response.error", "server_error", "upstream_error", "rate_limit_error", "overloaded_error":
+		// Only explicit failure events, after the output/action checks above.
+		return FixedGateway()
 	}
 	return false
 }

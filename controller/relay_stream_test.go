@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -322,4 +323,27 @@ func TestStreamKeepAliveCancellation(t *testing.T) {
 	_, err := c.Writer.WriteString("data: done\n\n")
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(recorder.Body.String(), "data: done\n\n"))
+}
+
+func TestFixedGatewayAfterKeepAlive(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	t.Setenv("HC_V7_REQUIRE_ACTIVE", "true")
+	for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		t.Run(string(format), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/stream", nil)
+			helper.SetEventStreamHeaders(c)
+			require.NoError(t, helper.PingData(c))
+			apiError := types.NewOpenAIError(errors.New("private upstream marker"), types.ErrorCodeBadResponseStatusCode, http.StatusServiceUnavailable)
+			writeRelayStreamError(c, format, apiError)
+			body := recorder.Body.String()
+			assert.NotContains(t, body, "private upstream marker")
+			assert.NotContains(t, body, "[DONE]")
+			assert.Contains(t, body, "upstream_stream_interrupted")
+			if format == types.RelayFormatOpenAIResponses {
+				assert.Contains(t, body, "event: response.failed")
+			}
+		})
+	}
 }

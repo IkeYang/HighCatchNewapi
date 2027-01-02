@@ -75,6 +75,13 @@ func TestRelayDiagnosticsSeparateSchedulerTimeoutFromDownstreamCancellation(t *t
 }
 
 func TestBufferedStateRetrySafetyAndIdentity(t *testing.T) {
+	t.Run("gateway explicit fault does not authorize replay after a tool action", func(t *testing.T) {
+		t.Setenv("HC_V7_REQUIRE_ACTIVE", "true")
+		assert.True(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"response.error","code":"rate_limit_exceeded"}`)))
+		assert.True(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"server_error","message":"unavailable"}`)))
+		assert.False(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"response.error","item":{"type":"computer_call"}}`)))
+		assert.False(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"unknown.action","error":{"message":"failed"}}`)))
+	})
 	for _, event := range []string{
 		`{"type":"response.in_progress","response":{"output":[{"type":"mcp_call"}]}}`,
 		`{"type":"response.created","output":[{"type":"vendor_action"}]}`,

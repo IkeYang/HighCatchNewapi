@@ -248,6 +248,12 @@ export default function Dispatch(props: View) {
         'sub_cache_model_count',
         'sub_cache_requests',
         'sub_cache_as_of',
+        'sub_cache_scope',
+        'sub_group_cache_pct',
+        'sub_group_model_count',
+        'sub_group_requests',
+        'sub_group_cached_tokens',
+        'sub_group_input_tokens',
       ]),
     ]
     for (const item of items) {
@@ -294,6 +300,12 @@ export default function Dispatch(props: View) {
               l?.sub_cache?.model_count,
               l?.sub_cache?.requests,
               l?.sub_cache?.as_of,
+              l?.sub_cache?.scope,
+              l?.sub_cache?.group_hour?.cache_pct,
+              l?.sub_cache?.group_hour?.model_count,
+              l?.sub_cache?.group_hour?.requests,
+              l?.sub_cache?.group_hour?.cached,
+              l?.sub_cache?.group_hour?.input,
             ].map((x) => (x == null ? '' : String(x)))
           )
         )

@@ -10,7 +10,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -28,11 +27,24 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	// read response body
 	var responsesResponse dto.OpenAIResponsesResponse
+	fixed := service.FixedGateway()
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if fixed {
+			return nil, service.GatewayProviderFailure(http.StatusOK, "")
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 	err = common.Unmarshal(responseBody, &responsesResponse)
+	if fixed {
+		root := gjson.ParseBytes(responseBody)
+		if err != nil || !gatewayValidResponses(root) {
+			if !service.ScheduledResponseEventReplaySafe(root) {
+				service.DisallowScheduledStateRetry(c)
+			}
+			return nil, service.GatewayProviderFailure(http.StatusOK, string(responseBody))
+		}
+	}
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -95,6 +107,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse)
 	}
 
+	fixed := service.FixedGateway()
+	if fixed {
+		if gatewayJSONStream(resp) {
+			return nil, service.GatewayHTTPFailure(resp)
+		}
+		if !info.WaitingForResponseDelivery() {
+			info.BeginResponseDeliveryWatch()
+		}
+	}
 	defer service.CloseResponseBodyGracefully(resp)
 	service.SetRelayRetryAfter(c, resp.Header.Get("Retry-After"))
 
@@ -194,13 +215,32 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if !service.ScheduledResponseEventReplaySafe(root) {
 			service.DisallowScheduledStateRetry(c)
 		}
-		if guardDelivery && !c.Writer.Written() && !validResponsesDeliveryEvent(root) {
+		invalidEvent := !validResponsesDeliveryEvent(root)
+		if fixed && firstContentEvent == "" && (root.Get("type").String() == "response.completed" || root.Get("type").String() == "response.done") &&
+			root.Get("response.status").String() == "completed" && !gatewayValidResponses(root.Get("response")) {
+			invalidEvent = true
+		}
+		decodeErr := common.UnmarshalJsonStr(data, &streamResponse)
+		if fixed && (gatewayFailedEnvelope(root) || invalidEvent || decodeErr != nil) {
+			failure := service.GatewayProviderFailure(http.StatusOK, data)
+			code, kind := string(failure.GetErrorCode()), failure.ToOpenAIError().Type
+			info.StreamStatus.MarkFailed(code, kind, failure.StatusCode)
+			diagnostic = service.NewRelayDiagnostic(code, kind, "", streamResponse.Type)
+			if !c.Writer.Written() {
+				deliveryError = failure
+			} else if c.Request.Context().Err() == nil {
+				helper.GatewayInterruption(c, true)
+			}
+			sr.Stop(nil)
+			return
+		}
+		if guardDelivery && !c.Writer.Written() && invalidEvent {
 			deliveryError = types.NewOpenAIError(fmt.Errorf("invalid upstream event before delivery"), service.SchedulerDeliveryFailureCode, http.StatusBadGateway)
 			info.StreamStatus.MarkFailed("invalid_upstream_event", "upstream_error", http.StatusBadGateway)
 			sr.Stop(deliveryError)
 			return
 		}
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		if err := decodeErr; err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
 			if guardDelivery && !c.Writer.Written() {
 				deliveryError = types.NewOpenAIError(fmt.Errorf("invalid upstream event before delivery"), service.SchedulerDeliveryFailureCode, http.StatusBadGateway)
@@ -271,6 +311,22 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		if guardDelivery && !c.Writer.Written() {
 			outcome := info.StreamStatus.ResponseOutcome()
+			if fixed && outcome == "incomplete" && root.Get("response.incomplete_details.reason").String() == "max_output_tokens" &&
+				(buffering || root.Get("response.output.0").IsObject()) {
+				// Preserve useful output stopped by a requested token limit,
+				// including short responses still in the delivery window.
+				sr.CancelScheduled()
+				flushBuffered(sr, "output_limit")
+				if sr.IsStopped() {
+					return
+				}
+				if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+					sr.StopDownstream(err)
+					return
+				}
+				sr.Stop(nil)
+				return
+			}
 			if outcome == "failed" || outcome == "incomplete" || outcome == "cancelled" {
 				deliveryError = types.NewOpenAIError(fmt.Errorf("upstream response %s before delivery", outcome), service.SchedulerDeliveryFailureCode, http.StatusBadGateway)
 				// Validation and policy rejections are not repaired by replay.
@@ -438,9 +494,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	snapshot := info.StreamStatus.OutcomeSnapshot()
 	if guardDelivery && c.Writer.Written() && snapshot.Response == relaycommon.ResponseOutcomeUnknown &&
 		!snapshot.DownstreamWriteFailed && !snapshot.EndCanceled && c.Request.Context().Err() == nil {
-		failure, _ := common.Marshal(gin.H{"type": "response.failed", "response": gin.H{"status": "failed", "error": gin.H{"type": "server_error", "code": "upstream_stream_interrupted", "message": i18n.T(c, i18n.MsgRelayStreamInterrupted)}}})
 		info.StreamStatus.MarkFailed("upstream_stream_interrupted", "server_error", http.StatusBadGateway)
-		_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(failure))
+		helper.GatewayInterruption(c, true)
 	}
 	usage := accumulator.Finish()
 	if guardDelivery && !c.Writer.Written() && info.StreamStatus.ResponseOutcome() != "completed" {

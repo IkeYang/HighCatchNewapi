@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -315,6 +316,18 @@ func ObjectData(c *gin.Context, object any) error {
 		return fmt.Errorf("error marshalling object: %w", err)
 	}
 	return StringData(c, string(jsonData))
+}
+
+// GatewayInterruption ends a committed stream without a false success trailer
+// or vendor diagnostics. Clients can distinguish a partial delivery.
+func GatewayInterruption(c *gin.Context, responses bool) {
+	err := gin.H{"type": "server_error", "code": "upstream_stream_interrupted", "message": i18n.T(c, i18n.MsgRelayStreamInterrupted)}
+	if responses {
+		payload, _ := common.Marshal(gin.H{"type": "response.failed", "response": gin.H{"status": "failed", "error": err}})
+		_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(payload))
+		return
+	}
+	_ = ObjectData(c, gin.H{"error": err})
 }
 
 func Done(c *gin.Context) {

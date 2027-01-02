@@ -130,10 +130,14 @@ export type Options = {
   tokens: Choice[]
   trusted_ingress: boolean
 }
-export type SubCacheReference = {
-  model_count?: number
+export type SubCacheReference = SubCacheHour & {
+  scope?: 'all_groups'
+  group_hour?: SubCacheHour
   as_of: number
   valid_until: number
+}
+type SubCacheHour = {
+  model_count?: number
   latest: number
   requests: number
   input: number

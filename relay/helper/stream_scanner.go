@@ -167,6 +167,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	ctx, cancel := context.WithCancel(context.Background())
 
+	logFrames := common.DebugEnabled && !service.FixedGateway()
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
 
 	var (
@@ -415,7 +416,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 			ticker.Reset(streamingTimeout)
 			data := scanner.Text()
-			logger.LogDebug(c, "stream scanner data: %s", data)
+			if logFrames {
+				logger.LogDebug(c, "stream scanner data: %s", data)
+			}
 
 			if len(data) < 6 {
 				continue

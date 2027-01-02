@@ -255,6 +255,11 @@ func repairMigrationFailure(c *gin.Context, apiErr *types.NewAPIError, remaining
 }
 
 func migrationFailureClass(cause *types.NewAPIError) string {
+	if cause != nil {
+		if redacted, ok := cause.Err.(gatewayRejection); ok {
+			return redacted.repair
+		}
+	}
 	code := string(cause.GetErrorCode())
 	message := cause.Error()
 	private := code == "invalid_encrypted_content" || code == "encrypted_context_invalid" || code == "previous_response_not_found" ||

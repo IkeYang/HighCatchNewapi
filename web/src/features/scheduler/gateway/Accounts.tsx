@@ -390,7 +390,7 @@ export function Accounts(props: View & { now: number }) {
     },
     {
       id: 'reference',
-      header: t('SUB cache · All models · 1h'),
+      header: t('SUB cache · All groups · 1h'),
       cell: ({ lane, accountReference }) => {
         const ref = lane?.sub_cache ?? accountReference
         if (!ref) {
@@ -398,7 +398,7 @@ export function Accounts(props: View & { now: number }) {
           if (!reason || reason === 'matched') return '—'
           const missing = {
             outside_scope: t('Not linked to SUB'),
-            unavailable: t('Not active in SUB group'),
+            unavailable: t('SUB account unavailable'),
             changed: t('Revision changed'),
             empty: t('No matching usage'),
           }
@@ -408,9 +408,15 @@ export function Accounts(props: View & { now: number }) {
             </span>
           )
         }
-        const used = lane?.cache_source === 'sub_hourly_account_average'
+        const used =
+          lane?.cache_source === 'sub_account_all_groups_60m' ||
+          lane?.cache_source === 'sub_hourly_account_average'
+        const group = ref.group_hour
         return two(
           <span className={used ? 'text-primary font-semibold' : ''}>
+            {ref.scope !== 'all_groups' && (
+              <span>{t('SUB group cache (historical)')} </span>
+            )}
             {pct(ref.cache_pct)}{' '}
             <span className='text-muted-foreground block text-xs! font-normal! @[74rem]:inline'>
               <span className='hidden @[74rem]:inline'>· </span>
@@ -418,7 +424,20 @@ export function Accounts(props: View & { now: number }) {
               {number(ref.requests)}
             </span>
           </span>,
-          used ? t('Used in plan') : t('Reference only')
+          <>
+            <span>{used ? t('Used in plan') : t('Reference only')}</span>
+            {ref.scope === 'all_groups' && (
+              <span className='block tabular-nums'>
+                {t('This group')} {pct(group?.cache_pct)}
+                {group && (
+                  <>
+                    {' '}
+                    · {t('Requests')} {number(group.requests)}
+                  </>
+                )}
+              </span>
+            )}
+          </>
         )
       },
     },
@@ -532,7 +551,7 @@ export function Accounts(props: View & { now: number }) {
             { value: 'actual', label: t('Actual share') },
             { value: 'score', label: t('Intelligence') },
             { value: 'cache', label: t('Measured in V7') },
-            { value: 'reference', label: t('SUB cache · All models · 1h') },
+            { value: 'reference', label: t('SUB cache · All groups · 1h') },
             { value: 'cost', label: t('Cost') },
             { value: 'channel', label: t('Channel') },
           ]}
@@ -621,7 +640,7 @@ export function Accounts(props: View & { now: number }) {
           {selectedCache && (
             <>
               {two(
-                `${t('SUB cache · All models · 1h')} · ${pct(
+                `${selectedCache.scope === 'all_groups' ? t('SUB cache · All groups · 1h') : t('SUB group cache (historical)')} · ${pct(
                   selectedCache.cache_pct
                 )}`,
                 t('{{cached}} cached / {{total}} input tokens', {
@@ -629,6 +648,16 @@ export function Accounts(props: View & { now: number }) {
                   total: number(selectedCache.input),
                 })
               )}
+              {selectedCache.scope === 'all_groups' &&
+                two(
+                  `${t('This group')} · ${pct(selectedCache.group_hour?.cache_pct)}`,
+                  selectedCache.group_hour
+                    ? t('{{cached}} cached / {{total}} input tokens', {
+                        cached: number(selectedCache.group_hour.cached),
+                        total: number(selectedCache.group_hour.input),
+                      })
+                    : t('No matching usage')
+                )}
               {two(
                 `${t('Last updated')} · ${clock(selectedCache.as_of)}`,
                 `${t('Valid until')} · ${clock(selectedCache.valid_until)}`
@@ -708,7 +737,7 @@ export function Accounts(props: View & { now: number }) {
           'V7 cache, success and P95 use the selected period for this credential and upstream model. Cache is token weighted. Actual share counts first placements. A dash means no measurement.'
         )}{' '}
         {t(
-          'SUB data only fills gaps in planning. V7 statistics and charges stay separate.'
+          'The group figure is for comparison. Automatic plans use the verified SUB account average first, then V7 measurements. V7 statistics and charges stay separate.'
         )}
       </p>
       {plan?.warnings?.includes('quality_standby') && (

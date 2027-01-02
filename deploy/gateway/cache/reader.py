@@ -28,6 +28,19 @@ def headroom():
     return (free - idle) >= max(1, after - total) * .25
 
 
+def checked_hour(s, at):
+    fields = ('model_count', 'input', 'cached', 'requests', 'latest')
+    if s is None:
+        return None
+    if any(type(s[k]) is not int for k in fields):
+        raise ValueError()
+    if not (0 <= s['cached'] <= s['input'] <= 10**15 and
+            1 <= s['model_count'] <= s['requests'] <= min(10**7, s['input']) and
+            at-3600 <= s['latest'] <= at):
+        raise ValueError()
+    return {k: s[k] for k in fields}
+
+
 def select_cache(policy, raw):
     pairs = {(p['gid'], p['id']): p for p in policy['pairs']}
     if not 1 <= len(pairs) <= 96 or len(pairs) != len(policy['pairs']):
@@ -35,6 +48,7 @@ def select_cache(policy, raw):
     at = raw['as_of']
     if type(at) is not int or not 0 <= time.time() - at < 30:
         raise ValueError()
+    totals = {}
     verified = 0
     links = []
     rows = []
@@ -47,21 +61,19 @@ def select_cache(policy, raw):
         if not matched:
             continue
         verified += 1
-        s = account['hour']
-        if s is None:
-            continue
-        if any(type(s[k]) is not int for k in ('model_count', 'input', 'cached', 'requests', 'latest')):
+        whole = checked_hour(account['hour'], at)
+        group = checked_hour(account['group_hour'], at)
+        if totals.setdefault(ident, whole) != whole:
             raise ValueError()
-        if not (0 <= s['cached'] <= s['input'] <= 10**15 and
-                1 <= s['model_count'] <= s['requests'] <= min(10**7, s['input']) and
-                at-3600 <= s['latest'] <= at):
+        if group and (not whole or any(group[k] > whole[k] for k in group) or
+                      group['input'] - group['cached'] > whole['input'] - whole['cached']):
             raise ValueError()
-        rows.append(dict(pool=POOL[gid], channel_id=ident, revision=source['revision'],
-                         model_count=s['model_count'], requests=s['requests'],
-                         input=s['input'], cached=s['cached'], latest=s['latest']))
+        if whole:
+            rows.append(dict(pool=POOL[gid], channel_id=ident, revision=source['revision'],
+                             group_hour=group, **whole))
     for (gid, ident), source in pairs.items():
         links.append(dict(pool=POOL[gid], channel_id=ident, revision=source['revision'], state='unavailable'))
-    return dict(schema=2, as_of=at, scope=len(policy['pairs']), verified=verified, links=links,
+    return dict(schema=3, as_of=at, scope=len(policy['pairs']), verified=verified, links=links,
                 unavailable=len(pairs), changed=len(raw['accounts'])-verified, rows=rows)
 
 
@@ -87,7 +99,7 @@ def serve():
         return 2
     with socket.socket(fileno=0) as client:
         client.settimeout(1.5)
-        if client.family != socket.AF_UNIX or client.recv(16, socket.MSG_WAITALL) != b'cache-v2\n':
+        if client.family != socket.AF_UNIX or client.recv(16, socket.MSG_WAITALL) != b'cache-v3\n':
             return 1
         try:
             stamp = Path('/run/hcv7cache/started')

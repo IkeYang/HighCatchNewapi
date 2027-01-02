@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/tokenkit"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
@@ -107,6 +108,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 
+	guardChat := service.FixedGateway() && info.RelayFormat == types.RelayFormatOpenAI
+	var gate gatewayChatDelivery
+	if guardChat {
+		if gatewayJSONStream(resp) {
+			return nil, service.GatewayHTTPFailure(resp)
+		}
+		if !info.WaitingForResponseDelivery() {
+			info.BeginResponseDeliveryWatch()
+		}
+	}
 	defer service.CloseResponseBodyGracefully(resp)
 
 	model := info.UpstreamModelName
@@ -123,6 +134,23 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var streamFunctionCallNames []string
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if guardChat {
+			var frame dto.ChatCompletionsStreamResponse
+			if common.UnmarshalJsonStr(data, &frame) != nil {
+				gate.fail(info, sr, data)
+				return
+			}
+			if !gate.accept(c, info, sr, data) {
+				return
+			}
+			secondLastStreamData, lastStreamData = lastStreamData, data
+			recordStreamChoices(info, frame, seenStreamToolCalls, &streamFunctionCallNames)
+			info.ObserveResponseModel(frame.Model)
+			if err := ProcessStreamResponse(frame, &responseTextBuilder, &toolCount); err != nil {
+				sr.Stop(err)
+			}
+			return
+		}
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
@@ -144,12 +172,33 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	})
 
 	info.StreamStatus.RequireTerminal()
+	interrupted := false
+	if guardChat {
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+		outcome := info.StreamStatus.OutcomeSnapshot()
+		interrupted = outcome.Response != relaycommon.ResponseOutcomeCompleted || outcome.HasErrors || !info.StreamStatus.IsNormalEnd() || !c.Writer.Written()
+		if interrupted && !c.Writer.Written() {
+			if gate.failure == nil {
+				gate.failure = service.GatewayProviderFailure(http.StatusOK, "")
+				if !outcome.EndCanceled && !outcome.DownstreamWriteFailed {
+					info.StreamStatus.MarkFailed("upstream_stream_interrupted", "server_error", http.StatusBadGateway)
+				}
+			}
+			return nil, gate.failure
+		}
+		if interrupted && !outcome.EndCanceled && !outcome.DownstreamWriteFailed && c.Request.Context().Err() == nil {
+			info.StreamStatus.MarkFailed("upstream_stream_interrupted", "server_error", http.StatusBadGateway)
+			helper.GatewayInterruption(c, false)
+		}
+	}
 
 	// 处理最后的响应
 	shouldSendLastResp := true
 	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
 		&containStreamUsage, info, &shouldSendLastResp); err != nil {
-		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
+		if !guardChat {
+			logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
+		}
 	}
 
 	// 部分兼容网关把完整的累计usage附在倒数第二个事件上，随后发送一个空的最后事件。
@@ -176,7 +225,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
+		if shouldSendLastResp && !guardChat {
 			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		}
 	}
@@ -195,7 +244,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if !interrupted {
+		HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	}
 
 	return usage, nil
 }
@@ -207,6 +258,10 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 		return
 	}
+	recordStreamChoices(info, streamResponse, seen, names)
+}
+
+func recordStreamChoices(info *relaycommon.RelayInfo, streamResponse dto.ChatCompletionsStreamResponse, seen map[string]struct{}, names *[]string) {
 	for _, choice := range streamResponse.Choices {
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			if *choice.FinishReason == constant.FinishReasonContentFilter {
@@ -256,11 +311,17 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	defer service.CloseResponseBodyGracefully(resp)
 
 	var simpleResponse dto.OpenAITextResponse
+	guardChat := service.FixedGateway() && info.RelayFormat == types.RelayFormatOpenAI
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if guardChat {
+			return nil, service.GatewayProviderFailure(http.StatusOK, "")
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	logger.LogDebug(c, "upstream response body: %s", responseBody)
+	if !guardChat {
+		logger.LogDebug(c, "upstream response body: %s", responseBody)
+	}
 	// Unmarshal to simpleResponse
 	if info.ChannelType == constant.ChannelTypeOpenRouter && info.ChannelOtherSettings.IsOpenRouterEnterprise() {
 		// 尝试解析为 openrouter enterprise
@@ -278,6 +339,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	err = common.Unmarshal(responseBody, &simpleResponse)
+	if guardChat && (err != nil || !gatewayValidChat(gjson.ParseBytes(responseBody))) {
+		return nil, service.GatewayProviderFailure(http.StatusOK, string(responseBody))
+	}
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}

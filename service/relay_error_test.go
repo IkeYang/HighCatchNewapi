@@ -957,3 +957,63 @@ func TestStorageQuotaRetryGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestFixedProviderFaults(t *testing.T) {
+	t.Setenv("HC_V7_REQUIRE_ACTIVE", "true")
+	for _, tc := range []struct {
+		status int
+		body   string
+		retry  bool
+	}{
+		{503, "private-marker", true},
+		{500, "", true},
+		{502, `{"error":{"message":"invalid prompt: your prompt was flagged for violating our usage policy private-marker"}}`, false},
+		{502, `{"error":{"type":"server_error","code":"content_blocked","message":"private-marker"}}`, false},
+		{503, `{"error":{"message":"The encrypted content could not be verified private-marker"}}`, false},
+		{403, `{"error":{"type":"permission_error","message":"Request blocked by content safety policy private-marker"}}`, false},
+		{403, `{"error":{"type":"permission_error","message":"提示词安全拒绝 private-marker"}}`, false},
+		{403, `{"error":{"code":"group_disabled","message":"private-marker"}}`, true},
+		{404, `{"error":{"type":"invalid_request_error","code":"model_not_found","message":"private-marker"}}`, true},
+		{400, `{"error":{"type":"invalid_request_error","code":"model_not_found","message":"Content policy violation private-marker"}}`, false},
+		{400, `{"error":{"type":"invalid_request_error","message":"private-marker"}}`, false},
+		{413, `{"message":"private-marker"}`, false},
+		{451, `{"error":{"type":"permission_error","message":"private-marker"}}`, false},
+		{429, `{"error":"too many requests private-marker"}`, true},
+		{502, "请求被内容安全规则拦截 private-marker", false},
+		{502, `{"detail":"context length exceeded private-marker"}`, false},
+		{502, `{"error":{"type":"invalid_request_error","code":"token_expired","message":"private-marker"}}`, true},
+		{403, `{"error":{"type":"permission_error","message":"Content violates usage guidelines private-marker"}}`, false},
+		{502, `{"error":{"type":"server_error","message":"上游内容安全审查未通过 private-marker"}}`, false},
+		{502, `{"error":{"code":"content_blocked","message":"private-marker"},"response":{"error":{"code":"server_error"}}}`, false},
+		{502, `{"error":{"message":"No tool output found for this call private-marker"}}`, false},
+		{502, `{"error":{"code":"unsupported_parameter","message":"private-marker"}}`, false},
+		{500, `{"error":"please do not automatically retry the same request private-marker"}`, false},
+		{502, `{"error":"previous_response_id requires the original account private-marker"}`, false},
+		{502, `{"error":"the encrypted state owner is currently unavailable private-marker"}`, false},
+		{502, `{"error":"user input is invalid private-marker"}`, false},
+		{422, `{"error":{"type":"api_error","message":"No provider within your price limit can serve this model now private-marker"}}`, true},
+		{422, `{"error":{"type":"api_error","message":"No provider within your price limit can serve this model now: content policy violation private-marker"}}`, false},
+		{400, `{"error":{"type":"upstream_error","message":"Upstream service temporarily unavailable. Please retry later."}}`, true},
+		{400, `{"error":{"type":"upstream_error","message":"Upstream service temporarily unavailable. Please retry later. Invalid parameter."}}`, false},
+		{400, `{"error":{"type":"server_error","message":"upstream request failed"}}`, false},
+		{502, `{"error":{"code":"model_not_found","type":"invalid_request_error","message":"private-marker"}}`, true},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("{}"))
+			c.Set(schedulerRequestContextKey, &schedulerRequestState{enabled: true, supported: true, replayable: true})
+			err := RelayErrorHandler(c.Request.Context(), &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}, false)
+			require.NotNil(t, err)
+			assert.NotContains(t, err.Error(), "private-marker")
+			assert.NotContains(t, err.ToOpenAIError().Message, "private-marker")
+			if tc.retry {
+				assert.Equal(t, http.StatusBadGateway, RelayClientStatus(err))
+			}
+			assert.Equal(t, http.StatusUnauthorized, RelayClientStatus(types.NewOpenAIError(errors.New("local authentication"), "local_auth", http.StatusUnauthorized)))
+			assert.Equal(t, tc.retry, DecideRelayRetry(c, err, 1).Action == "retry")
+			assert.Equal(t, "stop", DecideRelayRetry(c, err, 0).Action)
+			schedulerRequest(c).retryUnsafeObserved = true
+			assert.Equal(t, "stop", DecideRelayRetry(c, err, 1).Action)
+		})
+	}
+}

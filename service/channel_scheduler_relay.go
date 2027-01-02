@@ -324,7 +324,8 @@ func StartScheduledFirstEventWatch(c *gin.Context, info *relaycommon.RelayInfo) 
 	}
 	// Buffer preparation events even when the request cannot be replayed.
 	// This avoids turning a pre-output failure into an already committed SSE.
-	guardDelivery := c.Request.URL.Path == "/v1/responses"
+	guardChat := FixedGateway() && c.Request.URL.Path == "/v1/chat/completions"
+	guardDelivery := c.Request.URL.Path == "/v1/responses" || guardChat
 	if guardDelivery {
 		info.BeginResponseDeliveryWatch()
 		state := schedulerRequest(c)
@@ -333,8 +334,10 @@ func StartScheduledFirstEventWatch(c *gin.Context, info *relaycommon.RelayInfo) 
 		// Every native Responses attempt receives the complete initial guard,
 		// including healthy channels and newly created sessions. Buffer storage
 		// may spill to disk but never shortens this delivery window.
-		c.Set(SchedulerDeliveryBufferContextKey, time.Second)
-		prepareScheduledCompletionGuard(c)
+		if !guardChat {
+			c.Set(SchedulerDeliveryBufferContextKey, time.Second)
+			prepareScheduledCompletionGuard(c)
+		}
 	}
 	if lossyPrivateRequest(c) == nil && (!ScheduledRequestReplayable(c) || RequestPolicy(c).SessionMode == "strict" || ShouldSkipRetryAfterChannelAffinityFailure(c) || GetChannelConstraints(c).SuppressesRetry()) {
 		return passthrough

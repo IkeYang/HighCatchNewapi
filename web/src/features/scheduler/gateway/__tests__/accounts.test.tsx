@@ -924,7 +924,7 @@ it('distinguishes a live supplier quote from an expired monitoring price', async
   expect(screen.queryByText(/0\.081×/)).not.toBeInTheDocument()
 })
 
-it('distinguishes a zero SUB fallback, an unused reference and missing membership from V7 traffic', () => {
+it('distinguishes a historical zero, an unused reference and a missing account from V7 traffic', () => {
   const { props, refresh, button } = accounts()
   const row = props.rows[0]
   if (!row.lane) throw new Error('missing lane')
@@ -956,10 +956,57 @@ it('distinguishes a zero SUB fallback, an unused reference and missing membershi
   row.lane.sub_cache = undefined
   row.lane.sub_cache_status = 'unavailable'
   refresh()
-  expect(cells.getByText('Not active in SUB group')).toBeVisible()
+  expect(cells.getByText('SUB account unavailable')).toBeVisible()
   row.lane.sub_cache_status = 'empty'
   refresh()
   expect(cells.getByText('No matching usage')).toBeVisible()
+})
+
+it('shows the site-wide scheduling input alongside the group sample, including a zero', async () => {
+  const { props, refresh, button } = accounts()
+  const row = props.rows[0]
+  if (!row.lane) throw new Error('missing lane')
+  row.lane.cache_source = 'sub_account_all_groups_60m'
+  row.lane.sub_cache = {
+    scope: 'all_groups',
+    model_count: 1,
+    cache_pct: 88.653875,
+    requests: 108,
+    cached: 13748606,
+    input: 15508184,
+    as_of: 1798859706,
+    latest: 1798859620,
+    valid_until: 1798860606,
+    group_hour: {
+      model_count: 1,
+      cache_pct: 26.18035,
+      requests: 4,
+      input: 74300,
+      cached: 19452,
+      latest: 1798859577,
+    },
+  }
+  refresh()
+  const tr = button(/^#17/).closest('tr')
+  if (!tr) throw new Error('missing row')
+  const cell = within(tr).getByText('Used in plan').closest('td')
+  expect(cell).toHaveTextContent('88.65%')
+  expect(cell).toHaveTextContent(/This group.*26.18%.*4/)
+  row.lane.sub_cache.group_hour = undefined
+  refresh()
+  expect(cell).toHaveTextContent(/This group.*—/)
+  row.lane.sub_cache.group_hour = {
+    model_count: 1,
+    cache_pct: 0,
+    requests: 1,
+    cached: 0,
+    input: 10,
+    latest: 1798859577,
+  }
+  refresh()
+  expect(cell).toHaveTextContent(/This group.*0(?:\.0+)?%/)
+  await userEvent.setup().click(button(/^#17/))
+  expect(screen.getAllByText(/All groups/).length).toBeGreaterThan(0)
 })
 
 it('queues a single cache-only pull, respects cooldown and saves the shared SUB schedule', async () => {

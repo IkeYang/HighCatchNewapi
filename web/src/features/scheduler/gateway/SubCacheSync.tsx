@@ -165,7 +165,7 @@ export function SubCacheSync(props: { userId: number; id: PoolId }) {
           <span>
             R / F / K ·{' '}
             {t(
-              'Rolling 60 min · All models per account, weighted by input tokens'
+              'Rolling 60 min · All groups and models per account, weighted by input tokens'
             )}
           </span>
           {fetching && <span>{t('Fetching...')}</span>}
@@ -191,7 +191,7 @@ export function SubCacheSync(props: { userId: number; id: PoolId }) {
           )}
           {data.unavailable > 0 && (
             <span>
-              {t('Not active in SUB group')} {number(data.unavailable)}
+              {t('SUB account unavailable')} {number(data.unavailable)}
             </span>
           )}
           {data.changed > 0 && (

@@ -416,9 +416,10 @@ func (o *operatingInputs) apply(l *pools.Lane, policy pools.Policy, rateMode boo
 		if ref != nil && ref.AsOf <= at && at < ref.Until && l.SubCacheStatus == "empty" {
 			l.SubCacheStatus = "matched"
 			l.SubCache = ref
-			if l.Cache == nil {
-				l.Cache, l.CacheSource, l.CacheUntil = &ref.Percent, pools.SubCacheSource, ref.Until
-			}
+			// The authorized site-wide hour is the automatic planning value.
+			// Local observations stay in V7 reporting and are the fallback
+			// when this account has no fresh verified reference.
+			l.Cache, l.CacheSource, l.CacheUntil = &ref.Percent, pools.SubSiteCacheSource, ref.Until
 		}
 	}
 	if l.Cache == nil && o.group.ReceivedMS == 0 && o.group.AsOf+900 > at {

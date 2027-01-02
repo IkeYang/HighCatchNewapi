@@ -73,6 +73,7 @@ export function InputTable(props: Props) {
     quality_events: t('Quality API'),
     sub: t('SUB usage'),
     sub_hourly_account_average: t('SUB one-hour account average'),
+    sub_account_all_groups_60m: t('SUB cache · All groups · 1h'),
     observed: t('Measured in V7'),
     verified_rate: t('Verified rate'),
     approved_fallback: t('Confirmed fallback'),
@@ -205,9 +206,18 @@ export function InputTable(props: Props) {
           {editor(row, 'cache_pct')}
           {row.sub_cache && (
             <span className='text-muted-foreground text-xs tabular-nums'>
-              {t('SUB cache · All models · 1h')} {pct(row.sub_cache.cache_pct)}{' '}
-              · {t('Models')} {number(row.sub_cache.model_count)} ·{' '}
-              {t('Requests')} {number(row.sub_cache.requests)}
+              {row.sub_cache.scope === 'all_groups'
+                ? t('SUB cache · All groups · 1h')
+                : t('SUB group cache (historical)')}{' '}
+              {pct(row.sub_cache.cache_pct)} · {t('Models')}{' '}
+              {number(row.sub_cache.model_count)} · {t('Requests')}{' '}
+              {number(row.sub_cache.requests)}
+              {row.sub_cache.scope === 'all_groups' && (
+                <span className='block'>
+                  {t('This group')} {pct(row.sub_cache.group_hour?.cache_pct)} ·{' '}
+                  {t('Requests')} {number(row.sub_cache.group_hour?.requests)}
+                </span>
+              )}
             </span>
           )}
         </>

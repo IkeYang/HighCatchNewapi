@@ -10,13 +10,10 @@ import (
 	"time"
 )
 
-// CacheReference is a frozen account's rolling hour across all SUB models in
-// its group. Different V7 models refer to the same observation for planning.
-// It never counts as a delivery, a provider invoice or a V7 cache measurement.
-type CacheReference struct {
+// CacheHour is a token-weighted observation. Neither it nor the group
+// comparison is V7 traffic, a supplier invoice or a delivery measurement.
+type CacheHour struct {
 	Models   int     `json:"model_count,omitempty"`
-	AsOf     int64   `json:"as_of"`
-	Until    int64   `json:"valid_until"`
 	Latest   int64   `json:"latest"`
 	Requests int64   `json:"requests"`
 	Input    int64   `json:"input"`
@@ -24,7 +21,18 @@ type CacheReference struct {
 	Percent  float64 `json:"cache_pct"`
 }
 
+// Missing Scope identifies a historical group-only or model-specific plan.
+// The optional group sample cannot be substituted for the site-wide input.
+type CacheReference struct {
+	CacheHour
+	Scope string     `json:"scope,omitempty"`
+	Group *CacheHour `json:"group_hour,omitempty"`
+	AsOf  int64      `json:"as_of"`
+	Until int64      `json:"valid_until"`
+}
+
 const SubCacheSource = "sub_hourly_account_average"
+const SubSiteCacheSource = "sub_account_all_groups_60m"
 
 // Lane is evidence for one credential and actual model. Missing financial and
 // performance evidence is represented by nil, never by a fabricated zero.

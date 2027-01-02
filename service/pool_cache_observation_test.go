@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	scheduler "github.com/QuantumNous/new-api/pkg/channel_scheduler"
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -148,11 +149,11 @@ func TestV7CacheSocketAndSnapshot(t *testing.T) {
 		defer c.Close()
 		packet, _ := io.ReadAll(c)
 		received <- string(packet)
-		_, _ = io.WriteString(c, `{"schema":2,"as_of":1798821443,"scope":2,"verified":1,"unavailable":1,"changed":0,"links":[{"pool":"F","channel_id":7,"revision":"one","state":"verified"},{"pool":"R","channel_id":7,"revision":"one","state":"unavailable"}],"rows":[{"pool":"F","channel_id":7,"revision":"one","model_count":2,"input":100,"cached":0,"requests":2,"latest":1798821343}]}`)
+		_, _ = io.WriteString(c, `{"schema":3,"as_of":1798821443,"scope":2,"verified":1,"unavailable":1,"changed":0,"links":[{"pool":"F","channel_id":7,"revision":"one","state":"verified"},{"pool":"R","channel_id":7,"revision":"one","state":"unavailable"}],"rows":[{"pool":"F","channel_id":7,"revision":"one","model_count":2,"input":100,"cached":0,"requests":2,"latest":1798821343}]}`)
 	}()
 	b, failure := readSubCacheSocket(t.Context(), path)
 	require.Empty(t, failure)
-	assert.Equal(t, "cache-v2\n", <-received)
+	assert.Equal(t, "cache-v3\n", <-received)
 	require.True(t, b.valid())
 	raw := b.Rows[0]
 	b.Rows = append(b.Rows, raw)
@@ -168,6 +169,21 @@ func TestV7CacheSocketAndSnapshot(t *testing.T) {
 	b.Rows[0].Models = 0
 	assert.False(t, b.valid(), "missing contributing models")
 	b.Rows[0] = raw
+	b.Rows[0].Group = &subCacheHour{Models: 1, Input: 100, Cached: common.GetPointer(int64(1)), Requests: 1, Latest: raw.Latest}
+	assert.False(t, b.valid(), "group hits cannot exceed site hits")
+	b.Rows[0].Group = nil
+	b.Links[1].State = "verified"
+	b.Verified, b.Unavailable = 2, 0
+	assert.False(t, b.valid(), "site totals cannot be missing on a second verified link")
+	twin := raw
+	twin.Pool = "R"
+	b.Rows = append(b.Rows, twin)
+	require.True(t, b.valid())
+	b.Rows[1].Input++
+	assert.False(t, b.valid(), "conflicting site totals for the same account")
+	b.Rows[1] = twin
+	b.Schema = 2
+	assert.False(t, b.valid(), "group-only snapshots are not site totals")
 	b.Schema = 1
 	assert.False(t, b.valid(), "old model batches must not become account averages")
 }
@@ -191,9 +207,10 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	r.subCache.read = func(context.Context) (subCacheBatch, string) {
 		calls++
 		stamp := r.now().Unix()
-		return subCacheBatch{Schema: 2, Scope: 3, Verified: 3, AsOf: stamp, Links: []subCacheLink{{"F", 1, "a", "verified"}, {"R", 1, "a", "verified"}, {"K", 1, "a", "verified"}}, Rows: []subCacheRow{
-			{Pool: "R", Channel: 1, Revision: "a", Models: 1, Input: 100, Cached: common.GetPointer(int64(0)), Requests: 1, Latest: stamp},
-			{Pool: "F", Channel: 1, Revision: "a", Models: 2, Input: 200, Cached: common.GetPointer(int64(178)), Requests: 5, Latest: stamp},
+		return subCacheBatch{Schema: 3, Scope: 3, Verified: 3, AsOf: stamp, Links: []subCacheLink{{"F", 1, "a", "verified"}, {"R", 1, "a", "verified"}, {"K", 1, "a", "verified"}}, Rows: []subCacheRow{
+			{Pool: "R", Channel: 1, Revision: "a", Group: &subCacheHour{Models: 1, Input: 10, Cached: common.GetPointer(int64(0)), Requests: 1, Latest: stamp}, subCacheHour: subCacheHour{Models: 2, Input: 200, Cached: common.GetPointer(int64(178)), Requests: 5, Latest: stamp}},
+			{Pool: "F", Channel: 1, Revision: "a", subCacheHour: subCacheHour{Models: 2, Input: 200, Cached: common.GetPointer(int64(178)), Requests: 5, Latest: stamp}},
+			{Pool: "K", Channel: 1, Revision: "a", subCacheHour: subCacheHour{Models: 2, Input: 200, Cached: common.GetPointer(int64(178)), Requests: 5, Latest: stamp}},
 		}}, failure
 	}
 	write := func(action, key, raw string) (any, error) {
@@ -215,7 +232,7 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	require.NoError(t, r.syncSubCache(ctx))
 	require.NoError(t, r.syncSubCache(ctx))
 	assert.Equal(t, 1, calls)
-	assert.Equal(t, 2, status()["samples"])
+	assert.Equal(t, 3, status()["samples"])
 	assert.Nil(t, status()["rows"])
 	lane := func(group, model, rev string, at time.Time, measured, manual *float64) pools.Lane {
 		t.Helper()
@@ -231,16 +248,23 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	ref := lane("F", name, "a", now, nil, nil)
 	require.NotNil(t, ref.SubCache)
 	assert.Equal(t, "matched", ref.SubCacheStatus)
-	assert.Equal(t, "empty", lane("K", name, "a", now, nil, nil).SubCacheStatus)
+	assert.Equal(t, "matched", lane("K", name, "a", now, nil, nil).SubCacheStatus)
 	assert.Equal(t, "changed", lane("F", name, "b", now, nil, nil).SubCacheStatus)
 	assert.Equal(t, "matched", lane("F", "gpt-6.3-astra", "a", now, nil, nil).SubCacheStatus)
 	assert.Equal(t, 2, ref.SubCache.Models)
-	assert.Equal(t, pools.SubCacheSource, ref.CacheSource)
+	assert.Equal(t, pools.SubSiteCacheSource, ref.CacheSource)
+	assert.Equal(t, "all_groups", ref.SubCache.Scope)
+	assert.Nil(t, ref.SubCache.Group)
+	rapid := lane("R", name, "a", now, nil, nil)
+	require.NotNil(t, rapid.SubCache)
+	require.NotNil(t, rapid.SubCache.Group)
+	assert.Equal(t, 0., rapid.SubCache.Group.Percent)
+	assert.Equal(t, ref.SubCache.CacheHour, rapid.SubCache.CacheHour)
 	assert.Equal(t, common.GetPointer(89.0), ref.Cache)
 	assert.EqualValues(t, 5, ref.SubCache.Requests)
 	assert.Zero(t, ref.TechnicalN)
-	assert.Equal(t, common.GetPointer(0.0), lane("R", name, "a", now, nil, nil).Cache)
-	assert.Nil(t, lane("K", name, "a", now, nil, nil).Cache)
+	assert.Equal(t, ref.Cache, lane("R", name, "a", now, nil, nil).Cache)
+	assert.Equal(t, ref.Cache, lane("K", name, "a", now, nil, nil).Cache)
 	assert.Nil(t, lane("F", name, "b", now, nil, nil).Cache)
 	assert.Equal(t, ref.SubCache, lane("F", "gpt-6.3-astra", "a", now, nil, nil).SubCache, "one account value for every model")
 	assert.Equal(t, ref.Cache, lane("F", "gpt-6.3-astra", "a", now, nil, nil).Cache)
@@ -248,8 +272,11 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	assert.Nil(t, lane("F", name, "a", now.Add(-time.Millisecond), nil, nil).Cache)
 	assert.Nil(t, lane("F", name, "a", now.Add(15*time.Minute), nil, nil).Cache)
 	actual := lane("F", name, "a", now, common.GetPointer(0.0), nil)
-	assert.Equal(t, "observed", actual.CacheSource)
-	assert.Equal(t, common.GetPointer(0.0), actual.Cache)
+	assert.Equal(t, ref.CacheSource, actual.CacheSource)
+	assert.Equal(t, ref.Cache, actual.Cache)
+	expired := lane("F", name, "a", now.Add(15*time.Minute), common.GetPointer(0.0), nil)
+	assert.Equal(t, "observed", expired.CacheSource)
+	assert.Equal(t, common.GetPointer(0.0), expired.Cache)
 	assert.NotNil(t, actual.SubCache)
 	manual := lane("F", name, "a", now, actual.Cache, common.GetPointer(40.0))
 	assert.Equal(t, "manual", manual.CacheSource)
@@ -302,6 +329,29 @@ func testSubCacheMatrix(t *testing.T, r *poolRuntime) {
 	assert.Equal(t, false, status()["manual"])
 	assert.Equal(t, now.Unix(), status()["as_of"])
 	assert.Equal(t, first.Unix(), ref.SubCache.AsOf, "an earlier plan must stay frozen")
+
+	// Simulate a rollback, a non-default operator setting on the old release,
+	// then a forward upgrade. Leave the old fact byte-for-byte restorable.
+	old.Batch.Schema, old.Version, old.Enabled, old.Interval = 2, 4, false, 7
+	legacyDoc, legacyErr := poolDocument(old)
+	require.NoError(t, legacyErr)
+	legacy := model.PoolFact{FactID: poolHash(legacySubCacheFact), Kind: legacySubCacheFact, Revision: old.Version, Stamp: now.Unix(), Document: legacyDoc}
+	require.NoError(t, r.db.Save(&legacy).Error)
+	loaded, readErr := readSubCacheState(r.db)
+	require.NoError(t, readErr)
+	assert.EqualValues(t, 4, loaded.Version)
+	assert.False(t, loaded.Enabled)
+	assert.Equal(t, 7, loaded.Interval)
+	assert.Zero(t, loaded.Batch)
+	assert.Zero(t, loaded.Attempt)
+	loaded.Batch, loaded.ReceivedMS, loaded.Attempt = subCacheBatch{}, 0, now.Unix()
+	require.NoError(t, loaded.save(r.db, now.Unix()))
+	current, readErr := readSubCacheState(r.db)
+	require.NoError(t, readErr)
+	assert.Equal(t, loaded, current, "new read takes priority when both revisions match")
+	var prior model.PoolFact
+	require.NoError(t, r.db.Where("fact_id = ?", legacy.FactID).First(&prior).Error)
+	assert.Equal(t, legacyDoc, prior.Document)
 	r.requireActive = false
 	_, err = write(fetch, "other-mode", `{"base_version":3}`)
 	assert.ErrorContains(t, err, "sub_cache_unconfigured")

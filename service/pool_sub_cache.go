@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	subCachePath = "/run/hcv7cache/cache.sock"
-	subCacheFact = "sub_cache_sync"
-	subCacheTTL  = 900
+	subCachePath       = "/run/hcv7cache/cache.sock"
+	subCacheFact       = "sub_cache_site_60m"
+	legacySubCacheFact = "sub_cache_sync"
+	subCacheTTL        = 900
 )
 
 // The reader accepts one constant command. No account credentials, IDs, SQL,
@@ -36,6 +37,11 @@ type subCacheRow struct {
 	Pool     string `json:"pool"`
 	Channel  int    `json:"channel_id"`
 	Revision string `json:"revision"`
+	subCacheHour
+	Group *subCacheHour `json:"group_hour,omitempty"`
+}
+
+type subCacheHour struct {
 	Models   int    `json:"model_count"`
 	Requests int64  `json:"requests"`
 	Input    int64  `json:"input"`
@@ -99,7 +105,7 @@ func readSubCacheSocket(ctx context.Context, path string) (subCacheBatch, string
 	if conn.SetDeadline(time.Now().Add(8*time.Second)) != nil {
 		return empty, "unavailable"
 	}
-	if _, err = io.WriteString(conn, "cache-v2\n"); err != nil || conn.(*net.UnixConn).CloseWrite() != nil {
+	if _, err = io.WriteString(conn, "cache-v3\n"); err != nil || conn.(*net.UnixConn).CloseWrite() != nil {
 		return empty, "unavailable"
 	}
 	body, err := io.ReadAll(io.LimitReader(conn, 65537))
@@ -124,8 +130,19 @@ func readSubCacheSocket(ctx context.Context, path string) (subCacheBatch, string
 	return reply.subCacheBatch, ""
 }
 
+func (h subCacheHour) valid(at int64) bool {
+	return h.Models > 0 && int64(h.Models) <= h.Requests && h.Requests <= 1e7 &&
+		h.Input >= h.Requests && h.Input <= 1e15 && h.Cached != nil && *h.Cached >= 0 &&
+		*h.Cached <= h.Input && h.Latest >= at-3600 && h.Latest <= at
+}
+
+func (h subCacheHour) observation() pools.CacheHour {
+	return pools.CacheHour{Models: h.Models, Latest: h.Latest, Requests: h.Requests,
+		Input: h.Input, Cached: *h.Cached, Percent: *pct(*h.Cached, h.Input)}
+}
+
 func (b subCacheBatch) valid() bool {
-	if b.Schema != 2 || b.AsOf <= 0 || b.Scope < 1 || b.Scope > 96 || b.Verified < 0 || b.Verified > b.Scope ||
+	if b.Schema != 3 || b.AsOf <= 0 || b.Scope < 1 || b.Scope > 96 || b.Verified < 0 || b.Verified > b.Scope ||
 		b.Unavailable < 0 || b.Unavailable > b.Scope || b.Changed < 0 || b.Changed > b.Scope ||
 		len(b.Links) != b.Scope || b.Verified+b.Unavailable+b.Changed != b.Scope || b.Rows == nil || len(b.Rows) > b.Verified {
 		return false
@@ -153,28 +170,37 @@ func (b subCacheBatch) valid() bool {
 	if counts["verified"] != b.Verified || counts["unavailable"] != b.Unavailable || counts["changed"] != b.Changed {
 		return false
 	}
+	totals := make(map[int]pools.CacheHour)
 	for _, row := range b.Rows {
-		if !pools.ValidPool(row.Pool) || row.Channel <= 0 || !pools.ValidID(row.Revision) || len(row.Revision) > 40 ||
-			row.Models <= 0 || int64(row.Models) > row.Requests ||
-			row.Requests < 1 || row.Requests > 1e7 || row.Input < row.Requests || row.Input > 1e15 ||
-			row.Cached == nil || *row.Cached < 0 || *row.Cached > row.Input || row.Latest < b.AsOf-3600 || row.Latest > b.AsOf {
-			return false
-		}
 		k := key{row.Pool, row.Channel}
-		if accounts[k].State != "verified" || accounts[k].Revision != row.Revision {
+		if seen[k] || accounts[k].State != "verified" || accounts[k].Revision != row.Revision || !row.valid(b.AsOf) {
 			return false
 		}
-		if seen[k] {
+		if g := row.Group; g != nil && (!g.valid(b.AsOf) || g.Models > row.Models || g.Requests > row.Requests ||
+			g.Latest > row.Latest || *g.Cached > *row.Cached || g.Input-*g.Cached > row.Input-*row.Cached) {
 			return false
 		}
+		observation := row.observation()
+		if prior, exists := totals[row.Channel]; exists && prior != observation {
+			return false
+		}
+		totals[row.Channel] = observation
 		seen[k] = true
+	}
+	for k, link := range accounts {
+		if _, exists := totals[k.channel]; exists && link.State == "verified" && !seen[k] {
+			return false
+		}
 	}
 	return true
 }
 
 func readSubCacheState(db *gorm.DB) (subCacheState, error) {
 	var fact model.PoolFact
-	res := db.Where("fact_id = ? AND kind = ?", poolHash(subCacheFact), subCacheFact).Limit(1).Find(&fact)
+	// Leave the former reader's state intact for an independent rollback.
+	// A newer operator change during a rollback still takes precedence.
+	res := db.Where("fact_id IN ? AND kind IN ?", []string{poolHash(subCacheFact), poolHash(legacySubCacheFact)}, []string{subCacheFact, legacySubCacheFact}).
+		Order("revision DESC, kind ASC").Limit(1).Find(&fact)
 	if res.Error != nil || res.RowsAffected == 0 {
 		return subCacheState{Enabled: true, Interval: 5}, res.Error
 	}
@@ -183,9 +209,9 @@ func readSubCacheState(db *gorm.DB) (subCacheState, error) {
 		s.Interval < 1 || s.Interval > 10 || s.Version < 0 || s.Attempt < 0 {
 		return subCacheState{}, errors.New("invalid_cache_state")
 	}
-	if s.Batch.Schema == 1 {
-		// Keep the operator's schedule, but never reuse a model-specific
-		// batch as an account reference. Prior plans stay immutable.
+	if fact.Kind == legacySubCacheFact || s.Batch.Schema == 1 || s.Batch.Schema == 2 {
+		// Keep the operator's schedule and pending work. Never reinterpret a
+		// legacy group or model observation as an all-groups reference.
 		s.Batch, s.ReceivedMS, s.Attempt, s.Failure, s.Manual = subCacheBatch{}, 0, 0, "", false
 	}
 	if s.ReceivedMS != 0 && (!s.Batch.valid() || s.Batch.AsOf > s.ReceivedMS/1000 || s.Batch.AsOf < s.ReceivedMS/1000-30) ||
@@ -233,8 +259,12 @@ func (r *poolRuntime) publishSubCache(s subCacheState) {
 				continue
 			}
 			key := accountIdentity{row.Channel, row.Revision}
-			ref := &pools.CacheReference{AsOf: s.Batch.AsOf, Until: s.Batch.AsOf + subCacheTTL, Models: row.Models,
-				Latest: row.Latest, Requests: row.Requests, Input: row.Input, Cached: *row.Cached, Percent: *pct(*row.Cached, row.Input)}
+			ref := &pools.CacheReference{AsOf: s.Batch.AsOf, Until: s.Batch.AsOf + subCacheTTL,
+				Scope: "all_groups", CacheHour: row.observation()}
+			if row.Group != nil {
+				sample := row.Group.observation()
+				ref.Group = &sample
+			}
 			group.AccountCache[key] = accountMeasurement{CachePct: &ref.Percent, Models: ref.Models, Reference: ref}
 		}
 		next.Groups[id] = group
