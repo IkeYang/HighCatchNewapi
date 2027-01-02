@@ -22,6 +22,8 @@ import { useTranslation } from 'react-i18next'
 import type { StaticDataTableColumn } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
+import { cn } from '@/lib/utils'
 
 import { Block, Pager } from '../pools/Fields'
 import { QualityTable } from './QualityTable'
@@ -188,10 +190,20 @@ export function Rounds(props: Props) {
             ? t('No valid score')
             : `x ${decimal(l.adjusted.x)}`}
         </div>
-        <div>
+        <div
+          className={cn(
+            l.pelican === false &&
+              'font-medium text-rose-700 dark:text-rose-300'
+          )}
+        >
           {t('Pelican')} · {component(l.pelican)} · {clock(l.pelican_ms)}
         </div>
-        <div>
+        <div
+          className={cn(
+            l.fingerprint === false &&
+              'font-medium text-amber-800 dark:text-amber-300'
+          )}
+        >
           {t('Fingerprint')} · {component(l.fingerprint)} ·{' '}
           {clock(l.fingerprint_ms)}
         </div>
@@ -215,23 +227,70 @@ export function Rounds(props: Props) {
       </div>
     )
   }
-  function state(s: State) {
+  function state(s: State, candidate: boolean) {
     return (
-      <span className='space-y-1'>
-        <span className='block'>
+      <div className='min-w-0 space-y-1 text-xs wrap-anywhere whitespace-normal tabular-nums'>
+        <div className='flex flex-wrap items-baseline justify-between gap-x-2'>
+          <span className='text-muted-foreground'>{t('Target share')} p</span>
+          <strong
+            className={cn(
+              'text-sm',
+              candidate
+                ? 'text-teal-800 dark:text-teal-300'
+                : 'text-indigo-700 dark:text-indigo-300'
+            )}
+          >
+            {pct(s.p)}
+          </strong>
+        </div>
+        {s.p != null && (
+          <Progress
+            aria-label={
+              candidate ? t('Adjusted replay') : t('Current group replay')
+            }
+            className={
+              candidate
+                ? '[--primary:var(--color-teal-600)] dark:[--primary:var(--color-teal-400)]'
+                : '[--primary:var(--color-indigo-500)] dark:[--primary:var(--color-indigo-400)]'
+            }
+            value={s.p}
+          />
+        )}
+        <div
+          className={cn(
+            'pt-0.5 font-medium',
+            s.mode === 'stop' && 'text-rose-700 dark:text-rose-300'
+          )}
+        >
           {describe(s.mode)} · {describe(s.why)}
-        </span>
-        <span className='block'>
+        </div>
+        <div>
           S {decimal(s.s)} · C {pct(s.c)} · h {pct(s.h)}
-        </span>
-        <span className='block'>
+        </div>
+        <div>
+          w {decimal(s.w)} · {t('Feasible share')} {pct(s.feasible)}
+        </div>
+        <div className='text-muted-foreground'>
           {t('Fast / severe / perfect')} · {number(s.fast)} / {number(s.bad)} /{' '}
           {number(s.good)}
-        </span>
-        <span className='block'>
-          w {decimal(s.w)} · p {pct(s.p)} · {t('Feasible share')}{' '}
-          {pct(s.feasible)}
-        </span>
+        </div>
+      </div>
+    )
+  }
+  function change(lane: Lane) {
+    const value = delta(lane)
+    if (value == null || value === 0) return decimal(value)
+    return (
+      <span
+        className={cn(
+          'font-semibold tabular-nums',
+          value > 0
+            ? 'text-teal-800 dark:text-teal-300'
+            : 'text-amber-800 dark:text-amber-300'
+        )}
+      >
+        {value > 0 && '+'}
+        {decimal(value)}
       </span>
     )
   }
@@ -240,8 +299,8 @@ export function Rounds(props: Props) {
       id: 'account',
       header: t('Account and actual model'),
       cell: (l) => (
-        <div className='max-w-64 break-words whitespace-normal'>
-          {names.get(l.id) ?? l.id}
+        <div className='max-w-64 space-y-1 wrap-anywhere whitespace-normal tabular-nums'>
+          <strong className='font-semibold'>{names.get(l.id) ?? l.id}</strong>
           {evidence(l)}
         </div>
       ),
@@ -250,7 +309,7 @@ export function Rounds(props: Props) {
       id: 'actual',
       header: t('Historical actual'),
       cell: (l) => (
-        <div className='quality-history-share'>
+        <div className='quality-history-share space-y-1 text-xs tabular-nums'>
           <div>
             b {pct(l.base)}{' '}
             {l.candidate_base != null && l.base !== l.candidate_base && (
@@ -277,14 +336,14 @@ export function Rounds(props: Props) {
     {
       id: 'current',
       header: t('Current group replay'),
-      cell: (l) => state(l.current),
+      cell: (l) => state(l.current, false),
     },
     {
       id: 'adjusted',
       header: t('Adjusted replay'),
-      cell: (l) => state(l.adjusted),
+      cell: (l) => state(l.adjusted, true),
     },
-    { id: 'delta', header: t('Change (pp)'), cell: (l) => decimal(delta(l)) },
+    { id: 'delta', header: t('Change (pp)'), cell: change },
   ]
   const items = props.rows
     .slice(page * size, page * size + size)
@@ -296,6 +355,7 @@ export function Rounds(props: Props) {
     })
   return (
     <Block
+      className='rounded-2xl shadow-xs'
       title={`${t('Round details')} · ${clock(current.at)}`}
       description={t(
         'Filtering highlights an account. The denominator always includes the whole request model pool.'
@@ -337,17 +397,17 @@ export function Rounds(props: Props) {
         getRowKey={(lane) => lane.id}
         getRowClassName={(l) =>
           l.id === (props.focus || props.highlighted)
-            ? 'bg-primary/5'
+            ? 'bg-teal-600/5'
             : undefined
         }
       />
-      <div className='relative max-h-96 overflow-y-auto' ref={ref}>
+      <div className='relative max-h-96 overflow-y-auto tabular-nums' ref={ref}>
         <QualityTable
           layout='ledger'
           data={items}
           getRowKey={({ index, l }) => `${index}-${l.id}`}
           getRowClassName={({ index }) =>
-            index === props.selected ? 'bg-muted' : undefined
+            index === props.selected ? 'bg-teal-600/10' : undefined
           }
           columns={[
             {
@@ -380,12 +440,24 @@ export function Rounds(props: Props) {
             },
             {
               id: 'x',
-              header: 'x',
+              header: <span title={t('Raw score')}>x</span>,
               cell: ({ l }) => (l.observed ? decimal(l.adjusted.x) : '—'),
             },
-            { id: 's', header: 'S', cell: ({ l }) => decimal(l.adjusted.s) },
-            { id: 'c', header: 'C', cell: ({ l }) => pct(l.adjusted.c) },
-            { id: 'h', header: 'h', cell: ({ l }) => pct(l.adjusted.h) },
+            {
+              id: 's',
+              header: <span title={t('Smoothed score')}>S</span>,
+              cell: ({ l }) => decimal(l.adjusted.s),
+            },
+            {
+              id: 'c',
+              header: <span title={t('Curve weight')}>C</span>,
+              cell: ({ l }) => pct(l.adjusted.c),
+            },
+            {
+              id: 'h',
+              header: <span title={t('Final weight')}>h</span>,
+              cell: ({ l }) => pct(l.adjusted.h),
+            },
             {
               id: 'actual',
               header: t('Historical actual'),
@@ -399,12 +471,13 @@ export function Rounds(props: Props) {
             {
               id: 'adjusted',
               header: t('Adjusted replay'),
+              cellClassName: 'font-semibold text-teal-800 dark:text-teal-300',
               cell: ({ l }) => pct(l.adjusted.p),
             },
             {
               id: 'delta',
               header: t('Change (pp)'),
-              cell: ({ l }) => decimal(delta(l)),
+              cell: ({ l }) => change(l),
             },
             {
               id: 'reason',

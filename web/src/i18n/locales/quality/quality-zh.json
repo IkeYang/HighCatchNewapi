@@ -10,7 +10,7 @@
     "Alert status unknown": "当时告警状态未知",
     "Alert still open": "告警未解除",
     "All accounts": "全部账号",
-    "All monitored channels": "监测线路总数",
+    "All monitored channels": "全部监测线路",
     "All paused. Rescue only.": "全部暂停，仅可保底。",
     "All upstreams": "全部上游",
     "Applied in the current plan": "当前计划已应用",
@@ -474,6 +474,18 @@
     "Account groups with usage": "条账号分组关系有用量",
     "SUB cache by model (historical)": "主站分模型缓存（历史）",
     "SUB cache · All models · 1h": "主站缓存 · 全模型 1 小时",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 提供共享只读快照。缓存优先采用手动设置，其次为 V7 实测，缺失时采用主站同一账号过去 60 分钟的全模型加权平均值。"
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 提供共享只读快照。缓存优先采用手动设置，其次为 V7 实测，缺失时采用主站同一账号过去 60 分钟的全模型加权平均值。",
+    "Dispatch latency by event on this page": "本页派发延迟",
+    "Flagged events": "异常事件",
+    "Mean valid score": "有效智力均分",
+    "Scored accounts": "有效评分账号",
+    "Largest target share": "最高目标份额",
+    "All metrics": "全部指标",
+    "Latest plan": "最近一份计划",
+    "Long-term intelligence": "长期智力",
+    "Score distribution": "评分分布",
+    "Partial score": "中间分",
+    "Zero score": "零分",
+    "Unavailable scores": "暂无有效分"
   }
 }

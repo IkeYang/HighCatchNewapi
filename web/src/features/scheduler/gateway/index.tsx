@@ -18,6 +18,23 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import {
+  Activity,
+  ArrowUpRight,
+  Boxes,
+  BrainCircuit,
+  ChartNoAxesCombined,
+  CheckCircle2,
+  Clock3,
+  Database,
+  History,
+  Inbox,
+  Layers3,
+  RefreshCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Users,
+} from 'lucide-react'
 import { lazy, Suspense, useState, useEffect, useContext } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,6 +45,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getServerErrorMessage } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 
 import { read } from '../pools/api'
 import { Pick } from '../pools/Fields'
@@ -55,7 +73,17 @@ const Quality = lazy(() => import('./Research'))
 const Strategy = lazy(() => import('./Strategy'))
 const Dispatch = lazy(() => import('./Dispatch'))
 
-function Content(props: View) {
+const tabIcons = {
+  accounts: Users,
+  allocation: SlidersHorizontal,
+  inputs: Database,
+  monitor: Activity,
+  quality: BrainCircuit,
+  replay: History,
+  records: ChartNoAxesCombined,
+}
+
+function Content(props: View & { now: number }) {
   switch (props.tab) {
     case 'allocation':
       return <Strategy {...props} />
@@ -313,37 +341,47 @@ export default function GatewayDesk(props: Props) {
     <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>
         <span className='flex flex-wrap items-center gap-2'>
-          <Badge>{props.id}</Badge>
-          {titles[props.id]}
-          <span className='text-muted-foreground text-sm font-normal'>
+          <span className='grid size-9 shrink-0 place-items-center rounded-xl bg-teal-700 text-lg font-bold text-white dark:bg-teal-300 dark:text-teal-950'>
+            {props.id}
+          </span>
+          <span className='text-xl'>{titles[props.id]}</span>
+          <span className='text-muted-foreground min-w-0 truncate text-sm font-normal'>
             {props.group.binding?.hc_group}
           </span>
         </span>
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
-        {poolIds.map((id) => (
-          <Button
-            key={id}
-            variant={id === props.id ? 'default' : 'outline'}
-            size='sm'
-            render={
-              <Link
-                to='/pools/$pool'
-                params={{ pool: id }}
-                search={{ tab: props.tab, model: name }}
-              />
-            }
-          >
-            {id}
-          </Button>
-        ))}
+        <nav
+          aria-label={t('Scheduling workbench')}
+          className='bg-muted inline-flex gap-1 rounded-xl p-1'
+        >
+          {poolIds.map((id) => (
+            <Button
+              key={id}
+              variant='ghost'
+              aria-current={id === props.id ? 'page' : undefined}
+              title={titles[id]}
+              className='aria-[current=page]:bg-card min-w-9 rounded-lg font-bold aria-[current=page]:text-teal-700 aria-[current=page]:shadow-sm dark:aria-[current=page]:text-teal-300'
+              size='sm'
+              render={
+                <Link
+                  to='/pools/$pool'
+                  params={{ pool: id }}
+                  search={{ tab: props.tab, model: name }}
+                />
+              }
+            >
+              {id}
+            </Button>
+          ))}
+        </nav>
         {props.sensitive && openInventory && (
           <Button variant='outline' size='sm' onClick={openInventory}>
-            {t('Account inbox')}
+            <Inbox aria-hidden /> {t('Account inbox')}
           </Button>
         )}
         <Button variant='outline' size='sm' onClick={update}>
-          {t('Refresh')}
+          <RefreshCw aria-hidden /> {t('Refresh')}
         </Button>
         <Button
           size='sm'
@@ -360,66 +398,121 @@ export default function GatewayDesk(props: Props) {
             />
           }
         >
-          {t('Open scheduling pool')}
+          {t('Open scheduling pool')} <ArrowUpRight aria-hidden />
         </Button>
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='mx-auto flex w-full max-w-[1700px] min-w-0 flex-col gap-4 pb-8'>
-          <div className='flex flex-wrap items-center gap-3 text-xs'>
-            <Pick
-              compact
-              label={t('Request model')}
-              value={name}
-              items={models.map((value) => ({ value, label: value }))}
-              onChange={(model) => navigate(props.tab, model)}
-            />
-            <Badge variant={status === 'active' ? 'default' : 'secondary'}>
-              {status || '—'}
-            </Badge>
-            {expired && !failed && (
-              <span className='text-destructive' role='status'>
-                {t('Plan expired. Fixed keys require a valid active plan.')}
-              </span>
-            )}
-            {plan && (
-              <>
-                <span>{word(plan.status)}</span>
-                <span>
-                  {t('Short-term protection')}{' '}
-                  {plan.short_quality_applied ? '✓' : '—'}
+        <div className='mx-auto flex w-full max-w-[1700px] min-w-0 flex-col gap-4 pb-8 [--primary-foreground:white] [--primary:var(--color-teal-700)] [--radius:0.625rem] dark:[--primary-foreground:var(--color-teal-950)] dark:[--primary:var(--color-teal-300)]'>
+          <div className='bg-card @container min-w-0 rounded-2xl border shadow-xs'>
+            <div className='flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3 text-xs sm:px-4'>
+              <div className='flex min-w-0 basis-full items-center gap-2 @lg:basis-auto'>
+                <Boxes
+                  className='size-4 shrink-0 text-teal-700 dark:text-teal-300'
+                  aria-hidden
+                />
+                <div className='min-w-0 flex-1 @lg:max-w-72 @lg:min-w-44'>
+                  <Pick
+                    compact
+                    label={t('Request model')}
+                    value={name}
+                    items={models.map((value) => ({ value, label: value }))}
+                    onChange={(model) => navigate(props.tab, model)}
+                  />
+                </div>
+              </div>
+              {expired && !failed && (
+                <span className='text-destructive' role='status'>
+                  {t('Plan expired. Fixed keys require a valid active plan.')}
                 </span>
-                <span className='text-muted-foreground'>
-                  {t('Published plans')} {plan.plan_id.slice(0, 8)} ·{' '}
-                  {t('Valid until')} {clock(plan.valid_until)}
+              )}
+              {plan && (
+                <>
+                  <div className='flex items-center gap-2'>
+                    <Badge
+                      variant='secondary'
+                      className={cn(
+                        'gap-1.5',
+                        status === 'active' &&
+                          'bg-teal-600/10 text-teal-800 dark:text-teal-300'
+                      )}
+                    >
+                      <span
+                        className='size-1.5 rounded-full bg-current'
+                        aria-hidden
+                      />
+                      {word(status)}
+                    </Badge>
+                    <span>{word(plan.status)}</span>
+                  </div>
+                  <span className='inline-flex items-center gap-1.5'>
+                    <ShieldCheck
+                      className='size-4 text-teal-700 dark:text-teal-300'
+                      aria-hidden
+                    />
+                    {t('Short-term protection')}{' '}
+                    {plan.short_quality_applied ? '✓' : '—'}
+                  </span>
+                  <span className='text-muted-foreground inline-flex flex-wrap items-center gap-x-1.5 tabular-nums @max-lg:order-2'>
+                    <Clock3 className='size-3.5' aria-hidden />
+                    {t('Published plans')} {plan.plan_id.slice(0, 8)} ·{' '}
+                    {t('Valid until')} {clock(plan.valid_until)}
+                  </span>
+                </>
+              )}
+              <div className='text-muted-foreground flex flex-wrap items-center gap-2 tabular-nums @max-lg:order-3 @3xl:ms-auto'>
+                <span className='inline-flex items-center gap-1'>
+                  <Layers3 aria-hidden className='size-3.5' /> v
+                  {props.group.version}
                 </span>
-              </>
-            )}
-            <span className='text-muted-foreground ms-auto'>
-              v{props.group.version} · {t('Leader')}{' '}
-              {props.group.leader ? '✓' : '—'} · {t('Ledger')}{' '}
-              {props.group.ledger_ready ? '✓' : '—'}
-            </span>
-          </div>
-          <Tabs
-            value={props.tab ?? 'accounts'}
-            onValueChange={(v) =>
-              navigate(v === 'accounts' ? undefined : (v as Tab), name)
-            }
-          >
-            <TabsList className='max-w-full flex-wrap justify-start gap-1 group-data-horizontal/tabs:h-auto max-sm:w-full max-sm:rounded-xl'>
-              {Object.entries(labels)
-                .filter(([k]) => props.sensitive || k !== 'inputs')
-                .map(([v, label]) => (
-                  <TabsTrigger
-                    className='h-auto min-h-8 flex-auto px-3 py-1.5 whitespace-normal max-sm:px-2 max-sm:text-xs'
-                    key={v}
-                    value={v}
-                  >
+                {[
+                  { label: t('Leader'), available: props.group.leader },
+                  { label: t('Ledger'), available: props.group.ledger_ready },
+                ].map(({ label, available }) => (
+                  <span className='inline-flex items-center gap-1' key={label}>
+                    {available ? (
+                      <CheckCircle2
+                        aria-hidden
+                        className='size-3.5 text-teal-700 dark:text-teal-300'
+                      />
+                    ) : (
+                      '—'
+                    )}
                     {label}
-                  </TabsTrigger>
+                    {available && (
+                      <span className='sr-only'> · {t('Ready')}</span>
+                    )}
+                  </span>
                 ))}
-            </TabsList>
-          </Tabs>
+              </div>
+            </div>
+            <Tabs
+              value={props.tab ?? 'accounts'}
+              onValueChange={(v) =>
+                navigate(v === 'accounts' ? undefined : (v as Tab), name)
+              }
+            >
+              <TabsList
+                aria-label={t('Scheduling views')}
+                className='bg-muted/35 grid w-full grid-cols-2 gap-1 rounded-none rounded-b-2xl border-t p-1.5 group-data-horizontal/tabs:h-auto @xs:grid-cols-3 @lg:flex @lg:flex-wrap'
+              >
+                {(Object.keys(labels) as (keyof typeof labels)[])
+                  .filter((v) => props.sensitive || v !== 'inputs')
+                  .map((v) => {
+                    const Icon = tabIcons[v]
+                    return (
+                      <TabsTrigger
+                        key={v}
+                        value={v}
+                        className='text-muted-foreground hover:bg-muted h-auto min-h-9 min-w-0 flex-auto gap-1 rounded-xl px-1 py-1.5 text-xs wrap-anywhere whitespace-normal transition-colors data-active:bg-teal-700 data-active:text-white @max-lg:last:odd:col-span-full @lg:px-3 @lg:text-sm dark:data-active:bg-teal-300 dark:data-active:text-teal-950'
+                      >
+                        <Icon className='@xs:@max-lg:hidden' aria-hidden />
+                        {labels[v]}
+                      </TabsTrigger>
+                    )
+                  })}
+              </TabsList>
+            </Tabs>
+          </div>
           {props.sensitive && (!props.tab || props.tab === 'inputs') && (
             <SubCacheSync userId={props.userId} id={props.id} />
           )}
@@ -428,6 +521,10 @@ export default function GatewayDesk(props: Props) {
           )}
           {showReport && name && (
             <div className='flex flex-wrap items-center gap-3 text-xs'>
+              <span className='text-muted-foreground inline-flex items-center gap-1.5'>
+                <Clock3 className='size-3.5' aria-hidden />
+                {t('Statistics period')}
+              </span>
               <Pick
                 compact
                 label={t('Statistics period')}
@@ -499,6 +596,7 @@ export default function GatewayDesk(props: Props) {
             <Suspense fallback={<LoadingState inline />}>
               <Content
                 key={props.id + name}
+                now={now}
                 {...props}
                 trial={
                   trial?.model === name && trial.version === cfg.data.version

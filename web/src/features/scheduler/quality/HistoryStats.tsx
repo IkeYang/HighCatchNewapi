@@ -16,11 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Database, Fingerprint, ScanEye, CircleCheckBig } from 'lucide-react'
+import {
+  Database,
+  Fingerprint,
+  ScanEye,
+  CircleCheckBig,
+  CalendarRange,
+  RefreshCw,
+} from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
+import { cn } from '@/lib/utils'
 
 import type { Snapshot } from './types'
 import { useText } from './use-text'
@@ -34,7 +42,7 @@ export function HistoryStats(props: {
   gaps: string[]
 }) {
   const { t } = useTranslation()
-  const { describe, clock, number } = useText(props.zone)
+  const { describe, clock, number, pct } = useText(props.zone)
   const data = props.data
   const estimate = data.source === 'lab_estimate'
   const monitored = data.source === 'monitor' || estimate
@@ -42,14 +50,26 @@ export function HistoryStats(props: {
   const stale = props.gaps.includes('stale_snapshot')
   const metadata = props.gaps.filter((g) => g !== 'stale_snapshot')
   const dualCount = data.valid + data.unknown + (data.expired ?? 0)
-  const stats = [
-    { name: t('Accounts'), value: data.accounts?.length ?? 0, icon: Database },
+  const stats: {
+    name: string
+    value: number
+    icon: typeof Database
+    color: string
+    ratio?: number
+  }[] = [
+    {
+      name: t('Accounts'),
+      value: data.accounts?.length ?? 0,
+      icon: Database,
+      color: 'text-indigo-700 bg-indigo-500/10 dark:text-indigo-300',
+    },
     ...(data.dual_cadence
       ? [
           {
             name: t('Fingerprint'),
             value: data.fingerprints ?? 0,
             icon: Fingerprint,
+            color: 'text-sky-700 bg-sky-500/10 dark:text-sky-300',
           },
         ]
       : []),
@@ -57,26 +77,49 @@ export function HistoryStats(props: {
       name: data.dual_cadence ? t('Pelican') : t('Rounds'),
       value: dualCount,
       icon: ScanEye,
+      color: 'text-violet-700 bg-violet-500/10 dark:text-violet-300',
     },
-    { name: t('Valid'), value: data.valid, icon: CircleCheckBig },
+    {
+      name: t('Valid'),
+      value: data.valid,
+      icon: CircleCheckBig,
+      color: 'text-teal-700 bg-teal-500/10 dark:text-teal-300',
+      ratio: dualCount > 0 ? (100 * data.valid) / dualCount : undefined,
+    },
   ]
   return (
-    <div className='space-y-3 text-xs tabular-nums'>
-      <dl className='bg-muted/50 flex min-w-0 flex-wrap gap-y-2 rounded-lg py-3'>
-        {stats.map(({ name, value, icon: Icon }) => (
+    <div className='@container space-y-2 text-xs tabular-nums'>
+      <dl
+        className={cn(
+          'bg-muted/35 grid grid-cols-2 gap-2 rounded-xl border p-2 @2xl:gap-4 @2xl:p-3',
+          data.dual_cadence ? '@lg:grid-cols-4' : '@lg:grid-cols-3'
+        )}
+      >
+        {stats.map(({ name, value, icon: Icon, color, ratio }) => (
           <div
             key={name}
-            className='min-w-16 flex-1 border-s px-2 first:border-0 sm:px-4'
+            className='grid min-w-0 grid-cols-[auto_1fr] items-center gap-x-2'
           >
-            <dt className='text-muted-foreground flex items-center gap-1.5 font-medium wrap-anywhere'>
-              <Icon
-                className='text-primary hidden size-3.5 shrink-0 sm:inline'
-                aria-hidden='true'
-              />
-              {name}
+            <dt className='contents'>
+              <span
+                className={cn(
+                  'row-span-2 grid size-7 place-items-center rounded-lg @2xl:size-9',
+                  color
+                )}
+              >
+                <Icon className='size-4 @2xl:size-5' aria-hidden='true' />
+              </span>
+              <span className='text-muted-foreground font-medium wrap-anywhere'>
+                {name}
+              </span>
             </dt>
-            <dd className='text-foreground mt-1 text-lg font-semibold tracking-tight sm:text-xl'>
+            <dd className='col-start-2 flex flex-wrap items-baseline gap-x-2 text-lg font-semibold tracking-tight @2xl:text-xl'>
               {number(value)}
+              {ratio != null && (
+                <span className='text-xs font-medium text-teal-700 dark:text-teal-300'>
+                  {pct(ratio)}
+                </span>
+              )}
             </dd>
           </div>
         ))}
@@ -94,12 +137,14 @@ export function HistoryStats(props: {
         >
           {describe(data.source)}
         </Badge>
-        <span>
+        <span className='inline-flex items-center gap-1.5'>
+          <CalendarRange aria-hidden='true' className='size-3.5 shrink-0' />
           {t('Observed coverage')} {clock(data.first_ms)} –{' '}
           {clock(data.last_ms)}
         </span>
         {data.synced_ms > 0 && (
-          <span>
+          <span className='inline-flex items-center gap-1.5'>
+            <RefreshCw aria-hidden='true' className='size-3.5 shrink-0' />
             {t('Synced through')} {clock(data.synced_ms)}
           </span>
         )}
@@ -166,8 +211,21 @@ export function HistoryStats(props: {
             </span>
           )}
           {' · '}
-          {t('Unknown')} {number(data.unknown)} · {t('Expired')}{' '}
-          {number(data.expired)}
+          <span
+            className={cn(
+              data.unknown > 0 && 'text-amber-800 dark:text-amber-300'
+            )}
+          >
+            {t('Unknown')} {number(data.unknown)}
+          </span>{' '}
+          ·{' '}
+          <span
+            className={cn(
+              !!data.expired && 'text-amber-800 dark:text-amber-300'
+            )}
+          >
+            {t('Expired')} {number(data.expired)}
+          </span>
         </summary>
         <div className='mt-1 space-y-1'>
           <p>

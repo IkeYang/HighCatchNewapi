@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ArrowRight, BrainCircuit, Database, Gauge } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,6 +28,8 @@ import {
 import { Pick } from '../pools/Fields'
 import { usePoolText } from '../pools/labels'
 import type { Policy } from '../quality/types'
+import { PolicyComparison } from './PolicyComparison'
+import { ScoreMeter } from './ScoreMeter'
 import type { View, Comparison } from './types'
 
 export function Impact(props: {
@@ -36,7 +39,7 @@ export function Impact(props: {
   after: Policy
 }) {
   const { t } = useTranslation()
-  const { number, pct, rate } = usePoolText()
+  const { pct, rate } = usePoolText()
   const { group } = props.view
   const [focus, choose] = useState('')
   const choices = props.result.targets
@@ -57,10 +60,17 @@ export function Impact(props: {
     {
       id: 'before',
       header: t('Current'),
-      cell: (_, i) =>
-        data.before?.[name]?.[i] == null
-          ? '—'
-          : pct(data.before[name][i] * 100),
+      cell: (_, i) => {
+        const current = data.before?.[name]?.[i]
+        return (
+          <ScoreMeter
+            label={t('Current')}
+            tone='current'
+            percent
+            value={current == null ? null : current * 100}
+          />
+        )
+      },
     },
     {
       id: 'base',
@@ -70,7 +80,13 @@ export function Impact(props: {
     {
       id: 'h',
       header: 'H',
-      cell: (_, i) => number(data.short_weights[name]?.[i]?.state?.h),
+      cell: (_, i) => (
+        <ScoreMeter
+          label={t('Short-term protection')}
+          tone='weight'
+          value={data.short_weights[name]?.[i]?.state?.h}
+        />
+      ),
     },
     {
       id: 'after',
@@ -80,7 +96,11 @@ export function Impact(props: {
           '—'
         ) : (
           <>
-            {pct(data.shares[name][i] * 100)}
+            <ScoreMeter
+              label={t('Projected share')}
+              percent
+              value={data.shares[name][i] * 100}
+            />
             {data.short_weights[name]?.[i]?.standby && (
               <span className='text-muted-foreground block text-xs'>
                 {t('Quality handoff')}
@@ -90,97 +110,34 @@ export function Impact(props: {
         ),
     },
   ]
-  function chart(
-    sets: number[][],
-    title: string,
-    x: number[],
-    labels?: number[]
-  ) {
-    return (
-      <div className='min-w-0 rounded-lg border p-3'>
-        <h4 className='text-sm font-medium'>{title}</h4>
-        <svg
-          className='w-full'
-          viewBox='0 0 360 142'
-          role='img'
-          aria-label={title}
-        >
-          {[0, 25, 50, 75, 100].map((v) => (
-            <g key={v}>
-              <text x={4} y={120 - v} fontSize='10' fill='currentColor'>
-                {v}
-              </text>
-              <path
-                d={`M26 ${117 - v}H350`}
-                stroke='var(--border)'
-                strokeDasharray='3,4'
-              />
-            </g>
-          ))}
-          {sets.map((set, j) => (
-            <polyline
-              key={j === 0 ? 'current' : 'preview'}
-              points={set
-                .map((v, i) => `${28 + x[i] * 3.2},${117 - v}`)
-                .join(' ')}
-              fill='none'
-              stroke={j === 0 ? 'var(--muted-foreground)' : 'var(--chart-2)'}
-              strokeDasharray={j === 0 ? '4 4' : undefined}
-              strokeWidth={j === 0 ? 2 : 3}
-            />
-          ))}
-          {x.map((v, i) =>
-            !labels && !knots.includes(v) ? null : (
-              <text
-                key={v}
-                x={28 + v * 3.2}
-                y={134}
-                fontSize='10'
-                textAnchor='middle'
-                fill='currentColor'
-              >
-                {labels?.[i] ?? v}
-              </text>
-            )
-          )}
-        </svg>
-      </div>
-    )
-  }
-  const knots = [0, 50, 80, 90, 100]
-  const xs = [...new Set([...knots, props.before.top, props.after.top])].sort(
-    (a, b) => a - b
-  )
-  function points(p: Policy) {
-    return xs.map((x) => {
-      const y = [p.y0, p.y50, p.y80, p.y90, 100]
-      if (x >= p.top) return 100
-      const i = knots.indexOf(x)
-      if (i >= 0) return y[i]
-      return p.y90 + ((x - 90) * (100 - p.y90)) / (p.top - 90)
-    })
-  }
+  const estimates = metrics && [
+    {
+      label: t('Projected intelligence'),
+      icon: BrainCircuit,
+      from: pct(metrics[0].q),
+      to: pct(metrics[1].q),
+    },
+    {
+      label: t('Projected cache hit rate'),
+      icon: Database,
+      from: unknown ? '—' : pct(metrics[0].cache),
+      to: unknown ? '—' : pct(metrics[1].cache),
+    },
+    {
+      label: t('Purchase rate'),
+      icon: Gauge,
+      from: rate(metrics[0].cost),
+      to: rate(metrics[1].cost),
+    },
+  ]
   return (
-    <div className='space-y-3 text-sm'>
-      <p className='text-muted-foreground text-xs'>
-        {t('Dashed line shows current settings. Solid line shows the preview.')}{' '}
-        · Top {props.before.top} → {props.after.top}
-      </p>
-      <div className='grid gap-3 lg:grid-cols-2'>
-        {chart(
-          [points(props.before), points(props.after)],
-          t('Score to weight'),
-          xs
-        )}
-        {chart(
-          data.walk,
-          t('Simulated decline and recovery'),
-          data.steps.map(
-            (_, i) => (i * 100) / Math.max(1, data.steps.length - 1)
-          ),
-          data.steps
-        )}
-      </div>
+    <div className='@container min-w-0 space-y-3 text-sm'>
+      <PolicyComparison
+        before={props.before}
+        after={props.after}
+        steps={data.steps}
+        walk={data.walk}
+      />
       {choices.length > 1 && (
         <Pick
           compact
@@ -190,23 +147,34 @@ export function Impact(props: {
           onChange={choose}
         />
       )}
-      {metrics && (
-        <div className='flex flex-wrap gap-4 rounded-lg border p-3'>
-          <span>
-            {t('Purchase rate')} {rate(metrics[0].cost)} →{' '}
-            {rate(metrics[1].cost)}
-          </span>
-          <span>
-            {t('Projected intelligence')} {pct(metrics[0].q)} →{' '}
-            {pct(metrics[1].q)}
-          </span>
-          <span>
-            {t('Projected cache hit rate')}{' '}
-            {unknown
-              ? '—'
-              : `${pct(metrics[0].cache)} → ${pct(metrics[1].cache)}`}
-          </span>
-        </div>
+      {estimates && (
+        <dl className='bg-card grid gap-4 rounded-2xl border p-4 shadow-xs @2xl:grid-cols-3'>
+          {estimates.map(({ label, icon: Icon, from, to }) => (
+            <div key={label}>
+              <dt className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
+                <Icon
+                  className='size-4 text-teal-700 dark:text-teal-300'
+                  aria-hidden
+                />
+                {label}
+              </dt>
+              <dd className='mt-1 flex flex-wrap items-center gap-2 tabular-nums'>
+                <span className='text-muted-foreground'>
+                  <span className='sr-only'>{t('Current')} </span>
+                  {from}
+                </span>
+                <ArrowRight
+                  aria-hidden
+                  className='text-muted-foreground size-4'
+                />
+                <strong className='text-xl font-semibold tracking-tight'>
+                  <span className='sr-only'>{t('Preview')} </span>
+                  {to}
+                </strong>
+              </dd>
+            </div>
+          ))}
+        </dl>
       )}
       {rows.length > 0 ? (
         <StaticDataTable columns={cols} data={rows} getRowKey={(id) => id} />

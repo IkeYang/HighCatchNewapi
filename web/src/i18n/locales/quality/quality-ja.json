@@ -474,6 +474,18 @@
     "Account groups with usage": "件のアカウントとグループの組み合わせに利用実績あり",
     "SUB cache by model (historical)": "モデル別 SUB キャッシュ（過去）",
     "SUB cache · All models · 1h": "SUB キャッシュ・全モデル・1 時間",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 は共有の読み取り専用スナップショットを使用します。キャッシュは手動設定、V7 実測、SUB のアカウント別全モデル移動平均の順に優先します。"
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 は共有の読み取り専用スナップショットを使用します。キャッシュは手動設定、V7 実測、SUB のアカウント別全モデル移動平均の順に優先します。",
+    "Dispatch latency by event on this page": "このページのイベント別の配信遅延",
+    "Flagged events": "要確認イベント",
+    "Mean valid score": "有効スコアの平均",
+    "Scored accounts": "評価済みアカウント",
+    "Largest target share": "最大目標シェア",
+    "All metrics": "すべての指標",
+    "Latest plan": "最新のプラン",
+    "Long-term intelligence": "長期知能スコア",
+    "Score distribution": "スコア分布",
+    "Partial score": "中間点",
+    "Zero score": "0 点",
+    "Unavailable scores": "有効なスコアなし"
   }
 }

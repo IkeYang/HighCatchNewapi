@@ -17,6 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Database,
+  Download,
+  Gauge,
+  History as HistoryIcon,
+  RefreshCw,
+  Timer,
+  TriangleAlert,
+} from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,6 +39,7 @@ import {
 } from '@/components/data-table'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { IconBadge } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
 import { downloadCsv, toCsvLine } from '@/lib/csv'
@@ -37,7 +50,9 @@ import { usePoolText } from '../pools/labels'
 import type { History, HistoryItem, Plan } from '../pools/types'
 import { parseTime } from '../quality/time-range'
 import { useText } from '../quality/use-text'
+import { DispatchChart } from './DispatchChart'
 import { Playback } from './Playback'
+import { ScoreMeter } from './ScoreMeter'
 import type { View, Weight } from './types'
 
 type Event = HistoryItem & {
@@ -67,6 +82,15 @@ type Source = 'plans' | 'decisions' | 'ledger'
 function eventTime(record: Event) {
   return record.stamp_ms ?? record.as_of_ms ?? Date.parse(record.recorded_at)
 }
+function flagged(item: Event) {
+  return (
+    !!item.quality_move ||
+    item.decision === 'retry' ||
+    (item.attempt_result?.user_outcome ?? item.user_outcome) === 'failed' ||
+    item.status === 'rescue'
+  )
+}
+
 function purchaseRate(plan: Partial<Plan> | undefined, lane?: Weight) {
   if (
     plan?.pricing_basis !== 'sub_rate_5' ||
@@ -298,7 +322,17 @@ export default function Dispatch(props: View) {
     {
       id: 'action',
       header: t('Decision'),
-      cell: (r) => word(r.decision ?? r.status),
+      cell: (r) => (
+        <span className='inline-flex items-center gap-1.5'>
+          {flagged(r) && (
+            <TriangleAlert
+              aria-label={t('Flagged events')}
+              className='size-3.5 text-amber-700 dark:text-amber-300'
+            />
+          )}
+          {word(r.decision ?? r.status)}
+        </span>
+      ),
     },
     { id: 'mode', header: t('Mode'), cell: (r) => word(r.mode) },
     { id: 'reason', header: t('Reason'), cell: (r) => word(r.reason_code) },
@@ -358,17 +392,29 @@ export default function Dispatch(props: View) {
       header: t('Purchase rate'),
       cell: (l) => rate(purchaseRate(plan, l)),
     },
-    { id: 'q', header: 'Q', cell: (l) => number(l.q_pct) },
+    {
+      id: 'q',
+      header: 'Q',
+      cell: (l) => <ScoreMeter label='Q' value={l.q_pct} />,
+    },
     {
       id: 'base',
       header: t('Base'),
       cell: (l) => pct((l.short_quality?.base ?? l.share) * 100),
     },
-    { id: 'h', header: 'H', cell: (l) => number(l.short_quality?.state?.h) },
+    {
+      id: 'h',
+      header: 'H',
+      cell: (l) => (
+        <ScoreMeter tone='weight' label='H' value={l.short_quality?.state?.h} />
+      ),
+    },
     {
       id: 'effective',
       header: t('Target share'),
-      cell: (l) => pct(l.share * 100),
+      cell: (l) => (
+        <ScoreMeter label={t('Target share')} percent value={l.share * 100} />
+      ),
     },
     {
       id: 'why',
@@ -381,38 +427,74 @@ export default function Dispatch(props: View) {
     },
   ]
   const stats = props.summary?.stats
-  const jump = items.findIndex(
-    (r, i) =>
-      i > index &&
-      (r.quality_move ||
-        r.decision === 'retry' ||
-        (r.attempt_result?.user_outcome ?? r.user_outcome) === 'failed' ||
-        r.status === 'rescue')
-  )
+  const jump = items.findIndex((r, i) => i > index && flagged(r))
+  const period = stats?.window === '60m' ? t('Last hour') : t('Last 24 hours')
+  const metrics = stats && [
+    {
+      title: t('Requests'),
+      icon: Gauge,
+      value: number(stats.hc.accepted),
+      note: period,
+    },
+    {
+      title: t('Success'),
+      icon: CheckCircle2,
+      value: pct(stats.final_pct),
+      note: period,
+    },
+    {
+      title: t('Cache'),
+      icon: Database,
+      value: pct(stats.cache_pct),
+      note:
+        stats.delivered > 0 && stats.trusted != null ? (
+          <span title={t('Deliveries with cache data / Total deliveries')}>
+            {t('Cache samples')} {number(stats.trusted)} /{' '}
+            {number(stats.delivered)}
+          </span>
+        ) : (
+          period
+        ),
+    },
+    {
+      title: 'P95',
+      icon: Timer,
+      value:
+        stats.latency_p95_ms == null
+          ? '—'
+          : `${number(stats.latency_p95_ms)} ms`,
+      note: period,
+    },
+  ]
   return (
-    <div className='space-y-3 text-sm'>
-      {!replay && stats && (
-        <div className='flex flex-wrap gap-4 rounded-lg border p-4'>
-          <b>{stats.window === '60m' ? t('Last hour') : t('Last 24 hours')}</b>
-          <span>
-            {t('Requests')} {number(stats.hc.accepted)}
-          </span>
-          <span>
-            {t('Success')} {pct(stats.final_pct)}
-          </span>
-          <span>
-            {t('Cache')} {pct(stats.cache_pct)}
-          </span>
-          {stats.delivered > 0 && stats.trusted != null && (
-            <span title={t('Deliveries with cache data / Total deliveries')}>
-              {t('Cache samples')} {number(stats.trusted)} /{' '}
-              {number(stats.delivered)}
-            </span>
-          )}
-          <span>P95 {number(stats.latency_p95_ms)} ms</span>
-        </div>
+    <div className='@container min-w-0 space-y-4 text-sm'>
+      {!replay && metrics && (
+        <dl className='grid grid-cols-2 gap-3 @3xl:grid-cols-4'>
+          {metrics.map(({ title, icon: Icon, value, note }) => (
+            <div
+              key={title}
+              className='bg-card relative flex min-w-0 flex-col gap-1 rounded-2xl border p-3 shadow-xs sm:p-4'
+            >
+              <dt className='text-muted-foreground flex items-center justify-between gap-1 text-xs font-medium'>
+                {title}
+                <IconBadge
+                  className='bg-teal-600/10 text-teal-700 dark:text-teal-300'
+                  size='sm'
+                >
+                  <Icon />
+                </IconBadge>
+              </dt>
+              <dd className='text-xl font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-2xl'>
+                {value}
+              </dd>
+              <dd className='text-muted-foreground text-xs tabular-nums'>
+                {note}
+              </dd>
+            </div>
+          ))}
+        </dl>
       )}
-      <div className='flex flex-wrap items-center gap-2'>
+      <div className='bg-card flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border p-3 shadow-xs'>
         <Pick
           compact
           label={t('Event')}
@@ -491,9 +573,16 @@ export default function Dispatch(props: View) {
             reset()
           }}
         >
+          <RefreshCw aria-hidden />
           {t('Refresh')}
         </Button>
-        <Button variant='outline' disabled={!items.length} onClick={exportPage}>
+        <Button
+          className='h-auto min-h-8 whitespace-normal'
+          variant='outline'
+          disabled={!items.length}
+          onClick={exportPage}
+        >
+          <Download aria-hidden />
           {t('Export this page without identifiers')}
         </Button>
         <span className='text-muted-foreground text-xs'>
@@ -569,7 +658,40 @@ export default function Dispatch(props: View) {
         <Button onClick={() => void data.refetch()}>{t('Retry')}</Button>
       )}
       {replay && row && (
-        <div className='min-w-0 space-y-3 rounded-xl border p-4'>
+        <div className='bg-card min-w-0 space-y-4 rounded-2xl border p-3 shadow-xs sm:p-5'>
+          <div className='flex flex-wrap items-center gap-3 border-b pb-3 tabular-nums'>
+            <IconBadge className='bg-teal-600/10 text-teal-700 dark:text-teal-300'>
+              <HistoryIcon />
+            </IconBadge>
+            <strong>{clockMs(eventTime(row))}</strong>
+            <span className='text-muted-foreground'>{row.record_model}</span>
+            {row.channel_id != null && (
+              <span>
+                {t('Channel')} #{row.channel_id}
+              </span>
+            )}
+            <span className='ms-auto inline-flex items-center gap-1.5 font-medium'>
+              {flagged(row) && (
+                <TriangleAlert
+                  aria-label={t('Flagged events')}
+                  className='size-4 text-amber-700 dark:text-amber-300'
+                />
+              )}
+              {word(row.decision ?? row.status)}
+            </span>
+          </div>
+          {type === 'decisions' && (
+            <DispatchChart
+              index={index}
+              seek={seek}
+              samples={items.map((item) => ({
+                at: eventTime(item),
+                latency: (item.attempt_result ?? item).latency_ms,
+                ttft: (item.attempt_result ?? item).ttft_ms,
+                anomaly: flagged(item),
+              }))}
+            />
+          )}
           <div className='flex flex-wrap items-center gap-2'>
             <Playback
               key={query.toString()}
@@ -582,6 +704,7 @@ export default function Dispatch(props: View) {
               disabled={jump < 0}
               onClick={() => seek(jump)}
             >
+              <TriangleAlert aria-hidden />
               {t('Next anomaly')}
             </Button>
             <span>
@@ -628,7 +751,7 @@ export default function Dispatch(props: View) {
             aria-label={t('Event')}
             onValueChange={(v) => seek(typeof v === 'number' ? v : v[0])}
           />
-          <p className='font-mono text-xs break-all'>
+          <p className='bg-muted/50 text-muted-foreground rounded-lg px-3 py-2 font-mono text-xs break-all'>
             PlanID {row.plan_id ?? '—'} · v{row.record_version} ·{' '}
             {row.request_id}
           </p>
@@ -715,7 +838,9 @@ export default function Dispatch(props: View) {
             data={items}
             columns={cols}
             getRowKey={(r) => r.record_id}
-            getRowClassName={(r) => (r === row ? 'bg-accent' : undefined)}
+            getRowClassName={(r) =>
+              r === row ? 'bg-teal-600/10 hover:bg-teal-600/15' : undefined
+            }
           />
         ) : (
           <p
@@ -733,6 +858,7 @@ export default function Dispatch(props: View) {
           disabled={!trail.length}
           onClick={() => reset(trail.at(-1) ?? '', true)}
         >
+          <ArrowLeft aria-hidden />
           {t('Newer records')}
         </Button>
         <Button
@@ -741,6 +867,7 @@ export default function Dispatch(props: View) {
           onClick={() => reset(data.data?.next_cursor)}
         >
           {t('Older records')}
+          <ArrowRight aria-hidden />
         </Button>
       </div>
     </div>

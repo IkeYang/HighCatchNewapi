@@ -16,11 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Settings2, SlidersHorizontal, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useMediaQuery } from '@/hooks/use-media-query'
 
 import { Pick } from '../pools/Fields'
 import { History } from '../quality/History'
@@ -67,161 +69,201 @@ export default function Research(view: View) {
     .slice(0, 3)
     .map((p) => ({ label: names[p], profile: p, policy: cfg.presets[p] }))
   const candidate = { profile, policy, constraints, label: t('Custom') }
+  const desktop = useMediaQuery('(min-width: 1152px)')
+  const [editorOpen, setEditorOpen] = useState<boolean>()
   const monitor = dataset === 'monitor' || dataset === 'lab_estimate'
   return (
-    <div className='min-w-0 space-y-3'>
-      <section className='bg-card space-y-3 rounded-xl border p-4'>
-        <div className='flex flex-wrap items-center gap-2'>
-          <Badge variant='outline'>v{cfg.version}</Badge>
-          <span className='text-sm font-medium'>
-            {t('Compare with saved policy')}
-          </span>
-          {options.map((o) => (
-            <Button
-              key={o.value}
-              size='sm'
-              variant={
-                !custom && !constraints && profile === o.value
-                  ? 'default'
-                  : 'outline'
-              }
-              aria-pressed={!custom && !constraints && profile === o.value}
-              onClick={() => {
-                select(o.value)
-                set(cfg.presets[o.value])
-                enableRules(false)
-              }}
-            >
-              {o.label}
-            </Button>
-          ))}
-          {(custom || !!constraints) && <Badge>{t('Custom')}</Badge>}
-          <Button
-            variant='ghost'
-            size='sm'
-            onClick={() => {
-              select(baseline)
-              set(live)
-              enableRules(false)
-            }}
+    <div className='@container/desk min-w-0'>
+      <div className='grid min-w-0 items-start gap-4 @min-[58rem]/desk:grid-cols-[19rem_minmax(0,1fr)] @min-[80rem]/desk:grid-cols-[21rem_minmax(0,1fr)]'>
+        <aside className='bg-card min-w-0 space-y-3 rounded-2xl border p-4 shadow-xs @min-[58rem]/desk:sticky @min-[58rem]/desk:top-0 @min-[58rem]/desk:max-h-[calc(100svh-10rem)] @min-[58rem]/desk:overflow-y-auto'>
+          <details
+            className='group/options'
+            open={editorOpen ?? desktop}
+            onToggle={(e) => setEditorOpen(e.currentTarget.open)}
           >
-            {t('Restore current settings')}
-          </Button>
-          {trial && (
-            <Button
-              variant='outline'
-              size='sm'
-              onClick={() => {
-                select(trial.profile)
-                set(trial.policy)
-                enableRules(!!trial.rules)
-              }}
-            >
-              {t('Load draft')}
-            </Button>
-          )}
-          <Button
-            size='sm'
-            className='ms-auto'
-            disabled={!valid || archived || monitor || dataset === 'synthetic'}
-            onClick={() =>
-              view.adjust({
-                scope,
-                profile,
-                policy,
-                version: cfg.version,
-                model: name,
-                rules: constraints?.rules,
-              })
-            }
-          >
-            {t('Review in algorithm and weights')}
-          </Button>
-        </div>
-        <p className='text-muted-foreground text-xs'>
-          {constraints
-            ? t(
-                'The candidate re-solves the recorded inputs with your custom constraints. The three presets keep the historical constraints.'
-              )
-            : t(
-                'Replay uses historical constraints. Only the selected strategy and protection curve change. No settings are saved.'
+            <summary className='cursor-pointer text-sm font-semibold'>
+              <SlidersHorizontal
+                aria-hidden
+                className='me-1 inline size-4 text-teal-700 dark:text-teal-300'
+              />
+              {t('Compare with saved policy')}
+              <Badge variant='outline' className='ms-2'>
+                v{cfg.version}
+              </Badge>
+              <span className='ms-2 text-xs font-medium text-teal-700 group-open/options:hidden dark:text-teal-300'>
+                {custom || constraints ? t('Custom') : names[profile]}
+              </span>
+            </summary>
+            <div className='mt-3 space-y-3'>
+              <div className='grid grid-cols-2 gap-2'>
+                {options.map((o) => (
+                  <Button
+                    key={o.value}
+                    size='sm'
+                    className='h-auto min-h-8 whitespace-normal'
+                    variant={
+                      !custom && !constraints && profile === o.value
+                        ? 'default'
+                        : 'outline'
+                    }
+                    aria-pressed={
+                      !custom && !constraints && profile === o.value
+                    }
+                    onClick={() => {
+                      select(o.value)
+                      set(cfg.presets[o.value])
+                      enableRules(false)
+                    }}
+                  >
+                    {o.label}
+                  </Button>
+                ))}
+              </div>
+              <div className='flex flex-wrap items-center gap-2'>
+                {(custom || !!constraints) && <Badge>{t('Custom')}</Badge>}
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  onClick={() => {
+                    select(baseline)
+                    set(live)
+                    enableRules(false)
+                  }}
+                >
+                  <Undo2 aria-hidden />
+                  {t('Restore current settings')}
+                </Button>
+                {trial && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => {
+                      select(trial.profile)
+                      set(trial.policy)
+                      enableRules(!!trial.rules)
+                    }}
+                  >
+                    {t('Load draft')}
+                  </Button>
+                )}
+                <Button
+                  size='sm'
+                  className='h-auto min-h-8 w-full whitespace-normal'
+                  disabled={
+                    !valid || archived || monitor || dataset === 'synthetic'
+                  }
+                  onClick={() =>
+                    view.adjust({
+                      scope,
+                      profile,
+                      policy,
+                      version: cfg.version,
+                      model: name,
+                      rules: constraints?.rules,
+                    })
+                  }
+                >
+                  {t('Review in algorithm and weights')}
+                </Button>
+              </div>
+              <p className='text-muted-foreground text-xs leading-relaxed'>
+                {constraints
+                  ? t(
+                      'The candidate re-solves the recorded inputs with your custom constraints. The three presets keep the historical constraints.'
+                    )
+                  : t(
+                      'Replay uses historical constraints. Only the selected strategy and protection curve change. No settings are saved.'
+                    )}
+              </p>
+            </div>
+          </details>
+          {(archived || account || monitor) && (
+            <div className='flex min-w-0 flex-wrap items-center gap-3'>
+              {archived && (
+                <Pick
+                  label={t('Five-minute archive')}
+                  value={alias}
+                  items={archive.map((value) => ({ value, label: value }))}
+                  onChange={chooseAlias}
+                />
               )}
-        </p>
-        <div className='flex flex-wrap items-center gap-3'>
-          {archived && (
-            <Pick
-              label={t('Five-minute archive')}
-              value={alias}
-              items={archive.map((value) => ({ value, label: value }))}
-              onChange={chooseAlias}
-            />
-          )}
-          {account && <span className='text-sm'>{account}</span>}
-          {monitor && (
-            <Badge variant='warning'>
-              {t(
-                'Monitoring cohort only. No business account or dispatch link.'
+              {account && (
+                <span className='text-sm wrap-anywhere'>{account}</span>
               )}
-            </Badge>
+              {monitor && (
+                <Badge
+                  variant='warning'
+                  className='h-auto max-w-full whitespace-normal'
+                >
+                  {t(
+                    'Monitoring cohort only. No business account or dispatch link.'
+                  )}
+                </Badge>
+              )}
+            </div>
           )}
-        </div>
-        <details>
-          <summary className='cursor-pointer text-sm font-medium'>
-            {t('Edit short-term policy')}
-          </summary>
-          <div className='mt-3 max-w-xl space-y-3'>
-            <Pick
-              label={t('Long-term strategy')}
-              value={profile}
-              items={options}
-              onChange={(value) => select(value as Profile)}
+          <details className='border-t pt-3' open={desktop}>
+            <summary className='cursor-pointer text-sm font-semibold'>
+              <Settings2
+                aria-hidden
+                className='me-1 inline size-4 text-teal-700 dark:text-teal-300'
+              />
+              {t('Edit short-term policy')}
+            </summary>
+            <div className='mt-3 max-w-xl space-y-3'>
+              <Pick
+                label={t('Long-term strategy')}
+                value={profile}
+                items={options}
+                onChange={(value) => select(value as Profile)}
+              />
+              <PolicyEditor
+                policy={policy}
+                pool={view.id}
+                examples={cfg.defaults}
+                edit={(k, v) => set({ ...policy, [k]: v })}
+                commit={() => flush((n) => n + 1)}
+              />
+            </div>
+          </details>
+        </aside>
+        <History
+          gateway
+          key={model}
+          locateProbe={view.probe}
+          locatePlan={view.linkedPlan}
+          onPlan={(plan) => view.followPlan('replay', plan)}
+          dataset={dataset}
+          chooseDataset={setDataset}
+          hasArchive={!!archive.length}
+          archiveRange={cfg.archive?.[model]}
+          lockDataset={false}
+          path={path}
+          model={model}
+          modelNumber={(archived ? archive : cfg.models).indexOf(model) + 1}
+          pool={view.id}
+          userId={view.userId}
+          channel={archived || monitor ? undefined : view.channel}
+          version={cfg.version}
+          policy={policy}
+          profile={profile}
+          constraints={constraints}
+          valid={valid}
+          flush={serial}
+          onFocus={focus}
+          onSource={() => {}}
+          compare={(snapshot, id, ready) => (
+            <Compare
+              key={snapshot.data_id + id + JSON.stringify(candidate)}
+              snapshot={snapshot}
+              focus={id}
+              ready={ready}
+              path={path}
+              variants={[...variants, candidate]}
             />
-            <PolicyEditor
-              policy={policy}
-              pool={view.id}
-              examples={cfg.defaults}
-              edit={(k, v) => set({ ...policy, [k]: v })}
-              commit={() => flush((n) => n + 1)}
-            />
-          </div>
-        </details>
-      </section>
-      <History
-        gateway
-        key={model}
-        locateProbe={view.probe}
-        locatePlan={view.linkedPlan}
-        onPlan={(plan) => view.followPlan('replay', plan)}
-        dataset={dataset}
-        chooseDataset={setDataset}
-        hasArchive={!!archive.length}
-        archiveRange={cfg.archive?.[model]}
-        lockDataset={false}
-        path={path}
-        model={model}
-        modelNumber={(archived ? archive : cfg.models).indexOf(model) + 1}
-        pool={view.id}
-        userId={view.userId}
-        channel={archived || monitor ? undefined : view.channel}
-        version={cfg.version}
-        policy={policy}
-        profile={profile}
-        constraints={constraints}
-        valid={valid}
-        flush={serial}
-        onFocus={focus}
-        onSource={() => {}}
-        compare={(snapshot, id, ready) => (
-          <Compare
-            key={snapshot.data_id + id + JSON.stringify(candidate)}
-            snapshot={snapshot}
-            focus={id}
-            ready={ready}
-            path={path}
-            variants={[...variants, candidate]}
-          />
-        )}
-      />
+          )}
+        />
+      </div>
     </div>
   )
 }

@@ -19,8 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
+import { HistoryStats } from '../HistoryStats'
 import { Rounds } from '../Rounds'
-import type { Lane, State } from '../types'
+import type { Lane, Snapshot, State } from '../types'
 
 const gold = Date.UTC(2026, 0, 1, 2)
 const fingerprint = gold + 20 * 60_000
@@ -107,4 +108,50 @@ it('distinguishes a watch state from an open alert after a fingerprint update', 
   const { details } = show({ watch: true, alert: false, review: false })
   expect(details.getByText('Under observation')).toBeVisible()
   expect(details.queryByText('Alert still open')).toBeNull()
+})
+
+it('compares target shares without losing a measured zero or the direction of the change', () => {
+  const { details } = show({
+    current: { ...state, p: 12.5 },
+    adjusted: { ...state, p: 0 },
+  })
+  expect(
+    details.getByRole('progressbar', { name: 'Current group replay' })
+  ).toHaveAttribute('aria-valuenow', '12.5')
+  expect(
+    details.getByRole('progressbar', { name: 'Adjusted replay' })
+  ).toHaveAttribute('aria-valuenow', '0')
+  expect(details.getByText('-12.50')).toBeVisible()
+})
+
+it('calculates valid coverage from Pelican results only and leaves the ratio blank with no results', () => {
+  const data: Snapshot = {
+    data_id: 'dual',
+    version: 1,
+    source: 'monitor',
+    dual_cadence: true,
+    synced_ms: fingerprint,
+    from_ms: gold,
+    to_ms: fingerprint,
+    accounts: [],
+    gaps: [],
+    duplicates: 0,
+    unmapped: 0,
+    fingerprints: 12,
+    valid: 2,
+    unknown: 1,
+    expired: 1,
+  }
+  const { rerender } = render(
+    <HistoryStats data={data} zone='Asia/Shanghai' gaps={[]} />
+  )
+  expect(screen.getByText('50.00%')).toBeVisible()
+  rerender(
+    <HistoryStats
+      data={{ ...data, valid: 0, unknown: 0, expired: 0 }}
+      zone='Asia/Shanghai'
+      gaps={[]}
+    />
+  )
+  expect(screen.queryByText(/%/)).toBeNull()
 })

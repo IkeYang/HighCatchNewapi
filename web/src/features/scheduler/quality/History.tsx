@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { Download, RefreshCw } from 'lucide-react'
+import { Download, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -240,9 +240,9 @@ export function History(props: Props) {
     } else setDates(windowOf(Number(hours)))
   }
   return (
-    <div className='space-y-3'>
-      <section className='bg-card min-w-0 space-y-4 rounded-xl border p-4 shadow-xs sm:p-5'>
-        <div className='grid min-w-0 grid-cols-2 items-end gap-3 lg:grid-cols-3'>
+    <div className='@container/history min-w-0 space-y-4'>
+      <section className='bg-card min-w-0 space-y-3 rounded-2xl border p-3 shadow-xs @lg/history:p-4'>
+        <div className='grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @lg/history:grid-cols-3 @min-[55rem]/history:grid-cols-[1.3fr_1fr_1.15fr_1fr_1.35fr_0.85fr]'>
           <Pick
             label={t('Data source')}
             value={source}
@@ -326,13 +326,20 @@ export function History(props: Props) {
               ]),
             ].map((z) => ({ value: z, label: z }))}
           />
-          <Input
-            type='search'
-            aria-label={t('Search accounts')}
-            value={query}
-            placeholder={t('Search accounts')}
-            onChange={(e) => setQuery(e.currentTarget.value)}
-          />
+          <div className='relative min-w-0'>
+            <Search
+              aria-hidden
+              className='text-muted-foreground pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2'
+            />
+            <Input
+              className='ps-7'
+              type='search'
+              aria-label={t('Search accounts')}
+              value={query}
+              placeholder={t('Search accounts')}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+            />
+          </div>
           <Pick
             label={t('Account and actual model')}
             value={focus || 'all'}
@@ -349,7 +356,7 @@ export function History(props: Props) {
           />
           <Button
             variant='outline'
-            className='h-auto min-h-8 min-w-0 whitespace-normal'
+            className='h-auto min-h-8 min-w-0 whitespace-normal text-teal-800 dark:text-teal-300'
             disabled={request.isFetching || (custom && !validDates)}
             onClick={refresh}
           >

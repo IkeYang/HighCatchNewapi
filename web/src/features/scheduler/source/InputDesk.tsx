@@ -21,6 +21,9 @@ import {
   AlertTriangle,
   CirclePause,
   CirclePlay,
+  Activity,
+  Database,
+  Gauge,
   RefreshCw,
   Save,
 } from 'lucide-react'
@@ -33,6 +36,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
+import { cn } from '@/lib/utils'
 
 import { read } from '../pools/api'
 import { ConfirmChange } from '../pools/ConfirmChange'
@@ -222,9 +227,22 @@ export function Editor(props: EditorProps) {
   }
   return (
     <div className='flex min-w-0 flex-col gap-3'>
-      <section className='bg-card grid min-w-0 gap-4 rounded-xl border px-4 py-4 text-sm sm:grid-cols-2 lg:grid-cols-3'>
+      <section
+        className={cn(
+          'grid min-w-0 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3',
+          data.fixed_gateway
+            ? '[&>div]:bg-card [&>div]:min-w-0 [&>div]:rounded-2xl [&>div]:border [&>div]:p-4 [&>div]:shadow-xs [&>div>span:first-child]:flex [&>div>span:first-child]:items-center [&>div>span:first-child]:gap-2'
+            : 'bg-card rounded-xl border px-4 py-4'
+        )}
+      >
         <div className='flex flex-col items-start gap-1.5'>
           <span className='text-muted-foreground text-xs'>
+            {data.fixed_gateway && (
+              <Gauge
+                aria-hidden
+                className='size-4 text-teal-700 dark:text-teal-300'
+              />
+            )}
             {t('Comparable income')}
           </span>
           <div className='flex flex-wrap items-center gap-2 font-semibold tabular-nums'>
@@ -252,12 +270,26 @@ export function Editor(props: EditorProps) {
         </div>
         <div className='flex flex-col items-start gap-1.5'>
           <span className='text-muted-foreground text-xs'>
+            {data.fixed_gateway && (
+              <Database
+                aria-hidden
+                className='size-4 text-teal-700 dark:text-teal-300'
+              />
+            )}
             {t('Purchase rate')}
           </span>
           <strong className='text-xl tabular-nums'>
             {number(data.entries.length - needs)} /{' '}
             {number(data.entries.length)}
           </strong>
+          {data.fixed_gateway && data.entries.length > 0 && (
+            <Progress
+              aria-label={t('Purchase rate')}
+              value={data.entries.length - needs}
+              max={data.entries.length}
+              className='w-full'
+            />
+          )}
           <span className='text-muted-foreground text-xs'>
             {t('Missing rates')} · {number(needs)}　
             {data.fixed_gateway ? (
@@ -271,6 +303,12 @@ export function Editor(props: EditorProps) {
         </div>
         <div className='flex flex-col items-start gap-1.5'>
           <span className='text-muted-foreground text-xs'>
+            {data.fixed_gateway && (
+              <Activity
+                aria-hidden
+                className='size-4 text-teal-700 dark:text-teal-300'
+              />
+            )}
             {t('Live models')}
           </span>
           <div className='flex items-center gap-2'>
@@ -281,6 +319,14 @@ export function Editor(props: EditorProps) {
               {data.armed_models ? t('Automatic') : idleLabel}
             </Badge>
           </div>
+          {data.fixed_gateway && total > 0 && (
+            <Progress
+              aria-label={t('Live models')}
+              value={data.active_models}
+              max={total}
+              className='w-full [&_[data-slot=progress-indicator]]:bg-indigo-500'
+            />
+          )}
           <span className='text-muted-foreground text-xs'>
             {t('Ready')} · {number(data.ready_models)}　{t('Waiting for data')}{' '}
             · {number(data.waiting_models.length)}

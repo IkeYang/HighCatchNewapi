@@ -123,9 +123,10 @@ function accounts(withPlan = true) {
   vi.mocked(read).mockResolvedValue({ items: [] })
   vi.mocked(change).mockResolvedValue({ version: 4 })
   const user = userEvent.setup()
+  const now = Date.now()
   const wrap = () => (
     <QueryClientProvider client={client}>
-      <Accounts {...props} />
+      <Accounts {...props} now={now} />
     </QueryClientProvider>
   )
   const { rerender } = render(wrap())
@@ -160,6 +161,99 @@ it('searches, sorts, filters and opens the selected account history with the sam
   )
   await user.click(button('Dispatch replay'))
   expect(props.navigateTab).toHaveBeenCalledWith('replay', 'alias', 17)
+})
+
+it('counts a zero score in the model mean and keeps missing scores out of the denominator', () => {
+  const { props, refresh } = accounts()
+  const remote = props.rows[0].remote
+  if (!remote) throw new Error('Missing linked fixture')
+  const mean = screen.getByText('Mean valid score').nextElementSibling
+  expect(mean).toHaveTextContent(/100.*Scored accounts 1 \/ 2/)
+  remote.latest.score = 0
+  refresh()
+  expect(mean).toHaveTextContent(/^0.*Scored accounts 1 \/ 2/)
+  remote.latest.score = null
+  refresh()
+  expect(mean).toHaveTextContent(/—.*Scored accounts 0 \/ 2/)
+})
+
+it('compares target and measured shares without drawing a missing measurement at zero', async () => {
+  const { props, user, button, refresh } = accounts()
+  const account = button(/^#17/).closest('tr')
+  if (!account) throw new Error('Missing account')
+  const row = within(account)
+  expect(
+    row.getByRole('progressbar', { name: 'Target share' })
+  ).toHaveAttribute('aria-valuenow', '60')
+  expect(row.queryByRole('progressbar', { name: 'Actual share' })).toBeNull()
+  props.rows[0].volume = {
+    attempts: 1,
+    first_share: 0,
+    cache_pct: null,
+    success_pct: 0,
+    latency_p95_ms: null,
+  }
+  refresh()
+  expect(
+    row.getByRole('progressbar', { name: 'Actual share' })
+  ).toHaveAttribute('aria-valuenow', '0')
+  const all = button('All metrics')
+  expect(all).toHaveAttribute('aria-pressed', 'false')
+  expect(
+    screen.queryByRole('columnheader', { name: 'Protected weight' })
+  ).toBeNull()
+  await user.click(all)
+  expect(all).toHaveAttribute('aria-pressed', 'true')
+  expect(
+    screen.getByRole('columnheader', { name: 'Protected weight' })
+  ).toBeVisible()
+  expect(read).not.toHaveBeenCalled()
+})
+
+it('opens the matching credential history, toggles its curves locally and returns focus on close', async () => {
+  const { user, button } = accounts()
+  const account = button(/^#17/)
+  vi.mocked(read).mockResolvedValue({
+    items: [
+      {
+        data_as_of: 600,
+        plan: {},
+        lanes: [
+          {
+            channel_id: 17,
+            credential_revision: 'old',
+            actual_model: 'actual',
+            q_pct: 12,
+            share: 0.9,
+          },
+          {
+            channel_id: 17,
+            credential_revision: 'key17',
+            actual_model: 'actual',
+            q_pct: 98,
+            share: 0.35,
+          },
+        ],
+      },
+    ],
+  })
+  await user.click(account)
+  expect(account).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('heading', { name: '#17 Rapid A' })).toHaveFocus()
+  const controls = within(
+    await screen.findByRole('group', { name: 'Latest plan' })
+  )
+  const q = controls.getByRole('button', { name: /Long-term intelligence.*98/ })
+  expect(
+    controls.getByRole('button', { name: /Target share.*35%/ })
+  ).toBeVisible()
+  expect(q).toHaveAttribute('aria-pressed', 'true')
+  await user.click(q)
+  expect(q).toHaveAttribute('aria-pressed', 'false')
+  expect(read).toHaveBeenCalledTimes(1)
+  await user.click(button('Close'))
+  expect(account).toHaveFocus()
+  expect(account).toHaveAttribute('aria-expanded', 'false')
 })
 
 it('finds active incidents on demand and separates the fingerprint from the pelican verdict', async () => {
@@ -253,7 +347,9 @@ it.each(['version', 'remote'] as const)(
     refresh()
     expect(button('Continue')).toBeDisabled()
     await user.click(button('Cancel'))
-    expect(button('Apply mappings (1)')).toBeDisabled()
+    expect(
+      await screen.findByRole('button', { name: 'Apply mappings (1)' })
+    ).toBeDisabled()
     await user.click(button('Undo'))
     expect(button('Apply mappings (0)')).toBeDisabled()
     expect(change).not.toHaveBeenCalled()
@@ -308,7 +404,8 @@ it('separates unavailable cache data from an explicit zero on delivered requests
   row.volume.cache_pct = 0
   refresh()
   const reported = cells.getByText(/Cache samples.*1\s*\/\s*2/).closest('td')
-  expect(reported).toHaveTextContent(/^0(?:\.0+)?%/)
+  if (!reported) throw new Error('Missing cache cell')
+  expect(within(reported).getByText(/^0(?:\.0+)?%$/)).toBeVisible()
   row.volume.delivered = 0
   row.volume.cache_samples = 0
   row.volume.cache_pct = null
@@ -920,4 +1017,88 @@ it('queues a single cache-only pull, respects cooldown and saves the shared SUB 
     'mapping-new'
   )
   expect(read).toHaveBeenCalledWith('/sub-cache', expect.any(AbortSignal))
+})
+
+it('keeps the gateway controls scoped to the active group and permitted views', async () => {
+  openDesk()
+  const tabs = await screen.findByRole('tablist', { name: 'Scheduling views' })
+  expect(
+    within(tabs).getByRole('tab', { name: 'Group accounts' })
+  ).toHaveAttribute('aria-selected', 'true')
+  expect(
+    within(tabs).queryByRole('tab', { name: 'Cost and intelligence' })
+  ).toBeNull()
+  expect(
+    within(tabs).getByRole('tab', { name: 'Intelligence replay and tuning' })
+  ).toBeVisible()
+  const groups = screen.getByRole('navigation', {
+    name: 'Scheduling workbench',
+  })
+  expect(within(groups).getByText('R').closest('a')).toHaveAttribute(
+    'aria-current',
+    'page'
+  )
+  expect(
+    within(groups).getByText('K').closest('a')?.getAttribute('href')
+  ).toContain('/pools/K')
+})
+
+it('marks a failed dispatch and follows the next anomaly to the correct historical plan', async () => {
+  const user = userEvent.setup()
+  const followPlan = vi.fn()
+  const props = {
+    id: 'F',
+    userId: 10,
+    name: 'alias',
+    tab: 'replay',
+    group: { catalog: [] },
+    followPlan,
+  } as unknown as View
+  const start = Date.UTC(2026, 11, 30)
+  vi.mocked(read).mockImplementation(async (path) => {
+    if (path.includes('/plans?')) return { items: [] }
+    return {
+      items: [2, 1, 0].map((i) => ({
+        record_kind: 'dispatch',
+        record_id: i + 1,
+        record_model: 'alias',
+        stamp_ms: start + i * 1000,
+        channel_id: 10 + i,
+        plan_id: `historical-${i}`,
+        decision: 'normal',
+        attempt_result: {
+          stamp_ms: start + i * 1000 + 40,
+          user_outcome: i === 1 ? 'failed' : 'success',
+          latency_ms: 40,
+          ttft_ms: i === 0 ? 0 : 12,
+        },
+      })),
+    }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <Dispatch {...props} />
+    </QueryClientProvider>
+  )
+  expect(
+    await screen.findByRole('group', {
+      name: 'Dispatch latency by event on this page',
+    })
+  ).toBeVisible()
+  expect(screen.getByText(/Flagged events 1/)).toBeVisible()
+  const next = screen.getByRole('button', { name: 'Next anomaly' })
+  await user.click(next)
+  expect(next).toBeDisabled()
+  await user.click(
+    screen.getByRole('button', { name: 'Intelligence history and tuning' })
+  )
+  expect(followPlan).toHaveBeenCalledWith(
+    'quality',
+    { id: 'historical-1', at: start + 1000 },
+    11
+  )
+  expect(change).not.toHaveBeenCalled()
 })

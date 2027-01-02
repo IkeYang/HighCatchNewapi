@@ -25,6 +25,7 @@ import {
 import { EmptyState } from '@/components/empty-state'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
 
 import { usePoolText } from '../pools/labels'
 import {
@@ -100,7 +101,9 @@ export function InputTable(props: Props) {
         placeholder = automatic || t('Account average')
       }
     }
-    if (draft?.[field] != null && !manual && row.saved[field] != null) {
+    const clearing =
+      draft?.[field] != null && !manual && row.saved[field] != null
+    if (clearing) {
       hint = t('Restore automatic')
       missing = false
       placeholder = t('Automatic')
@@ -111,6 +114,15 @@ export function InputTable(props: Props) {
     if (missing && field === 'q_pct' && props.data.quality_at > 0) {
       hint = t('No recent account score')
     }
+    // Removing a saved override requires fresh automatic values from the server.
+    const reading = manual ? Number(raw) : effective
+    const showMeter =
+      props.data.fixed_gateway &&
+      field !== 'cost_rate' &&
+      !clearing &&
+      valid &&
+      reading != null &&
+      Number.isFinite(reading)
     if (manual) hint = t('Manual')
     if (!valid) hint = t('Invalid value')
     return (
@@ -129,6 +141,17 @@ export function InputTable(props: Props) {
             props.edit(row.channel_id, field, e.currentTarget.value)
           }
         />
+        {showMeter && (
+          <Progress
+            value={reading}
+            aria-label={`${labels[field]} #${row.channel_id}`}
+            className={
+              field === 'q_pct'
+                ? 'w-32 max-w-full [&_[data-slot=progress-indicator]]:bg-teal-600 dark:[&_[data-slot=progress-indicator]]:bg-teal-400'
+                : 'w-32 max-w-full [&_[data-slot=progress-indicator]]:bg-indigo-500 dark:[&_[data-slot=progress-indicator]]:bg-indigo-400'
+            }
+          />
+        )}
         <span
           className={
             !valid || (!manual && missing)

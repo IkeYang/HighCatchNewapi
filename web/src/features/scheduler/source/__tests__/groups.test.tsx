@@ -610,3 +610,40 @@ it('brings an account selected in the gateway to the first editable row without 
     within(rows[2]).getByRole('textbox', { name: 'Purchase rate #184' })
   ).toHaveValue('')
 })
+
+it('displays a real zero, hides an unknown cache rate and updates the draft intelligence meter', async () => {
+  const { Wrapper } = fixture()
+  const user = userEvent.setup()
+  const data = operationData()
+  data.fixed_gateway = true
+  data.entries[0].q_pct = 0
+  render(
+    <Editor
+      data={data}
+      loading={false}
+      failed={false}
+      change={vi.fn()}
+      retry={vi.fn()}
+      path='/pools/F/inputs'
+    />,
+    { wrapper: Wrapper }
+  )
+  const name = 'Intelligence (%) #184'
+  expect(screen.getByRole('progressbar', { name })).toHaveAttribute(
+    'aria-valuenow',
+    '0'
+  )
+  expect(
+    screen.queryByRole('progressbar', { name: 'Cache hit (%) #184' })
+  ).toBeNull()
+  const input = screen.getByRole('textbox', { name })
+  await user.type(input, '82')
+  expect(screen.getByRole('progressbar', { name })).toHaveAttribute(
+    'aria-valuenow',
+    '82'
+  )
+  await user.type(input, '0')
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByRole('progressbar', { name })).toBeNull()
+  expect(change).not.toHaveBeenCalled()
+})

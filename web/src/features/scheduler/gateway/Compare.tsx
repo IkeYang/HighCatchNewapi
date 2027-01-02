@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { ChartColumn, Download } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -29,6 +30,7 @@ import { downloadCsv, toCsvLine } from '@/lib/csv'
 import { preview } from '../pools/api'
 import { usePoolText } from '../pools/labels'
 import type { Policy, Replay, Snapshot, TrialRules } from '../quality/types'
+import { ScoreMeter } from './ScoreMeter'
 import { summarizeVariant } from './statistics'
 import type { Profile } from './types'
 
@@ -108,12 +110,20 @@ export function Compare({ path, snapshot, focus, ready, variants }: Props) {
       header: t('Paused account minutes'),
       cell: (s) => number(s.minutes),
     },
-    { id: 'mean', header: t('Time-weighted H'), cell: (s) => number(s.mean) },
+    {
+      id: 'mean',
+      header: t('Time-weighted H'),
+      cell: (s) => (
+        <ScoreMeter value={s.mean} tone='weight' label={t('Time-weighted H')} />
+      ),
+    },
     { id: 'price', header: t('Target cost rate'), cell: (s) => rate(s.rate) },
     {
       id: 'cache',
       header: t('Target cache'),
-      cell: (s) => (s.cache == null ? '—' : `${number(s.cache)}%`),
+      cell: (s) => (
+        <ScoreMeter value={s.cache} percent label={t('Target cache')} />
+      ),
     },
   ]
   function exportResults() {
@@ -168,16 +178,24 @@ export function Compare({ path, snapshot, focus, ready, variants }: Props) {
       <div className='flex flex-wrap items-center gap-2'>
         <Button
           variant='outline'
+          className='h-auto min-h-7 max-w-full whitespace-normal'
           size='sm'
           disabled={!ready || query.isFetching}
           onClick={() => void query.refetch()}
         >
+          <ChartColumn aria-hidden />
           {query.isFetching
             ? t('Calculating...')
             : t('Compare four variants on this snapshot')}
         </Button>
         {query.data && (
-          <Button variant='ghost' size='sm' onClick={exportResults}>
+          <Button
+            variant='ghost'
+            className='h-auto min-h-7 max-w-full whitespace-normal'
+            size='sm'
+            onClick={exportResults}
+          >
+            <Download aria-hidden />
             {t('Export parameters and comparison')}
           </Button>
         )}
@@ -193,6 +211,9 @@ export function Compare({ path, snapshot, focus, ready, variants }: Props) {
             columns={columns}
             data={query.data}
             getRowKey={(s) => s.label}
+            getRowClassName={(_, i) =>
+              i === variants.length ? 'bg-teal-600/10' : undefined
+            }
           />
           <p className='text-muted-foreground text-xs'>
             {t(

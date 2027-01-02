@@ -16,24 +16,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  ChartNoAxesCombined,
+  Columns3,
+  Search,
+} from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  StaticDataTable,
-  type StaticDataTableColumn,
-} from '@/components/data-table'
+import type { StaticDataTableColumn } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
+import { cn } from '@/lib/utils'
 
 import { Pick } from '../pools/Fields'
 import { usePoolText } from '../pools/labels'
 import type { Outcome } from '../quality/monitor-data'
 import { OutcomeText } from '../quality/MonitorDetails'
+import { QualityTable } from '../quality/QualityTable'
 import { useText } from '../quality/use-text'
 import { AccountHistory } from './AccountHistory'
+import { AccountOverview } from './AccountOverview'
 import { Mappings } from './Mappings'
 import {
   accountMatches,
@@ -45,11 +53,23 @@ import type { Row, View } from './types'
 function time(v?: string | null) {
   return v ? Date.parse(v) / 1000 : 0
 }
-function share(n?: number) {
+function share(n?: number | null) {
   return n == null ? null : n * 100
 }
 
-export function Accounts(props: View) {
+const overviewColumns = new Set([
+  'id',
+  'status',
+  'score',
+  'target',
+  'tests',
+  'cost',
+  'cache',
+  'latency',
+  'reference',
+])
+
+export function Accounts(props: View & { now: number }) {
   const { t } = useTranslation()
   const { word, clock, number, pct, rate } = usePoolText()
   const { describe } = useText()
@@ -59,6 +79,18 @@ export function Accounts(props: View) {
   const [by, sort] = useState('target')
   const [reverse, flip] = useState(false)
   const [detail, open] = useState(props.channel)
+  const [expanded, setExpanded] = useState(false)
+  const panel = useId()
+  const opener = useRef<HTMLButtonElement | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (!opener.current) return
+    if (detail != null) heading.current?.focus()
+    else {
+      opener.current.focus()
+      opener.current = null
+    }
+  }, [detail])
   const selected = props.rows.find((r) => r.entry.channel_id === detail)
   const selectedCache = selected?.lane?.sub_cache ?? selected?.accountReference
   const tags = {
@@ -111,9 +143,9 @@ export function Accounts(props: View) {
     .sort((a, b) => (order[by](b) - order[by](a)) * (reverse ? -1 : 1))
   function two(a: React.ReactNode, b: React.ReactNode) {
     return (
-      <div className='space-y-1'>
+      <div className='min-w-0 space-y-1'>
         <div className='font-medium'>{a}</div>
-        <div className='text-muted-foreground text-xs'>{b}</div>
+        <div className='text-muted-foreground text-xs! font-normal!'>{b}</div>
       </div>
     )
   }
@@ -124,7 +156,7 @@ export function Accounts(props: View) {
       plan?.pricing_basis !== 'sub_rate_5' ||
       !plan.score_scale_micros ||
       row.lane?.cost_micros == null ||
-      (row.lane.cost_until != null && row.lane.cost_until * 1000 <= Date.now())
+      (row.lane.cost_until != null && row.lane.cost_until * 1000 <= props.now)
     ) {
       return null
     }
@@ -139,23 +171,31 @@ export function Accounts(props: View) {
     {
       id: 'id',
       header: t('Account and upstream'),
-      className: 'sticky start-0 bg-card z-10 max-w-28 sm:max-w-52',
-      cellClassName: 'sticky start-0 bg-card z-10 max-w-28 sm:max-w-52',
+      className: 'sticky start-0 bg-card z-10 max-w-48',
+      cellClassName:
+        '@[61rem]:sticky @[61rem]:start-0 @[61rem]:bg-card @[61rem]:z-10 @[61rem]:min-w-28 @[61rem]:max-w-48',
       cell: (r) =>
         two(
           <Button
             size='xs'
             variant='link'
-            className='max-w-full px-0'
-            onClick={() =>
+            className='h-auto min-h-7 max-w-full justify-start px-0 text-teal-800 dark:text-teal-300'
+            aria-expanded={detail === r.entry.channel_id}
+            aria-controls={detail === r.entry.channel_id ? panel : undefined}
+            onClick={(event) => {
+              opener.current = event.currentTarget
               open(
                 r.entry.channel_id === detail ? undefined : r.entry.channel_id
               )
-            }
+            }}
           >
-            <span className='truncate' title={r.entry.name}>
+            <span
+              className='line-clamp-2 text-left text-sm! font-semibold! wrap-anywhere whitespace-normal'
+              title={r.entry.name}
+            >
               #{r.entry.channel_id} {r.entry.name}
             </span>
+            <ChartNoAxesCombined aria-hidden='true' className='size-3.5' />
           </Button>,
           <span className='block truncate' title={r.lane?.source_id}>
             {r.lane?.source_id ?? '—'}
@@ -163,66 +203,115 @@ export function Accounts(props: View) {
         ),
     },
     {
-      id: 'score',
-      header: t('Intelligence'),
-      cell: (r) =>
-        two(
-          number(share(r.remote?.latest.score ?? undefined)),
-          <>
-            <span className='hidden sm:inline'>
-              Q {number(r.lane?.q_pct)} · n {number(r.lane?.maturity_n)}
-            </span>
-            <span className='sm:hidden'>
-              H {number(r.lane?.short_quality?.state?.h)}
-            </span>
-          </>
-        ),
-    },
-    {
-      id: 'target',
-      header: t('Target / Actual'),
-      cell: (r) =>
-        two(
-          <span className='text-primary'>{pct(share(r.lane?.share))}</span>,
-          pct(r.volume?.first_share)
-        ),
-    },
-    {
       id: 'status',
       header: t('Status'),
-      cell: (r) =>
-        two(
+      cell: (r) => {
+        const state = status(r)
+        const critical = ['fault', 'paused', 'low', 'review', 'alert'].includes(
+          state
+        )
+        return two(
           <Badge
-            variant={
-              [
-                'selected',
-                'standby',
-                'pending',
-                'unbound',
-                'unsupported',
-                'zero',
-                'break',
-              ].includes(status(r))
-                ? 'secondary'
-                : 'destructive'
-            }
+            variant='secondary'
+            className={cn(
+              'h-auto max-w-full text-xs! whitespace-normal',
+              state === 'selected' &&
+                'bg-teal-500/10 text-teal-800 dark:text-teal-300',
+              needsAttention(r) &&
+                'bg-amber-500/10 text-amber-800 dark:text-amber-300',
+              critical && 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
+            )}
           >
-            {tags[status(r)]}
+            <span
+              aria-hidden='true'
+              className='size-1.5 shrink-0 rounded-full bg-current'
+            />
+            {tags[state]}
           </Badge>,
           <>
-            {r.remote?.latest.mode === 'review' && status(r) !== 'review' && (
+            {r.remote?.latest.mode === 'review' && state !== 'review' && (
               <span className='text-destructive'>{t('Manual review')} · </span>
             )}
             {(r.remote?.latest.alert || r.remote?.latest.mode === 'alert') &&
-              status(r) !== 'alert' && (
+              state !== 'alert' && (
                 <span className='text-destructive'>{t('Alert')} · </span>
               )}
-            {r.lane?.short_quality?.standby && status(r) !== 'standby' && (
+            {r.lane?.short_quality?.standby && state !== 'standby' && (
               <span>{word('quality_standby')} · </span>
             )}
             {reason(r)}
           </>
-        ),
+        )
+      },
+      cellClassName: 'max-w-44 whitespace-normal @[61rem]:min-w-28',
+    },
+    {
+      id: 'score',
+      header: t('Intelligence'),
+      cellClassName: '@[61rem]:min-w-24',
+      cell: (r) => {
+        const score = share(r.remote?.latest.score)
+        return two(
+          <div className='flex items-baseline gap-1.5'>
+            <strong
+              className={cn(
+                'text-lg! leading-tight font-semibold! tabular-nums',
+                score != null && 'text-teal-700 dark:text-teal-300',
+                accountMatches(r, 'low') && 'text-rose-700 dark:text-rose-300'
+              )}
+            >
+              {number(score)}
+            </strong>
+            <span className='text-muted-foreground text-xs! font-normal!'>
+              n {number(r.lane?.maturity_n)}
+            </span>
+          </div>,
+          <span className='inline-flex flex-wrap gap-x-2'>
+            <span title={t('Long-term intelligence')}>
+              Q {number(r.lane?.q_pct)}
+            </span>
+            <span title={t('Short-term protection')}>
+              H {number(r.lane?.short_quality?.state?.h)}
+            </span>
+          </span>
+        )
+      },
+    },
+    {
+      id: 'target',
+      header: t('Target / Actual'),
+      cell: (row) => {
+        const target = share(row.lane?.share)
+        const actual = row.volume?.first_share
+        return (
+          <div className='grid min-w-24 grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 tabular-nums'>
+            {target == null ? (
+              <span />
+            ) : (
+              <Progress
+                value={target}
+                aria-label={t('Target share')}
+                className='[&_[data-slot=progress-indicator]]:bg-teal-600 dark:[&_[data-slot=progress-indicator]]:bg-teal-400'
+              />
+            )}
+            <span className='text-end font-semibold! text-teal-700 dark:text-teal-300'>
+              {pct(target)}
+            </span>
+            {actual == null ? (
+              <span />
+            ) : (
+              <Progress
+                value={actual}
+                aria-label={t('Actual share')}
+                className='[&_[data-slot=progress-indicator]]:bg-indigo-500 dark:[&_[data-slot=progress-indicator]]:bg-indigo-400'
+              />
+            )}
+            <span className='text-end text-indigo-700 dark:text-indigo-300'>
+              {pct(actual)}
+            </span>
+          </div>
+        )
+      },
     },
     {
       id: 'tests',
@@ -277,7 +366,7 @@ export function Accounts(props: View) {
               volume.delivered > 0 &&
               volume.cache_samples != null && (
                 <span
-                  className='text-muted-foreground ms-2 text-xs font-normal'
+                  className='text-muted-foreground block text-xs! font-normal! @[74rem]:ms-2 @[74rem]:inline'
                   title={t('Deliveries with cache data / Total deliveries')}
                 >
                   {t('Cache samples')} {number(volume.cache_samples)} /{' '}
@@ -286,6 +375,17 @@ export function Accounts(props: View) {
               )}
           </>,
           pct(volume?.success_pct)
+        ),
+    },
+    {
+      id: 'latency',
+      header: t('Requests / P95'),
+      cell: (r) =>
+        two(
+          number(r.volume?.attempts),
+          r.volume?.latency_p95_ms == null
+            ? '—'
+            : `${number(r.volume.latency_p95_ms)} ms`
         ),
     },
     {
@@ -312,8 +412,9 @@ export function Accounts(props: View) {
         return two(
           <span className={used ? 'text-primary font-semibold' : ''}>
             {pct(ref.cache_pct)}{' '}
-            <span className='text-muted-foreground text-xs font-normal'>
-              · {t('Models')} {number(ref.model_count)} · {t('Requests')}{' '}
+            <span className='text-muted-foreground block text-xs! font-normal! @[74rem]:inline'>
+              <span className='hidden @[74rem]:inline'>· </span>
+              {t('Models')} {number(ref.model_count)} · {t('Requests')}{' '}
               {number(ref.requests)}
             </span>
           </span>,
@@ -341,17 +442,6 @@ export function Accounts(props: View) {
           s.held ? t('Held') : pct(share(s.target))
         )
       },
-    },
-    {
-      id: 'latency',
-      header: t('Requests / P95'),
-      cell: (r) =>
-        two(
-          number(r.volume?.attempts),
-          r.volume?.latency_p95_ms == null
-            ? '—'
-            : `${number(r.volume.latency_p95_ms)} ms`
-        ),
     },
     {
       id: 'expiry',
@@ -407,15 +497,22 @@ export function Accounts(props: View) {
   const counts = supported.filter((r) => r.link).length
   const q = selected?.remote?.latest
   return (
-    <div className='space-y-3 text-sm'>
-      <div className='flex flex-wrap items-center gap-2'>
-        <Input
-          className='w-52 max-w-full'
-          value={search}
-          placeholder={t('Find account or upstream')}
-          aria-label={t('Search')}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+    <div className='min-w-0 space-y-3 text-sm'>
+      <AccountOverview {...props} />
+      <div className='bg-card flex flex-wrap items-center gap-2 rounded-2xl border p-3 shadow-xs'>
+        <div className='relative min-w-0 basis-full sm:basis-52'>
+          <Search
+            aria-hidden='true'
+            className='text-muted-foreground pointer-events-none absolute start-2 top-1/2 size-4 -translate-y-1/2'
+          />
+          <Input
+            className='w-full ps-8'
+            value={search}
+            placeholder={t('Find account or upstream')}
+            aria-label={t('Search')}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
         <Pick
           compact
           label={t('Status')}
@@ -442,6 +539,11 @@ export function Accounts(props: View) {
           onChange={sort}
         />
         <Button variant='outline' size='sm' onClick={() => flip(!reverse)}>
+          {reverse ? (
+            <ArrowUpNarrowWide aria-hidden='true' />
+          ) : (
+            <ArrowDownWideNarrow aria-hidden='true' />
+          )}
           {reverse ? t('Ascending') : t('Descending')}
         </Button>
         <label className='flex items-center gap-2'>
@@ -454,17 +556,44 @@ export function Accounts(props: View) {
             {number(attention)}
           </Badge>
         </label>
-        <span className='text-muted-foreground ms-auto text-xs'>
-          {t('Linked for this model')} {counts}/{supported.length} ·{' '}
+        <span className='text-muted-foreground ms-auto text-xs tabular-nums'>
+          {props.sensitive && props.directory && (
+            <>
+              {t('Linked for this model')} {number(counts)}/
+              {number(supported.length)} ·{' '}
+            </>
+          )}
           {t('Beijing time')}
         </span>
+        <Button
+          size='sm'
+          variant={expanded ? 'secondary' : 'outline'}
+          aria-pressed={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <Columns3 aria-hidden='true' />
+          {t('All metrics')}
+        </Button>
       </div>
       {selected && (
-        <div className='bg-muted/30 grid gap-3 rounded-xl border p-4 sm:grid-cols-3'>
-          {two(
-            `#${selected.entry.channel_id} ${selected.entry.name}`,
-            selected.link?.account_id ?? t('Unbound')
-          )}
+        <section
+          id={panel}
+          aria-labelledby={`${panel}-title`}
+          className='bg-card grid min-w-0 grid-cols-2 gap-3 rounded-2xl border border-teal-600/30 p-4 tabular-nums shadow-xs sm:grid-cols-3 [&>*]:wrap-anywhere'
+        >
+          <div>
+            <h3
+              id={`${panel}-title`}
+              tabIndex={-1}
+              ref={heading}
+              className='scroll-mt-28 text-base font-semibold text-teal-800 dark:text-teal-300'
+            >
+              #{selected.entry.channel_id} {selected.entry.name}
+            </h3>
+            <p className='text-muted-foreground text-xs'>
+              {selected.link?.account_id ?? t('Unbound')}
+            </p>
+          </div>
           {two(
             selected.remote?.latest.name ?? '—',
             `DMIT1 · ${selected.remote?.channel_id ?? '—'}`
@@ -511,7 +640,7 @@ export function Accounts(props: View) {
             </>
           )}
           <AccountHistory selected={selected} view={props} />
-          <div className='col-span-full flex flex-wrap gap-2'>
+          <div className='col-span-full flex flex-wrap gap-2 [&_button]:h-auto [&_button]:min-h-7 [&_button]:max-w-full [&_button]:whitespace-normal'>
             {selected.remote && (
               <Button
                 size='sm'
@@ -547,25 +676,31 @@ export function Accounts(props: View) {
               {t('Close')}
             </Button>
           </div>
-        </div>
+        </section>
       )}
-      <StaticDataTable
-        columns={columns}
-        data={visible}
-        getRowKey={(r) => r.entry.channel_id}
-        emptyContent={t('No matching accounts')}
-        tableClassName='text-xs tabular-nums'
-        getRowClassName={(r) => {
-          if (r.entry.channel_id === detail) return 'bg-accent'
-          if (
-            ['fault', 'paused', 'low', 'review', 'alert'].includes(status(r))
-          ) {
-            return 'bg-destructive/5'
+      <div className='bg-card [&_th]:bg-muted overflow-hidden rounded-2xl shadow-xs [&_td]:tabular-nums [&_th]:text-xs! [&_th]:font-medium! [&>div]:rounded-2xl'>
+        <QualityTable
+          layout='monitor'
+          columns={
+            expanded
+              ? columns
+              : columns.filter((column) => overviewColumns.has(column.id))
           }
-          if (needsAttention(r)) return 'bg-amber-500/5'
-        }}
-      />
-      <p className='text-muted-foreground text-xs'>
+          data={visible}
+          getRowKey={(r) => String(r.entry.channel_id)}
+          emptyContent={t('No matching accounts')}
+          getRowClassName={(r) => {
+            if (r.entry.channel_id === detail) return 'bg-teal-500/10'
+            if (
+              ['fault', 'paused', 'low', 'review', 'alert'].includes(status(r))
+            ) {
+              return 'bg-destructive/5'
+            }
+            if (needsAttention(r)) return 'bg-amber-500/5'
+          }}
+        />
+      </div>
+      <p className='text-muted-foreground text-xs leading-relaxed'>
         {t(
           'Q is the long-term grade. n counts maturity samples. H is short-term protection.'
         )}{' '}

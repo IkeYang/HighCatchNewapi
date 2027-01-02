@@ -435,3 +435,119 @@ it('opens the revision-matched source from a gateway account and lets the operat
   await user.click(screen.getByRole('button', { name: 'Clear filters' }))
   expect(screen.getByText('First')).toBeVisible()
 })
+
+it('filters the live score breakdown by keyboard and separates valid zeros, partial scores and expired results', async () => {
+  vi.mocked(read).mockResolvedValue(
+    snapshot(
+      [
+        { ...row, name: 'Full' },
+        { ...row, name: 'Zero', channel_id: 43, score: 0, pelican: 'alert' },
+        {
+          ...row,
+          name: 'Legacy',
+          channel_id: 44,
+          policy_version: 'pelican80-fp20-v1',
+          score: 0.8,
+        },
+        { ...row, name: 'Old', channel_id: 45, valid_until: asOf },
+        { ...row, name: 'Malformed', channel_id: 46, score: 0.8 },
+      ],
+      true
+    )
+  )
+  const user = setup()
+  const valid = await screen.findByRole('button', {
+    name: /Valid combinations/,
+  })
+  expect(valid).toHaveAccessibleName('Valid combinations 3 / 5')
+  expect(screen.getByRole('button', { name: 'Perfect score 1' })).toBeVisible()
+  const partial = screen.getByRole('button', { name: 'Partial score 1' })
+  partial.focus()
+  await user.keyboard('{Enter}')
+  expect(partial).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByText('Historical score · 0.8')).toBeVisible()
+  expect(
+    screen.getByRole('progressbar', { name: 'Score · Legacy · A' })
+  ).toHaveAttribute('aria-valuenow', '80')
+  expect(screen.getByText(/Valid until.*10:46:00/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Zero score 1' }))
+  expect(partial).toHaveAttribute('aria-pressed', 'false')
+  expect(
+    screen.getByRole('progressbar', { name: 'Score · Zero · A' })
+  ).toHaveAttribute('aria-valuenow', '0')
+  const unavailable = screen.getByRole('button', {
+    name: 'Unavailable scores 2',
+  })
+  await user.click(unavailable)
+  expect(screen.getByText('Expired')).toBeVisible()
+  expect(screen.getByText('Invalid')).toBeVisible()
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  await user.click(unavailable)
+  expect(screen.getAllByRole('row')).toHaveLength(6)
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('updates the distribution and alert counts for the selected model before status filters', async () => {
+  vi.mocked(read).mockResolvedValue(
+    snapshot(
+      [
+        { ...row, name: 'Operator', alert: true },
+        {
+          ...row,
+          name: 'Operator',
+          actual_model: 'B',
+          status: 'missing',
+          score: null,
+        },
+      ],
+      true
+    )
+  )
+  const user = setup()
+  await user.click(await screen.findByRole('button', { name: /Open alerts/ }))
+  await user.click(screen.getByRole('combobox', { name: 'Actual Model' }))
+  await user.click(await screen.findByRole('option', { name: 'B' }))
+  expect(screen.getByRole('button', { name: /Open alerts/ })).toHaveTextContent(
+    '0'
+  )
+  expect(screen.getByText('No matches')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Unavailable scores 1' }))
+  expect(screen.getByText('Missing')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Perfect score 0' })).toBeVisible()
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('shows the selected Pelican image and releases its URL when the dialog closes', async () => {
+  const revokeObjectURL = vi.fn()
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = () => 'blob:monitor-preview'
+      static revokeObjectURL = revokeObjectURL
+    }
+  )
+  try {
+    vi.mocked(read).mockResolvedValueOnce(snapshot()).mockResolvedValueOnce({
+      probe_id: dual,
+      scope: 'both',
+      image: true,
+      pelican: 'pass',
+      fingerprint: 'alert',
+    })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: new Blob([], { type: 'image/png' }),
+    })
+    const user = setup()
+    await user.click(await screen.findByRole('button', { name: /Pelican/ }))
+    expect(
+      await screen.findByRole('img', { name: 'Original Pelican image' })
+    ).toHaveAttribute('src', 'blob:monitor-preview')
+    expect(screen.getByRole('dialog')).toHaveTextContent('Fingerprint · Failed')
+    await user.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:monitor-preview')
+    )
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

@@ -17,11 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { CircleCheck, CircleHelp, TriangleAlert } from 'lucide-react'
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { api } from '@/lib/api'
 import {
@@ -101,13 +103,42 @@ export function MonitorError(props: { error: unknown; retry: () => void }) {
   return <ErrorState className='min-h-32' title={title} onRetry={props.retry} />
 }
 
-export function OutcomeText(props: { value: Outcome }) {
+export function OutcomeText(props: { value: Outcome; detailed?: boolean }) {
   const { t } = useTranslation()
-  if (props.value === 'pass') return t('Passed')
-  if (props.value === 'alert') {
-    return <span className='text-destructive'>{t('Failed')}</span>
+  if (!props.detailed) {
+    if (props.value === 'pass') return t('Passed')
+    if (props.value === 'alert') {
+      return <span className='text-destructive'>{t('Failed')}</span>
+    }
+    return t('Unknown')
   }
-  return t('Unknown')
+  const outcomes = {
+    pass: {
+      label: t('Passed'),
+      icon: CircleCheck,
+      color: 'text-teal-700 dark:text-teal-300',
+    },
+    alert: {
+      label: t('Failed'),
+      icon: TriangleAlert,
+      color: 'text-rose-700 dark:text-rose-300',
+    },
+    unknown: {
+      label: t('Unknown'),
+      icon: CircleHelp,
+      color: 'text-muted-foreground',
+    },
+  }
+  const outcome = outcomes[props.value ?? 'unknown'] ?? outcomes.unknown
+  return (
+    <StatusBadge
+      type='text'
+      label={outcome.label}
+      copyable={false}
+      icon={outcome.icon}
+      className={outcome.color}
+    />
+  )
 }
 
 type ProbeProps = { id: string; userId: number; onRevision: () => void }
@@ -133,12 +164,12 @@ function OriginalImage(props: ProbeProps) {
     gcTime: 0,
     meta: { errorToast: false },
   })
-  const [src, setSrc] = useState<string>()
+  const image = useRef<HTMLImageElement>(null)
   const conflict = useRevisionRefresh(query.error, props.onRevision)
   useEffect(() => {
-    if (!query.data) return
+    if (!query.data || !image.current) return
     const url = URL.createObjectURL(query.data)
-    setSrc(url)
+    image.current.src = url
     return () => URL.revokeObjectURL(url)
   }, [query.data])
   if (conflict) return null
@@ -150,11 +181,11 @@ function OriginalImage(props: ProbeProps) {
       <MonitorError error={query.error} retry={() => void query.refetch()} />
     )
   }
-  if (!src) return <LoadingState inline />
+  if (!query.data) return <LoadingState inline />
   return (
     <img
-      src={src}
-      className='max-w-full rounded-lg'
+      ref={image}
+      className='mx-auto max-h-[55svh] max-w-full rounded-xl border object-contain'
       alt={t('Original Pelican image')}
     />
   )
@@ -178,25 +209,34 @@ export function Probe(props: ProbeProps & { kind: ProbeKind }) {
   }
   const single = probe.scope === 'fp'
   return (
-    <div className='space-y-3 text-sm break-all'>
-      <div className='text-muted-foreground text-xs'>{probe.probe_id}</div>
-      <div>
-        {probe.state} · {probe.source} · {probe.policy_version}
-        <div>
+    <div className='space-y-3 text-sm wrap-anywhere'>
+      <div className='grid gap-2 sm:grid-cols-2'>
+        <div className='bg-muted/50 flex flex-wrap items-center gap-1.5 rounded-xl border p-3'>
+          {t('Fingerprint')} ·{' '}
+          <OutcomeText value={probe.fingerprint} detailed />
+        </div>
+        {single ? (
+          <div className='text-muted-foreground flex items-center px-3 text-xs'>
+            {t('Fingerprint only')}
+          </div>
+        ) : (
+          <div className='bg-muted/50 flex flex-wrap items-center gap-1.5 rounded-xl border p-3'>
+            {t('Pelican')} · <OutcomeText value={probe.pelican} detailed />
+          </div>
+        )}
+      </div>
+      <div className='space-y-1 text-xs'>
+        <div className='tabular-nums'>
           {clock(Date.parse(probe.created ?? ''))} →{' '}
           {clock(Date.parse(probe.finished ?? ''))} · {t('Beijing time')}
         </div>
-      </div>
-      <div>
-        {t('Fingerprint')} · <OutcomeText value={probe.fingerprint} />
-      </div>
-      {single ? (
-        <div>{t('Fingerprint only')}</div>
-      ) : (
-        <div>
-          {t('Pelican')} · <OutcomeText value={probe.pelican} />
+        <div className='text-muted-foreground'>
+          {[probe.state, probe.source, probe.policy_version]
+            .filter(Boolean)
+            .join(' · ')}
         </div>
-      )}
+        <div className='text-muted-foreground font-mono'>{probe.probe_id}</div>
+      </div>
       {!single &&
         props.kind === 'pelican' &&
         (probe.image ? (
@@ -233,7 +273,6 @@ export function Costs(props: { userId: number }) {
     [t('Image review estimate'), cny(total.judge_estimate_cny)],
     [t('Incomplete rounds'), number(total.incomplete_rounds)],
     [t('Pending'), number(total.pending)],
-    [t('Estimated total'), cny(total.known_estimate_cny)],
   ]
   return (
     <div className='space-y-3 text-sm'>
@@ -241,9 +280,18 @@ export function Costs(props: { userId: number }) {
         {data.date} · {t('As of')} {clock(Date.parse(data.until_exclusive))} ·{' '}
         {t('Beijing time')}
       </div>
+      <dl className='flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-500/25 bg-teal-500/5 px-4 py-3'>
+        <dt className='font-medium'>{t('Estimated total')}</dt>
+        <dd className='text-xl font-semibold tracking-tight text-teal-700 tabular-nums dark:text-teal-300'>
+          {cny(total.known_estimate_cny)}
+        </dd>
+      </dl>
       <dl className='divide-y'>
         {rows.map(([label, value]) => (
-          <div key={label} className='flex flex-wrap justify-between gap-2 py-2'>
+          <div
+            key={label}
+            className='flex flex-wrap justify-between gap-2 py-2'
+          >
             <dt>{label}</dt>
             <dd className='font-medium tabular-nums'>{value}</dd>
           </div>

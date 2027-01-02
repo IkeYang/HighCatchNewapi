@@ -10,7 +10,7 @@
     "Alert status unknown": "當時警示狀態未知",
     "Alert still open": "警示未解除",
     "All accounts": "所有帳號",
-    "All monitored channels": "監測線路總數",
+    "All monitored channels": "全部監測線路",
     "All paused. Rescue only.": "全部暫停，僅可使用備援路由。",
     "All upstreams": "全部上游",
     "Applied in the current plan": "目前計畫已套用",
@@ -474,6 +474,18 @@
     "Account groups with usage": "筆帳號群組關係有用量",
     "SUB cache by model (historical)": "主站分模型快取（歷史）",
     "SUB cache · All models · 1h": "主站快取 · 全模型 1 小時",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 提供共用唯讀快照。快取優先採用手動設定，其次為 V7 實測，缺少時採用主站同一帳號過去 60 分鐘的全模型加權平均值。"
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 提供共用唯讀快照。快取優先採用手動設定，其次為 V7 實測，缺少時採用主站同一帳號過去 60 分鐘的全模型加權平均值。",
+    "Dispatch latency by event on this page": "本頁派發延遲",
+    "Flagged events": "異常事件",
+    "Mean valid score": "有效智力平均分",
+    "Scored accounts": "有效評分帳號",
+    "Largest target share": "最高目標份額",
+    "All metrics": "全部指標",
+    "Latest plan": "最近一份計畫",
+    "Long-term intelligence": "長期智力",
+    "Score distribution": "評分分布",
+    "Partial score": "中間分",
+    "Zero score": "零分",
+    "Unavailable scores": "暫無有效分"
   }
 }

@@ -474,6 +474,18 @@
     "Account groups with usage": "liên kết tài khoản và nhóm có sử dụng",
     "SUB cache by model (historical)": "Bộ nhớ đệm SUB theo mô hình (lịch sử)",
     "SUB cache · All models · 1h": "Bộ nhớ đệm SUB · Tất cả mô hình · 1 giờ",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 dùng bản chụp chung chỉ đọc. Ưu tiên giá trị thủ công, sau đó là số liệu V7, cuối cùng là trung bình trượt của mọi mô hình trên tài khoản SUB."
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 dùng bản chụp chung chỉ đọc. Ưu tiên giá trị thủ công, sau đó là số liệu V7, cuối cùng là trung bình trượt của mọi mô hình trên tài khoản SUB.",
+    "Dispatch latency by event on this page": "Độ trễ phân phối theo sự kiện trên trang này",
+    "Flagged events": "Sự kiện cần chú ý",
+    "Mean valid score": "Điểm hợp lệ trung bình",
+    "Scored accounts": "Tài khoản có điểm",
+    "Largest target share": "Tỷ trọng mục tiêu lớn nhất",
+    "All metrics": "Tất cả chỉ số",
+    "Latest plan": "Kế hoạch mới nhất",
+    "Long-term intelligence": "Điểm trí tuệ dài hạn",
+    "Score distribution": "Phân bố điểm",
+    "Partial score": "Điểm trung gian",
+    "Zero score": "Điểm 0",
+    "Unavailable scores": "Chưa có điểm hợp lệ"
   }
 }

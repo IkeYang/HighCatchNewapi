@@ -345,3 +345,20 @@ it('shows saved custom long-term settings and copies them with the curve, preser
     'operation-new'
   )
 })
+
+it('makes the compared weight at each knot readable without hovering the curve', async () => {
+  const { user } = await desk()
+  expect(screen.getByRole('group', { name: 'Score to weight' })).toBeVisible()
+  expect(
+    screen.getByRole('group', { name: 'Simulated decline and recovery' })
+  ).toBeVisible()
+  const details = screen.getByText('Smoothed score · Current / Preview')
+  await user.click(details)
+  expect(screen.getByText('S = 50').nextElementSibling).toHaveTextContent(
+    '10% → 10%'
+  )
+  expect(screen.getByText('S = 95').nextElementSibling).toHaveTextContent(
+    '100% → 100%'
+  )
+  expect(change).not.toHaveBeenCalled()
+})

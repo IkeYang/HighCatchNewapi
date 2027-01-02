@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { History, Settings2, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -210,7 +211,7 @@ export default function Strategy(props: View) {
   const last = versions[1]
   return (
     <div className='space-y-4'>
-      <div className='flex flex-wrap items-center gap-2'>
+      <div className='bg-card flex flex-wrap items-center gap-2 rounded-2xl border p-3 shadow-xs'>
         <Pick
           compact
           label={t('Apply to')}
@@ -236,6 +237,7 @@ export default function Strategy(props: View) {
             setInherit(false)
           }}
         >
+          <Undo2 aria-hidden />
           {t('Undo')}
         </Button>
         <Button
@@ -283,6 +285,7 @@ export default function Strategy(props: View) {
             })
           }}
         >
+          <History aria-hidden />
           {t('Replay real history')}
         </Button>
         <Button
@@ -331,8 +334,12 @@ export default function Strategy(props: View) {
           after={selected}
         />
       )}
-      <details className='bg-card rounded-xl border p-4'>
+      <details className='bg-card rounded-2xl border p-4 shadow-xs'>
         <summary className='cursor-pointer text-sm font-semibold'>
+          <Settings2
+            aria-hidden
+            className='me-1 inline size-4 text-teal-700 dark:text-teal-300'
+          />
           {t('Advanced settings')}
         </summary>
         <div className='mt-4 grid gap-5 lg:grid-cols-[minmax(300px,420px)_minmax(0,1fr)]'>

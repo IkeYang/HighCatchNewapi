@@ -234,6 +234,7 @@ it('moves a curve point from the keyboard and prevents saving a decreasing curve
   await user.keyboard('{ArrowUp}')
   const input = screen.getByRole('spinbutton', { name: 'C(50) %' })
   expect(input).toHaveValue(11)
+  expect(screen.getByText('Curve weight C')).toHaveTextContent('11%')
   fireEvent.change(input, { target: { value: 40 } })
   expect(screen.getByRole('button', { name: 'Save to group F' })).toBeDisabled()
   expect(screen.getByRole('alert')).toHaveTextContent(

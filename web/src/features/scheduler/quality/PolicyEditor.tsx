@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Slider } from '@/components/ui/slider'
@@ -29,7 +29,7 @@ import { policySchema, type Policy } from './types'
 type NumericKey = Exclude<keyof Policy, 'fastOn' | 'stopOn'>
 type Knot = 'y0' | 'y50' | 'y80' | 'y90' | 'top'
 const knots: Knot[] = ['y0', 'y50', 'y80', 'y90', 'top']
-const colors = { R: 'var(--chart-2)', F: 'var(--chart-1)', K: 'var(--chart-3)' }
+const colors = { R: '#0d9488', F: '#6366f1', K: '#d97706' }
 
 type Props = {
   policy: Policy
@@ -63,6 +63,8 @@ function bounds(p: Policy, key: Knot): [number, number] {
 function Curve(props: Props) {
   const { t } = useTranslation()
   const p = props.policy
+  const fillId = useId()
+  const [activeKnot, setActiveKnot] = useState<Knot>()
   const [dragging, setDragging] = useState<Knot>()
   const x = (value: number) => 32 + value * 2.8
   const y = (value: number) => 165 - value * 1.5
@@ -70,8 +72,21 @@ function Curve(props: Props) {
     const [lo, hi] = bounds(p, key)
     props.edit(key, Math.min(hi, Math.max(lo, Math.round(v))))
   }
+  const selected = dragging ?? activeKnot ?? 'top'
+  const [score, weight] = axes(p, selected)
   return (
-    <div>
+    <div className='min-w-0'>
+      <div className='bg-muted/40 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg p-2 text-xs tabular-nums'>
+        <span>
+          {t('Smoothed score')} S <strong className='text-base'>{score}</strong>
+        </span>
+        <span>
+          {t('Curve weight')} C{' '}
+          <strong className='text-base text-teal-700 dark:text-teal-300'>
+            {weight}%
+          </strong>
+        </span>
+      </div>
       <div className='flex flex-wrap gap-3 text-xs'>
         {poolIds.map((id) => (
           <span key={id} className='inline-flex items-center gap-1'>
@@ -89,6 +104,29 @@ function Curve(props: Props) {
         role='group'
         aria-label={t('Smoothing score S to curve weight C')}
       >
+        <defs>
+          <linearGradient id={fillId} x1='0' y1='0' x2='0' y2='1'>
+            <stop
+              offset='0%'
+              stopColor={colors[props.pool]}
+              stopOpacity={0.18}
+            />
+            <stop
+              offset='100%'
+              stopColor={colors[props.pool]}
+              stopOpacity={0.02}
+            />
+          </linearGradient>
+        </defs>
+        <polygon
+          points={`32,165 ${knots
+            .map((key) => {
+              const [a, b] = axes(p, key)
+              return `${x(a)},${y(b)}`
+            })
+            .join(' ')} 312,15 312,165`}
+          fill={`url(#${fillId})`}
+        />
         {[0, 50, 80, 100].map((v) => (
           <g key={v} fontSize={10} fill='currentColor'>
             <path
@@ -129,6 +167,13 @@ function Curve(props: Props) {
             />
           )
         })}
+        <path
+          fill='none'
+          d={`M32 ${y(weight)}H${x(score)}V165`}
+          stroke={colors[props.pool]}
+          strokeDasharray='3 3'
+          opacity={0.6}
+        />
         {knots.map((key) => {
           const [a, b] = axes(p, key)
           const [lo, hi] = bounds(p, key)
@@ -146,6 +191,8 @@ function Curve(props: Props) {
               aria-valuemax={hi}
               aria-valuenow={p[key]}
               aria-orientation={key === 'top' ? 'horizontal' : 'vertical'}
+              onFocus={() => setActiveKnot(key)}
+              onPointerEnter={() => setActiveKnot(key)}
               onKeyDown={(e) => {
                 const values: Record<string, number> = {
                   Home: lo,
@@ -188,7 +235,7 @@ function Curve(props: Props) {
                 className='group-focus-visible:stroke-ring'
               />
               <circle
-                r={dragging === key ? 6 : 4}
+                r={selected === key ? 5.5 : 4}
                 fill='var(--card)'
                 stroke={colors[props.pool]}
                 strokeWidth={2.5}
@@ -251,7 +298,7 @@ export function PolicyEditor(props: Props) {
     const count = quick ? 'fastN' : 'stopN'
     const title = quick ? t('Fast reduction') : t('Severe pause')
     return (
-      <div className='space-y-3 border-t pt-3'>
+      <div className='bg-muted/25 space-y-3 rounded-xl border p-3'>
         <div className='flex items-center justify-between text-sm font-medium'>
           {title}
           <Switch

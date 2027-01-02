@@ -474,6 +474,18 @@
     "Account groups with usage": "Account groups with usage",
     "SUB cache by model (historical)": "SUB cache by model (historical)",
     "SUB cache · All models · 1h": "SUB cache · All models · 1h",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models."
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.",
+    "Dispatch latency by event on this page": "Dispatch latency by event on this page",
+    "Flagged events": "Flagged events",
+    "Mean valid score": "Mean valid score",
+    "Scored accounts": "Scored accounts",
+    "Largest target share": "Largest target share",
+    "All metrics": "All metrics",
+    "Latest plan": "Latest plan",
+    "Long-term intelligence": "Long-term intelligence",
+    "Score distribution": "Score distribution",
+    "Partial score": "Partial score",
+    "Zero score": "Zero score",
+    "Unavailable scores": "Unavailable scores"
   }
 }

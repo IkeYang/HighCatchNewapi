@@ -97,7 +97,7 @@ function PoolLinks(props: { id: PoolId; lab?: boolean }) {
 export default function QualityDesk(props: Props) {
   const { t } = useTranslation()
   return (
-    <div className='min-w-0 space-y-4'>
+    <div className='min-w-0 space-y-4 [--primary-foreground:white] [--primary:var(--color-teal-700)] [--radius:0.625rem] dark:[--primary-foreground:var(--color-teal-950)] dark:[--primary:var(--color-teal-300)]'>
       {props.lab && (
         <div className='flex flex-wrap items-center justify-between gap-3'>
           <div>
@@ -122,7 +122,7 @@ function LiveMonitor(props: { userId: number; replay?: MonitorReplay }) {
   const [expanded, setExpanded] = useState(false)
   return (
     <Accordion
-      className='bg-card rounded-xl border border-teal-600/25 px-4 shadow-xs'
+      className='bg-card rounded-2xl border border-teal-600/25 px-4 shadow-xs'
       value={expanded ? ['monitor'] : []}
       onValueChange={(values) => setExpanded(values.length > 0)}
     >
@@ -294,7 +294,7 @@ function Workspace(
             : undefined
         }
       />
-      <header className='bg-card z-10 flex flex-wrap items-center gap-2 rounded-xl border px-4 py-3 shadow-xs sm:gap-3 lg:sticky lg:top-0'>
+      <header className='bg-card z-10 flex flex-wrap items-center gap-2 rounded-2xl border px-4 py-3 shadow-xs sm:gap-3 2xl:sticky 2xl:top-0'>
         <div className='min-w-0 basis-full space-y-1 xl:flex-1'>
           <div className='flex flex-wrap items-center gap-2 text-sm font-semibold'>
             {title} <Badge variant='secondary'>v{cfg.version}</Badge>
@@ -414,7 +414,7 @@ function Workspace(
       )}
       <div className='grid min-w-0 items-start gap-4 lg:grid-cols-[296px_minmax(0,1fr)] xl:grid-cols-[338px_minmax(0,1fr)]'>
         <details
-          className='bg-card min-w-0 rounded-xl border p-4 shadow-xs lg:sticky lg:top-32 lg:max-h-[calc(100svh-9rem)] lg:overflow-y-auto'
+          className='bg-card min-w-0 rounded-2xl border p-4 shadow-xs lg:sticky lg:top-3 lg:max-h-[calc(100svh-2rem)] lg:overflow-y-auto 2xl:top-32 2xl:max-h-[calc(100svh-9rem)]'
           open={edited ?? desktop}
           onToggle={(e) => setEdited(e.currentTarget.open)}
         >

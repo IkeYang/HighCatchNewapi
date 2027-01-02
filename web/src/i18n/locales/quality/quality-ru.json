@@ -474,6 +474,18 @@
     "Account groups with usage": "связей аккаунтов с группами с данными",
     "SUB cache by model (historical)": "Кэш SUB по модели (архив)",
     "SUB cache · All models · 1h": "Кэш SUB · Все модели за час",
-    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 использует общий снимок только для чтения. Приоритет у ручных значений, затем у измерений V7, затем у скользящего среднего по всем моделям аккаунта SUB."
+    "DMIT1 uses a shared read-only snapshot. Cache priority is manual, measured V7, then the rolling SUB account average across all models.": "DMIT1 использует общий снимок только для чтения. Приоритет у ручных значений, затем у измерений V7, затем у скользящего среднего по всем моделям аккаунта SUB.",
+    "Dispatch latency by event on this page": "Задержка отправки по событиям на странице",
+    "Flagged events": "Отмеченные события",
+    "Mean valid score": "Средний действительный балл",
+    "Scored accounts": "Аккаунты с оценкой",
+    "Largest target share": "Максимальная целевая доля",
+    "All metrics": "Все показатели",
+    "Latest plan": "Последний план",
+    "Long-term intelligence": "Долгосрочный балл интеллекта",
+    "Score distribution": "Распределение оценок",
+    "Partial score": "Промежуточная оценка",
+    "Zero score": "Нулевая оценка",
+    "Unavailable scores": "Нет действующей оценки"
   }
 }
