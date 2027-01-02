@@ -141,3 +141,40 @@ it('keeps every incident filter available on a paused account', () => {
   }
   expect(accountMatches(item, 'recovery')).toBe(false)
 })
+
+it('keeps shared alerts and scores but uses only a live supplier quote for this V7 key', () => {
+  const now = Date.parse(dual)
+  const raw = { ...row, alert: true, rate_valid_until: until }
+  const local = { channel: 26, scale: 1_000_000 }
+  const lane = {
+    channel_id: 26,
+    cost_micros: 73000,
+    cost_status: 'supplier_api',
+    cost_until: Date.parse(until) / 1000,
+  } as Row['lane']
+  const read = (value?: Row['lane']) =>
+    boundReading(raw, Date.parse(fp), now, { ...local, lane: value })
+  expect(read(lane)).toMatchObject({
+    score: 0,
+    alert: true,
+    rate: 0.073,
+    rate_change: null,
+    independent_rate_channel: 26,
+  })
+  for (const change of [
+    { channel_id: 27 },
+    { cost_status: 'dmit_key_rate' },
+    { cost_until: now / 1000 },
+  ]) {
+    expect(read({ ...lane, ...change } as Row['lane'])).toMatchObject({
+      rate: null,
+      rate_valid_until: null,
+      rate_change: null,
+    })
+  }
+  expect(read().rate).toBeNull()
+  expect(boundReading(raw, Date.parse(fp), now)).toMatchObject({
+    rate: 0.12,
+    rate_change: row.rate_change,
+  })
+})

@@ -325,6 +325,44 @@ it('maps a published member before any plan exists and sends its exact revisions
   )
 })
 
+it('confirms a quality-only mapping separately from the upstream key and can undo a scope-only change', async () => {
+  const { user, choose, button, props } = accounts()
+  await user.click(screen.getByText(/^Account mappings/))
+  await choose('Binding scope · 17', /^Quality only/)
+  expect(button('Apply mappings (1)')).toBeEnabled()
+  await choose('Binding scope · 17', /^Same key/)
+  expect(button('Apply mappings (0)')).toBeDisabled()
+  await choose('DMIT1 · 26', /^#75/)
+  await choose('Binding scope · 26', /^Quality only/)
+  await user.click(button('Apply mappings (1)'))
+  const dialog = await screen.findByRole('alertdialog')
+  expect(dialog).toHaveTextContent('Quality only · Independent pricing')
+  expect(change).not.toHaveBeenCalled()
+  await user.click(button('Continue'))
+  await waitFor(() => expect(props.update).toHaveBeenCalledOnce())
+  expect(change).toHaveBeenCalledExactlyOnceWith(
+    '/pools/R/quality/mappings',
+    'put',
+    expect.objectContaining({
+      base_version: 3,
+      edits: [
+        {
+          channel_id: 26,
+          credential_revision: 'key26',
+          model: 'alias',
+          actual_model: 'actual',
+          remote_channel_id: 75,
+          remote_revision: 'feed75',
+          quality_only: true,
+          unbind: false,
+          confirm: true,
+        },
+      ],
+    }),
+    'mapping-new'
+  )
+})
+
 it.each(['version', 'remote'] as const)(
   'invalidates a mapping confirmation after a %s change without sending it',
   async (kind) => {

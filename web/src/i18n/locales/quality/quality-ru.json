@@ -489,6 +489,12 @@
     "Score distribution": "Распределение оценок",
     "Partial score": "Промежуточная оценка",
     "Zero score": "Нулевая оценка",
-    "Unavailable scores": "Нет действующей оценки"
+    "Unavailable scores": "Нет действующей оценки",
+    "Quality only": "Только качество",
+    "Independent pricing": "Отдельная проверка тарифа",
+    "Binding scope": "Область привязки",
+    "Same key · Quality and rate": "Один ключ · Качество и множитель",
+    "Quality only · Independent pricing": "Только качество · Отдельный тариф",
+    "For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic.": "Для разных ключей выберите «Только качество». Оценки и активные предупреждения учитываются с момента привязки. Тариф, кеш и трафик учитываются отдельно для каждого ключа."
   }
 }

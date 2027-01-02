@@ -449,6 +449,11 @@ function Snapshot(props: {
             <div className='font-semibold!'>
               {current == null ? t('Unknown') : rate(current)}
             </div>
+            {row.independent_rate_channel != null && (
+              <div className='text-muted-foreground text-xs!'>
+                {t('Independent pricing')} · V7 #{row.independent_rate_channel}
+              </div>
+            )}
             {change && (
               <div className='text-muted-foreground text-xs!'>
                 {rate(change.from)} → {rate(change.to)}

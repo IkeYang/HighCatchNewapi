@@ -273,6 +273,11 @@ export function Accounts(props: View & { now: number }) {
             <span title={t('Short-term protection')}>
               H {number(r.lane?.short_quality?.state?.h)}
             </span>
+            {r.link?.quality_only && (
+              <span className='text-teal-700 dark:text-teal-300'>
+                {t('Quality only')} · #{r.link.remote_channel_id}
+              </span>
+            )}
           </span>
         )
       },
@@ -615,7 +620,14 @@ export function Accounts(props: View & { now: number }) {
           </div>
           {two(
             selected.remote?.latest.name ?? '—',
-            `DMIT1 · ${selected.remote?.channel_id ?? '—'}`
+            <>
+              DMIT1 · {selected.remote?.channel_id ?? '—'}
+              {selected.link?.quality_only && (
+                <span className='block'>
+                  {t('Quality only')} · {t('Independent pricing')}
+                </span>
+              )}
+            </>
           )}
           {two(
             `${t('Valid dual results')} ${number(selected.lane?.quality_n)}`,

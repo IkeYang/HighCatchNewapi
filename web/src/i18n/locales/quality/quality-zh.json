@@ -489,6 +489,12 @@
     "Score distribution": "评分分布",
     "Partial score": "中间分",
     "Zero score": "零分",
-    "Unavailable scores": "暂无有效分"
+    "Unavailable scores": "暂无有效分",
+    "Quality only": "仅共享智力",
+    "Independent pricing": "独立核价",
+    "Binding scope": "绑定范围",
+    "Same key · Quality and rate": "同一 Key · 智力和倍率",
+    "Quality only · Independent pricing": "仅共享智力 · 独立核价",
+    "For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic.": "不同 Key 请选择「仅共享智力」。从绑定生效起采纳检测结果和未解除告警。各 Key 独立核价，分别统计缓存和流量。"
   }
 }

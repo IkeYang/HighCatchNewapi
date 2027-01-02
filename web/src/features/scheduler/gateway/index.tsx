@@ -276,6 +276,8 @@ export default function GatewayDesk(props: Props) {
       }
     }
   }
+  const rateScale =
+    plan?.pricing_basis === 'sub_rate_5' ? plan.score_scale_micros : undefined
   const rows: Row[] = props.group.catalog.map((entry) => {
     const lane = plan?.lanes.find(
       (l) =>
@@ -307,7 +309,14 @@ export default function GatewayDesk(props: Props) {
             latest: boundReading(
               stream.latest,
               previous.from_ms,
-              Math.max(now, dir.data?.synced_ms ?? 0)
+              Math.max(now, dir.data?.synced_ms ?? 0),
+              previous.quality_only
+                ? {
+                    channel: entry.channel_id,
+                    lane,
+                    scale: rateScale,
+                  }
+                : undefined
             ),
           }
         : undefined

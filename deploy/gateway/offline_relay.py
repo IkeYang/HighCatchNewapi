@@ -509,6 +509,7 @@ def assert_mapping_periods(api, db):
         edits.append(dict(channel_id=a['channel_id'], model=model, actual_model=model,
                           credential_revision=a['credential_revision'], remote_channel_id=b['remote_channel_id'],
                           remote_revision=b['remote_revision'], confirm=True))
+    edits[0]['quality_only'] = True
     command = dict(base_version=version, reason='Local verified reassignment', edits=edits)
     # A stale revision, unconfirmed pair or collision rejects the whole change.
     for change in (dict(remote_revision='unknown'), dict(credential_revision='replaced'), dict(confirm=False)):
@@ -529,6 +530,8 @@ def assert_mapping_periods(api, db):
     assert len(fresh) == len(past) == 2
     assert {e['until_ms'] for e in past} == {e['from_ms'] for e in fresh} and len({e['from_ms'] for e in fresh}) == 1
     assert {(e['channel_id'],e['remote_channel_id']) for e in fresh} == {(21,22),(22,21)}
+    assert [e['channel_id'] for e in fresh if e.get('quality_only')] == [edits[0]['channel_id']]
+    assert all(e['remote_revision'] == 'remote-v1' for e in fresh)
     deadline = time.monotonic()+12
     while time.monotonic()<deadline:
         found = db.execute("""select document from pool_records where pool_id='F' and model=?
@@ -541,6 +544,8 @@ def assert_mapping_periods(api, db):
         raise AssertionError('mapping publication timeout')
     assert new_plan['plan'] is None and not new_plan.get('short_quality_applied')
     assert all(l.get('q_pct') is None and not l.get('quality_n') for l in new_plan['lanes'])
+    shared = next(l for l in new_plan['lanes'] if l['channel_id'] == edits[0]['channel_id'])
+    assert shared['cost_status'] != 'dmit_key_rate'
     assert api('F')['effective_modes'][model] == 'off'
     assert api('F')['effective_modes'][MODELS[1]] == 'active'
     current = new['version']
@@ -844,6 +849,7 @@ def main():
                 directory = api('F', '/quality/mappings')
                 assert directory['version'] == mapping_version
                 assert len([e for e in directory['links'] if e['until_ms']]) == 4
+                assert len([e for e in directory['links'] if e['until_ms'] and e.get('quality_only')]) == 1
                 assert api('K', '/quality/config')['version'] == 3
                 assert api('K')['models'][MODELS[1]]['current']['inherit']
                 ready_by = time.monotonic()+35

@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/channel_scheduler/pools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestGatewayLostSourceRetainsIncidentAndExplainsMissingPrice(t *testing.T) {
@@ -251,4 +252,120 @@ func TestGatewayBillingRejectsUnverifiedOrExpiredQuotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The same monitor supplies two different upstream keys. Persist the binding
+// through the real dialect before exercising the live projection and reader.
+func testGatewayQualityOnlyMapping(t *testing.T, db *gorm.DB) {
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	start := time.Date(2027, 1, 2, 4, 0, 0, 0, time.UTC)
+	raw, v := gatewaySample(start.UnixMilli())
+	now := time.UnixMilli(raw.Synced)
+	r := newPoolRuntime(tx)
+	r.requireActive, r.operational = true, true
+	r.now = func() time.Time { return now }
+	r.until.Store(now.Add(2 * time.Hour).Unix())
+	r.replays.replay.Store(raw)
+	cfg := v.Configs[pools.Flagship]
+	mc := cfg.Models["alias"]
+	mc.Mode = pools.Mode{Mode: pools.Active, RolloutBP: 10000}
+	cfg.Models["alias"] = mc
+
+	owner := pools.Empty(pools.Official)
+	owner.Binding = &pools.Binding{Group: "official_k", Generation: 1}
+	direct := cfg.QualityMappings[0]
+	direct.Channel, direct.Account, direct.Revision = 33, "V7-33", "owner-key"
+	owner.QualityMappings = []pools.QualityMapping{direct}
+	entry := v.Catalog[12]
+	entry.ID, entry.Revision, entry.Groups = 33, direct.Revision, []string{"official_k"}
+	v.Catalog[33] = entry
+	v.Configs[pools.Official] = owner
+	cfg.QualityMappings = nil
+	v.Configs[cfg.ID] = cfg
+	local := model.Channel{Id: 12, Type: 1, Status: 1, Key: "independent-test-only", BaseURL: common.GetPointer("https://supplier.example"), Models: "alias", Group: "flagship", ModelMapping: common.GetPointer(`{"alias":"actual"}`)}
+	require.NoError(t, tx.Create(&local).Error)
+	v.Markers = map[int]string{12: r.pseudonym("credential", 12, schedulerCredentialFingerprint(&local))}
+	edit := mappingEdit{Channel: 12, Revision: "local-3", Model: "alias", Actual: "actual", Remote: 33, RemoteRevision: "remote-a", QualityOnly: true}
+	submit := func(e mappingEdit) error {
+		body, err := common.Marshal(map[string]any{"edits": []mappingEdit{e}})
+		require.NoError(t, err)
+		return r.changeMappings(tx, v, &cfg, body, 7)
+	}
+	require.ErrorContains(t, submit(edit), "confirmation_required")
+	edit.Confirm = true
+	wrong := edit
+	wrong.RemoteRevision = "outdated"
+	require.Error(t, submit(wrong))
+	require.Empty(t, cfg.QualityMappings)
+	require.NoError(t, submit(edit))
+	require.ErrorContains(t, submit(edit), "mapping_unchanged")
+	require.Len(t, cfg.QualityMappings, 1)
+	stored, err := common.Marshal(cfg)
+	require.NoError(t, err)
+	require.NoError(t, tx.Create(&model.PoolControl{Scope: cfg.ID, Version: cfg.Version, Document: string(stored)}).Error)
+	var row model.PoolControl
+	require.NoError(t, tx.Where("scope = ?", cfg.ID).Take(&row).Error)
+	cfg = pools.Config{}
+	require.NoError(t, common.UnmarshalJsonStr(row.Document, &cfg))
+	require.Len(t, cfg.QualityMappings, 1)
+	assert.Empty(t, cfg.QualityMappings[0].RemoteRevision, "legacy readers must not import the monitor price")
+	v.Configs[cfg.ID] = cfg
+	r.view.Store(v)
+	dir := r.qualityDirectory(v, cfg).(map[string]any)
+	links := dir["links"].([]directoryLink)
+	require.Len(t, links, 1)
+	assert.True(t, links[0].QualityOnly)
+	assert.Equal(t, "remote-a", links[0].RemoteRevision)
+	assert.Empty(t, dir["suggestions"], "sharing is not proof of equivalent credentials")
+	assert.NotContains(t, rosterLinks(v, 33), 12, "removing the monitor must not offer to delete the independent account")
+	f, err := raw.mapped(v, now.UnixMilli())
+	require.NoError(t, err)
+	lane := func(c pools.Config, id int, rev string) pools.Lane {
+		l := pools.Lane{Member: pools.Member{ID: id, Revision: rev}, Actual: "actual"}
+		d := poolData{quality: f, now: now}
+		d.applyGatewayEvidence(&l, c, "alias", true, v.Settings)
+		return l
+	}
+	localLane := func() pools.Lane { return lane(cfg, 12, "local-3") }
+	assert.Nil(t, localLane().Q, "no score before the first post-binding event")
+	assert.Nil(t, localLane().Cost)
+	next, _ := gatewaySample(start.Add(30 * time.Minute).UnixMilli())
+	raw = next
+	raw.Remote[0].Latest.Rate = common.GetPointer(.164)
+	now = time.UnixMilli(raw.Synced)
+	f, err = raw.mapped(v, now.UnixMilli())
+	require.NoError(t, err)
+	r.plans.Store(&poolPlanSet{evidence: f})
+	own := lane(owner, 33, "owner-key")
+	require.NotNil(t, own.Cost)
+	assert.Equal(t, int64(164000), *own.Cost)
+	assert.Equal(t, "dmit_key_rate", own.CostStatus)
+	require.NotNil(t, localLane().Q)
+	assert.Equal(t, 100., *localLane().Q)
+	assert.Equal(t, 1, localLane().QualityN)
+	assert.Nil(t, localLane().Cost)
+	calls := 0
+	client := &http.Client{Transport: quarantineOAuthRoundTripper(func(req *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "Bearer independent-test-only", req.Header.Get("Authorization"))
+		require.Equal(t, "/v1/sub2api/billing", req.URL.Path)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","effective_rate_multiplier":0.073,"observed_at":"` + now.Format(time.RFC3339Nano) + `"}`))}, nil
+	})}
+	r.refreshGatewayBilling(t.Context(), client)
+	require.Equal(t, 1, calls)
+	f.directRates = r.billing.Load().byBinding
+	got := localLane()
+	require.NotNil(t, got.Cost)
+	assert.Equal(t, "supplier_api", got.CostStatus)
+	assert.Equal(t, int64(73000), *got.Cost)
+	assert.Equal(t, int64(164000), *lane(owner, 33, "owner-key").Cost)
+	now = now.Add(10 * time.Minute)
+	assert.Nil(t, localLane().Cost)
+	raw.Remote[0].Revision = "remote-b"
+	f, err = raw.mapped(v, now.UnixMilli())
+	require.NoError(t, err)
+	assert.Nil(t, localLane().Q)
+	assert.Nil(t, localLane().Cost)
 }

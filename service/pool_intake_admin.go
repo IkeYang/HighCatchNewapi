@@ -151,7 +151,7 @@ func (r *poolRuntime) intakeView(ctx context.Context, v *poolView) (intakeDirect
 	for _, pid := range pools.IDs {
 		cfg := v.Configs[pid]
 		for _, link := range cfg.QualityMappings {
-			if cfg.Binding == nil || link.Until != 0 || link.Generation != cfg.Binding.Generation {
+			if cfg.Binding == nil || link.Until != 0 || link.Generation != cfg.Binding.Generation || link.QualityOnlyRevision != "" {
 				continue
 			}
 			if byMonitor[link.Remote] == nil {

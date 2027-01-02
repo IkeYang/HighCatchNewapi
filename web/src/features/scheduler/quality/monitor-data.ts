@@ -24,6 +24,7 @@ export type ProbeKind = 'fingerprint' | 'pelican'
 export type Outcome = 'pass' | 'alert' | 'unknown' | null
 export type Reading = {
   channel_id: number
+  independent_rate_channel?: number
   name: string
   actual_model: string
   status: string

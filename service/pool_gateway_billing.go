@@ -210,7 +210,7 @@ func (r *poolRuntime) refreshGatewayBilling(ctx context.Context, client *http.Cl
 			!slices.ContainsFunc(cfg.QualityMappings, func(link pools.QualityMapping) bool {
 				return link.Channel == b.Channel && link.Model == b.Model && link.Actual == b.Actual && link.Revision == b.Revision &&
 					link.Generation == cfg.Binding.Generation && link.From <= b.From && link.Until == 0 &&
-					link.Remote == s.Channel && link.RemoteRevision == s.remoteRevision && s.remoteRevision != ""
+					link.Remote == s.Channel && link.MonitorRevision() == s.remoteRevision && s.remoteRevision != ""
 			}) {
 			continue
 		}

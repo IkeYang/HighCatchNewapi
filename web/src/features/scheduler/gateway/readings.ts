@@ -21,15 +21,40 @@ import {
   validScore,
   type Reading,
 } from '../quality/monitor-data'
-import type { Row } from './types'
+import type { Row, Weight } from './types'
 
 // State (including an unresolved alert) is independent of individual
 // tests. A detail link must never point back across a binding change.
-export function boundReading(raw: Reading, from: number, now: number): Reading {
-  const q = {
+export function boundReading(
+  raw: Reading,
+  from: number,
+  now: number,
+  localKey?: { channel: number; lane?: Weight; scale?: number }
+): Reading {
+  const q: Reading = {
     ...raw,
     score: validScore(raw, now),
     rate: effectiveRate(raw, now),
+  }
+  if (localKey) {
+    // The monitor's quote and change history belong to a different key.
+    // Only display a current direct quote from this account's own plan.
+    q.independent_rate_channel = localKey.channel
+    q.rate = q.rate_change = q.rate_valid_until = null
+    const lane = localKey.lane
+    if (
+      lane?.channel_id === localKey.channel &&
+      lane.cost_status === 'supplier_api' &&
+      lane.cost_until &&
+      lane.cost_until * 1000 > now &&
+      lane.cost_micros != null &&
+      lane.cost_micros > 0 &&
+      localKey.scale &&
+      localKey.scale > 0
+    ) {
+      q.rate = lane.cost_micros / localKey.scale
+      q.rate_valid_until = new Date(lane.cost_until * 1000).toISOString()
+    }
   }
   if (q.rate_change) {
     const changed = Date.parse(q.rate_change.observed_at)

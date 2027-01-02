@@ -96,6 +96,7 @@ export type Mapping = {
   actual_model: string
   remote_channel_id: number
   remote_revision: string
+  quality_only?: boolean
 }
 export type Link = Mapping & {
   source: string

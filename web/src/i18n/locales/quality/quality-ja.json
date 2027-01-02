@@ -489,6 +489,12 @@
     "Score distribution": "スコア分布",
     "Partial score": "中間点",
     "Zero score": "0 点",
-    "Unavailable scores": "有効なスコアなし"
+    "Unavailable scores": "有効なスコアなし",
+    "Quality only": "品質のみ共有",
+    "Independent pricing": "個別の料金確認",
+    "Binding scope": "連携範囲",
+    "Same key · Quality and rate": "同じキー · 品質と倍率",
+    "Quality only · Independent pricing": "品質のみ共有 · 料金は個別に確認",
+    "For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic.": "キーが異なる場合は「品質のみ共有」を選択します。連携した時点からスコアと未解決のアラートを反映します。料金、キャッシュ、トラフィックはキーごとに集計します。"
   }
 }

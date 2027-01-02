@@ -489,6 +489,12 @@
     "Score distribution": "Score distribution",
     "Partial score": "Partial score",
     "Zero score": "Zero score",
-    "Unavailable scores": "Unavailable scores"
+    "Unavailable scores": "Unavailable scores",
+    "Quality only": "Quality only",
+    "Independent pricing": "Independent pricing",
+    "Binding scope": "Binding scope",
+    "Same key · Quality and rate": "Same key · Quality and rate",
+    "Quality only · Independent pricing": "Quality only · Independent pricing",
+    "For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic.": "For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic."
   }
 }

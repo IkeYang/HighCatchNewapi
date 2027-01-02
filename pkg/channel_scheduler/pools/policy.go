@@ -184,12 +184,23 @@ type QualityMapping struct {
 	Revision       string `json:"credential_revision"`
 	Remote         int    `json:"remote_channel_id"`
 	RemoteRevision string `json:"remote_revision"`
-	Generation     int64  `json:"generation"`
-	Version        int64  `json:"binding_version"`
-	From           int64  `json:"from_ms"`
-	Until          int64  `json:"until_ms"`
-	Source         string `json:"source"`
-	Actor          int    `json:"confirmed_by"`
+	// A quality-only link never grants authority over the monitor's key.
+	// Keep remote_revision empty so older gateways cannot adopt its price
+	// (or use the link as a verified credential) after a rollback.
+	QualityOnlyRevision string `json:"quality_only_revision,omitempty"`
+	Generation          int64  `json:"generation"`
+	Version             int64  `json:"binding_version"`
+	From                int64  `json:"from_ms"`
+	Until               int64  `json:"until_ms"`
+	Source              string `json:"source"`
+	Actor               int    `json:"confirmed_by"`
+}
+
+func (m QualityMapping) MonitorRevision() string {
+	if m.QualityOnlyRevision != "" {
+		return m.QualityOnlyRevision
+	}
+	return m.RemoteRevision
 }
 
 type Config struct {

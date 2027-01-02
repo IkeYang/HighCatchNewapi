@@ -489,6 +489,12 @@
     "Score distribution": "Phân bố điểm",
     "Partial score": "Điểm trung gian",
     "Zero score": "Điểm 0",
-    "Unavailable scores": "Chưa có điểm hợp lệ"
+    "Unavailable scores": "Chưa có điểm hợp lệ",
+    "Quality only": "Chỉ chia sẻ chất lượng",
+    "Independent pricing": "Xác định giá riêng",
+    "Binding scope": "Phạm vi liên kết",
+    "Same key · Quality and rate": "Cùng khóa · Chất lượng và hệ số",
+    "Quality only · Independent pricing": "Chỉ chia sẻ chất lượng · Xác định giá riêng",
+    "For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic.": "Với các khóa khác nhau, chỉ chia sẻ chất lượng. Điểm và cảnh báo có hiệu lực từ khi liên kết. Mỗi khóa có giá, bộ nhớ đệm và lưu lượng riêng."
   }
 }

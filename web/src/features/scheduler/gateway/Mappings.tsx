@@ -89,6 +89,35 @@ export function Mappings(props: View & { directory: Directory }) {
       setBatch({ version: batch?.version ?? dir.version, roster, edits: next })
     }
   }
+  function selectLink(
+    r: Row,
+    remote: Remote | undefined,
+    qualityOnly: boolean
+  ) {
+    const id = r.entry.channel_id
+    const next = { ...edits }
+    const same =
+      remote &&
+      r.remote &&
+      sourceId(remote) === sourceId(r.remote) &&
+      !!r.link?.quality_only === qualityOnly
+    if ((!remote && !r.previous) || same) {
+      delete next[id]
+    } else {
+      next[id] = {
+        channel_id: id,
+        model: props.name,
+        actual_model: actualModel(r),
+        credential_revision: r.entry.credential_revision,
+        remote_channel_id: remote?.channel_id ?? 0,
+        remote_revision: remote?.credential_revision ?? '',
+        unbind: !remote,
+        confirm: !!remote,
+        ...(remote && qualityOnly ? { quality_only: true } : {}),
+      }
+    }
+    setEdits(next)
+  }
   const pending = Object.values(edits)
   const blocked =
     stale || !pending.length || (!dir.fresh && pending.some((e) => !e.unbind))
@@ -161,6 +190,11 @@ export function Mappings(props: View & { directory: Directory }) {
             : `${edit.remote_channel_id}/${edit.remote_revision}`
         }
         const choices = dir.streams.filter((s) => s.actual_model === actual)
+        const selected = choices.find((s) => sourceId(s) === value)
+        const qualityOnly =
+          edit && !edit.unbind
+            ? !!edit.quality_only
+            : !!r.previous?.quality_only
         return (
           <div className='w-72'>
             <Pick
@@ -175,29 +209,34 @@ export function Mappings(props: View & { directory: Directory }) {
                   label: `#${s.channel_id} · ${s.latest.name} · ${s.credential_revision.slice(0, 8)}`,
                 })),
               ]}
-              onChange={(key) => {
-                const next = { ...edits }
-                const s = choices.find((s) => sourceId(s) === key)
-                if (
-                  (!s && !r.previous) ||
-                  (s && r.remote && sourceId(r.remote) === key)
-                ) {
-                  delete next[id]
-                } else {
-                  next[id] = {
-                    channel_id: id,
-                    model: props.name,
-                    actual_model: actual,
-                    credential_revision: r.entry.credential_revision,
-                    remote_channel_id: s?.channel_id ?? 0,
-                    remote_revision: s?.credential_revision ?? '',
-                    unbind: !s,
-                    confirm: !!s,
-                  }
-                }
-                setEdits(next)
-              }}
+              onChange={(key) =>
+                selectLink(
+                  r,
+                  choices.find((s) => sourceId(s) === key),
+                  qualityOnly
+                )
+              }
             />
+            {selected && (
+              <div className='mt-1.5'>
+                <Pick
+                  compact
+                  label={`${t('Binding scope')} · ${id}`}
+                  disabled={stale || save.isPending || !eligible(r)}
+                  value={qualityOnly ? 'quality' : 'full'}
+                  items={[
+                    { value: 'full', label: t('Same key · Quality and rate') },
+                    {
+                      value: 'quality',
+                      label: t('Quality only · Independent pricing'),
+                    },
+                  ]}
+                  onChange={(scope) =>
+                    selectLink(r, selected, scope === 'quality')
+                  }
+                />
+              </div>
+            )}
             {r.previous && (!r.link || !eligible(r)) && (
               <Button
                 disabled={stale || save.isPending}
@@ -270,6 +309,7 @@ export function Mappings(props: View & { directory: Directory }) {
       id: 'why',
       header: t('Source'),
       cell: (r) => {
+        if (r.quality_only) return t('Quality only · Independent pricing')
         if (r.source === 'monitor_enrolment') return t('Monitor enrolment')
         if (r.source === 'verified_pair') return t('Verified pair')
         if (r.source === 'owner_confirmed') return t('Owner confirmation')
@@ -286,6 +326,9 @@ export function Mappings(props: View & { directory: Directory }) {
         <p className='text-muted-foreground text-xs'>
           {t(
             'Confirm both credentials and the actual model before binding. Each change creates a new effective period.'
+          )}{' '}
+          {t(
+            'For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic.'
           )}
         </p>
         <div className='bg-muted/30 flex flex-wrap items-center gap-2 rounded-lg border p-3 text-xs'>
@@ -370,6 +413,13 @@ export function Mappings(props: View & { directory: Directory }) {
                   V7 #{e.channel_id} →{' '}
                   {e.unbind ? t('Unbound') : `DMIT1 #${e.remote_channel_id}`} ·{' '}
                   {e.actual_model}
+                  {!e.unbind && (
+                    <span className='block text-xs'>
+                      {e.quality_only
+                        ? t('Quality only · Independent pricing')
+                        : t('Same key · Quality and rate')}
+                    </span>
+                  )}
                 </span>
               ))}
             </span>

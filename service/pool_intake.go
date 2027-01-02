@@ -245,7 +245,8 @@ func rosterLinks(v *poolView, id int) map[int][]pools.QualityMapping {
 	for _, pid := range pools.IDs {
 		cfg := v.Configs[pid]
 		for _, m := range cfg.QualityMappings {
-			if cfg.Binding != nil && m.Generation == cfg.Binding.Generation && m.Remote == id && m.Until == 0 {
+			// Sharing scores conveys neither ownership nor deletion rights.
+			if cfg.Binding != nil && m.Generation == cfg.Binding.Generation && m.Remote == id && m.Until == 0 && m.QualityOnlyRevision == "" {
 				links[m.Channel] = append(links[m.Channel], m)
 			}
 		}

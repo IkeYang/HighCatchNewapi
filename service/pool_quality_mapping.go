@@ -182,7 +182,7 @@ func (f *qualityFile) mapped(v *poolView, ms int64) (*qualityFile, error) {
 				continue
 			}
 			for _, link := range cfg.QualityMappings {
-				if link.Remote != stream.Channel || link.RemoteRevision != stream.Revision || link.Actual != stream.Model || cfg.Binding.Generation != link.Generation {
+				if link.Remote != stream.Channel || link.MonitorRevision() != stream.Revision || link.Actual != stream.Model || cfg.Binding.Generation != link.Generation {
 					continue
 				}
 				start, stop := max(link.From, stream.From), link.Until
@@ -208,6 +208,11 @@ func (f *qualityFile) mapped(v *poolView, ms int64) (*qualityFile, error) {
 				if stream.Latest != nil && b.contains(ms) && b.Revision == entry.Revision && b.Actual == entry.Actual(b.Model) && cfg.Allowed(b.Model, b.Channel, true) {
 					current := stream.Latest.current(time.UnixMilli(ms))
 					current.remoteRevision = stream.Revision
+					if link.QualityOnlyRevision != "" {
+						// Strip all pricing from this copy. The same stream can
+						// independently serve its own key in a different pool.
+						current.Rate, current.RateUntil, current.RateChange = nil, nil, nil
+					}
 					out.latest[b] = current
 					linked = true
 				}
@@ -216,7 +221,7 @@ func (f *qualityFile) mapped(v *poolView, ms int64) (*qualityFile, error) {
 				// maturity. Never seed a score, streak, or past plan from them.
 				seen := map[string]bool{}
 				for _, e := range stream.Events {
-					if link.Source == "owner_confirmed" && e.Observed < b.From && e.scored() &&
+					if link.QualityOnlyRevision == "" && link.Source == "owner_confirmed" && e.Observed < b.From && e.scored() &&
 						!seen[e.ID] && max(e.Seen, e.Available) < min(e.UntilMS, b.From, ms) {
 						seen[e.ID] = true
 						out.matureSamples[b] = append(out.matureSamples[b], e.Observed)
@@ -262,6 +267,7 @@ type mappingEdit struct {
 	RemoteRevision string `json:"remote_revision"`
 	Unbind         bool   `json:"unbind"`
 	Confirm        bool   `json:"confirm"`
+	QualityOnly    bool   `json:"quality_only,omitempty"`
 }
 
 func (r *poolRuntime) changeMappings(tx *gorm.DB, v *poolView, cfg *pools.Config, raw []byte, actor int) error {
@@ -285,6 +291,9 @@ func (r *poolRuntime) changeMappings(tx *gorm.DB, v *poolView, cfg *pools.Config
 	work.QualityMappings = slices.Clone(cfg.QualityMappings)
 	changed := map[slot]bool{}
 	for _, e := range cmd.Edits {
+		if e.QualityOnly && (e.Unbind || !e.Confirm) {
+			return errors.New("confirmation_required")
+		}
 		k := slot{e.Channel, e.Model}
 		if changed[k] || e.Channel <= 0 || e.Model == "" {
 			return errors.New("ambiguous_mapping")
@@ -294,7 +303,8 @@ func (r *poolRuntime) changeMappings(tx *gorm.DB, v *poolView, cfg *pools.Config
 		for i := range work.QualityMappings {
 			old := &work.QualityMappings[i]
 			if old.Channel == e.Channel && old.Model == e.Model && old.Until == 0 {
-				if !e.Unbind && old.Revision == e.Revision && old.Remote == e.Remote && old.RemoteRevision == e.RemoteRevision &&
+				if !e.Unbind && old.Revision == e.Revision && old.Remote == e.Remote && old.MonitorRevision() == e.RemoteRevision &&
+					(old.QualityOnlyRevision != "") == e.QualityOnly &&
 					old.Actual == e.Actual && old.Generation == cfg.Binding.Generation {
 					return errors.New("mapping_unchanged")
 				}
@@ -343,7 +353,7 @@ func (r *poolRuntime) changeMappings(tx *gorm.DB, v *poolView, cfg *pools.Config
 			source = "verified_pair"
 		}
 		for _, m := range work.QualityMappings {
-			if m.Until == 0 && m.Model == e.Model && m.Remote == e.Remote && m.RemoteRevision == e.RemoteRevision && m.Actual == e.Actual {
+			if m.Until == 0 && m.Model == e.Model && m.Remote == e.Remote && m.MonitorRevision() == e.RemoteRevision && m.Actual == e.Actual {
 				return errors.New("ambiguous_mapping")
 			}
 		}
@@ -351,10 +361,14 @@ func (r *poolRuntime) changeMappings(tx *gorm.DB, v *poolView, cfg *pools.Config
 			return errors.New("too_many_bindings")
 		}
 		observed := f.Remote[idx].Latest
-		work.QualityMappings = append(work.QualityMappings, pools.QualityMapping{
+		link := pools.QualityMapping{
 			InitialAlert: observed.Alert || observed.Mode == "alert", InitialReview: observed.Mode == "review",
 			Channel: e.Channel, Account: "V7-" + strconv.Itoa(e.Channel), Revision: e.Revision, Model: e.Model, Actual: e.Actual, Remote: e.Remote,
-			RemoteRevision: e.RemoteRevision, Generation: cfg.Binding.Generation, Version: cfg.Version + 1, From: now.UnixMilli(), Source: source, Actor: actor})
+			RemoteRevision: e.RemoteRevision, Generation: cfg.Binding.Generation, Version: cfg.Version + 1, From: now.UnixMilli(), Source: source, Actor: actor}
+		if e.QualityOnly {
+			link.QualityOnlyRevision, link.RemoteRevision = e.RemoteRevision, ""
+		}
+		work.QualityMappings = append(work.QualityMappings, link)
 	}
 	cfg.QualityMappings = work.QualityMappings
 	return nil
@@ -375,7 +389,7 @@ func qualityLinkAnchor(v *poolView, e mappingEdit) (pools.QualityMapping, string
 		cfg := v.Configs[id]
 		for _, m := range cfg.QualityMappings {
 			src := v.Catalog[m.Channel]
-			if cfg.Binding == nil || m.Generation != cfg.Binding.Generation || m.Until != 0 ||
+			if cfg.Binding == nil || m.Generation != cfg.Binding.Generation || m.Until != 0 || m.QualityOnlyRevision != "" ||
 				(m.Source != "owner_confirmed" && m.Source != "operator") ||
 				!src.Enabled || !src.Supported || src.Multi || src.Revision != m.Revision || m.Actual != e.Actual ||
 				src.Actual(m.Model) != m.Actual || !cfg.Allowed(m.Model, m.Channel, true) ||
@@ -432,6 +446,13 @@ type directoryStream struct {
 	MonitorOnly bool `json:"monitor_only"`
 }
 
+// The API always exposes the actual monitored revision and an explicit
+// scope. The storage distinction is only for safe backwards compatibility.
+type directoryLink struct {
+	pools.QualityMapping
+	QualityOnly bool `json:"quality_only,omitempty"`
+}
+
 func (r *poolRuntime) qualityDirectory(v *poolView, cfg pools.Config) any {
 	now := r.now()
 	var synced int64
@@ -450,7 +471,7 @@ func (r *poolRuntime) qualityDirectory(v *poolView, cfg pools.Config) any {
 			if m.Generation == group.Binding.Generation && m.From <= now.UnixMilli() && (m.Until == 0 || m.Until > now.UnixMilli()) &&
 				group.Policy(m.Model) != nil && group.Allowed(m.Model, m.Channel, true) && ch.ID == m.Channel &&
 				ch.Revision == m.Revision && ch.Actual(m.Model) == m.Actual {
-				linked[identity{m.Remote, m.RemoteRevision, m.Actual}] = true
+				linked[identity{m.Remote, m.MonitorRevision(), m.Actual}] = true
 			}
 		}
 	}
@@ -484,7 +505,13 @@ func (r *poolRuntime) qualityDirectory(v *poolView, cfg pools.Config) any {
 	slices.SortFunc(suggestions, func(a, b mappingEdit) int {
 		return cmp.Or(cmp.Compare(a.Model, b.Model), cmp.Compare(a.Channel, b.Channel))
 	})
-	return map[string]any{"version": cfg.Version, "synced_ms": synced, "fresh": synced >= now.Add(-3*time.Minute).UnixMilli(), "streams": streams, "links": cfg.QualityMappings, "suggestions": suggestions}
+	var links []directoryLink
+	for _, m := range cfg.QualityMappings {
+		qualityOnly := m.QualityOnlyRevision != ""
+		m.RemoteRevision, m.QualityOnlyRevision = m.MonitorRevision(), ""
+		links = append(links, directoryLink{QualityMapping: m, QualityOnly: qualityOnly})
+	}
+	return map[string]any{"version": cfg.Version, "synced_ms": synced, "fresh": synced >= now.Add(-3*time.Minute).UnixMilli(), "streams": streams, "links": links, "suggestions": suggestions}
 }
 
 func (e qualityProbe) windowDeadline() int64 {

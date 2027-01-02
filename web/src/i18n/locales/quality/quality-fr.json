@@ -489,6 +489,12 @@
     "Score distribution": "Répartition des notes",
     "Partial score": "Note intermédiaire",
     "Zero score": "Note nulle",
-    "Unavailable scores": "Sans note valide"
+    "Unavailable scores": "Sans note valide",
+    "Quality only": "Qualité seule",
+    "Independent pricing": "Tarification indépendante",
+    "Binding scope": "Portée de la liaison",
+    "Same key · Quality and rate": "Même clé · Qualité et coefficient",
+    "Quality only · Independent pricing": "Qualité seule · Tarification indépendante",
+    "For different keys, share quality only. Scores and alerts start at binding. Each key keeps its own price, cache and traffic.": "Pour des clés distinctes, partagez uniquement la qualité. Les scores et alertes s’appliquent dès la liaison. Chaque clé conserve son propre tarif, son cache et son trafic."
   }
 }
