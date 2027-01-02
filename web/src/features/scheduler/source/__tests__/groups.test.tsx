@@ -397,6 +397,50 @@ it('shows automatic cache and intelligence as account averages across contributi
   expect(screen.getByText(/SUB one-hour account average/)).toBeVisible()
 })
 
+it('shows the site-wide hour with a compact placeholder and separate local sample', () => {
+  const { Wrapper } = fixture()
+  const data = operationData()
+  data.fixed_gateway = true
+  const row = data.entries[0]
+  row.cache_pct = 88.653875143599
+  row.cache_source = 'sub_account_all_groups_60m'
+  row.sub_cache = {
+    scope: 'all_groups',
+    as_of: data.sub_at,
+    valid_until: data.sub_at + 900,
+    latest: data.sub_at - 1,
+    requests: 108,
+    model_count: 2,
+    cached: 13748606,
+    input: 15508184,
+    cache_pct: row.cache_pct,
+    group_hour: {
+      latest: data.sub_at - 2,
+      requests: 4,
+      model_count: 1,
+      input: 74300,
+      cached: 19452,
+      cache_pct: 26.18035,
+    },
+  }
+  render(
+    <Editor
+      data={data}
+      loading={false}
+      failed={false}
+      change={() => {}}
+      retry={() => {}}
+      path='/pools/F/inputs'
+    />,
+    { wrapper: Wrapper }
+  )
+  const field = screen.getByRole('textbox', { name: 'Cache hit (%) #184' })
+  expect(field).toHaveAttribute('placeholder', '88.65')
+  expect(field).toHaveValue('')
+  expect(screen.getByText(/All groups.*88.65%.*108/)).toBeVisible()
+  expect(screen.getByText(/This group.*26.18%.*4/)).toBeVisible()
+})
+
 it('keeps existing fields on partial edits, protects stale data and allows returning to API values', async () => {
   const { Wrapper } = fixture()
   const user = userEvent.setup()

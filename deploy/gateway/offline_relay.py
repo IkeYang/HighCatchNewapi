@@ -756,11 +756,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp, MockServer(('127.0.0.1', 0), Upstream) as mock:
         folder = Path(tmp)
         threading.Thread(target=mock.serve_forever, daemon=True).start()
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
         tenant = secrets.token_hex(32)
-        env = dict(PORT=str(port), BIND_ADDRESS='127.0.0.1', GOMAXPROCS='2', MEMORY_CACHE_ENABLED='true',
+        env = dict(BIND_ADDRESS='127.0.0.1', GOMAXPROCS='2', MEMORY_CACHE_ENABLED='true',
                    SQLITE_PATH=str(folder/'gateway.sqlite')+'?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)',
                    SQLITE_MAX_OPEN_CONNS='5', SQLITE_BUSY_TIMEOUT_MS='3500',
                    CHANNEL_SCHEDULER_STATE_PATH=str(folder/'scheduler.json'), SESSION_SECRET=secrets.token_hex(32),
@@ -776,6 +773,12 @@ def main():
         if args.intake:
             NOW = int(time.time()*1000)-72000
         db = seed(folder, 'http://127.0.0.1:'+str(mock.server_port), tenant)
+        # Choose a port after database preparation. Do not leave it unclaimed
+        # while a second concurrent fixture is starting its own HTTPS edge.
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        env['PORT'] = str(port)
         if args.expiry:
             cutoff = stage_expiry(folder)
         if args.intake:
@@ -789,6 +792,21 @@ def main():
         with subprocess.Popen(command, env=env, cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as gateway:
             try:
                 base = 'http://127.0.0.1:'+str(port)
+                # A plan in SQLite may predate HTTP readiness. In particular
+                # an ephemeral TLS listener can otherwise take the unused port.
+                with requests.Session() as client:
+                    client.trust_env = False
+                    deadline = time.monotonic()+15
+                    while time.monotonic() < deadline and gateway.poll() is None:
+                        try:
+                            status = client.get(base+'/api/status', timeout=2, allow_redirects=False)
+                            if status.status_code == 200 and status.json()['data']['v7_readiness']['published']:
+                                break
+                        except requests.ConnectionError:
+                            pass
+                        time.sleep(.05)
+                    else:
+                        raise AssertionError('Offline gateway not ready')
                 with edge_fixture(args.edge_test, port, folder) as scope:
                     if args.handoff or args.migration or args.concurrent or args.sdk or args.expiry or args.cache:
                         try:

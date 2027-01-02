@@ -81,6 +81,10 @@ func TestBufferedStateRetrySafetyAndIdentity(t *testing.T) {
 		assert.True(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"server_error","message":"unavailable"}`)))
 		assert.False(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"response.error","item":{"type":"computer_call"}}`)))
 		assert.False(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"unknown.action","error":{"message":"failed"}}`)))
+		assert.True(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"type":"response.cancelled","response":{"output":[]}}`)))
+		assert.True(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"output":[{"type":"error","error":{"message":"failed"}}]}`)))
+		assert.False(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"output":[{"type":"error","error":{}},{"type":"computer_call"}]}`)))
+		assert.False(t, ScheduledResponseEventReplaySafe(gjson.Parse(`{"output":[{"type":"error","error":{},"action":{}}]}`)))
 	})
 	for _, event := range []string{
 		`{"type":"response.in_progress","response":{"output":[{"type":"mcp_call"}]}}`,

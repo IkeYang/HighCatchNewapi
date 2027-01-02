@@ -53,6 +53,87 @@ func GatewayHTTPFailure(resp *http.Response) *types.NewAPIError {
 	return GatewayProviderFailure(resp.StatusCode, string(data))
 }
 
+// GatewayOutputFault inspects protocol objects, never model-generated text,
+// tool arguments or arbitrary metadata. A later item can invalidate an
+// otherwise well-formed completion. Do not stop at the first text item.
+func GatewayOutputFault(root gjson.Result) gjson.Result {
+	if !root.IsObject() {
+		return gjson.Result{}
+	}
+	for _, choice := range root.Get("choices").Array() {
+		if detail := choice.Get("error"); detail.Type != gjson.Null {
+			return detail
+		}
+		for _, field := range []string{"message", "delta"} {
+			if fault := gatewayItemFault(choice.Get(field)); fault.Exists() {
+				return fault
+			}
+		}
+	}
+	for _, field := range []string{"item", "part"} {
+		if fault := gatewayItemFault(root.Get(field)); fault.Exists() {
+			return fault
+		}
+	}
+	for _, response := range []gjson.Result{root, root.Get("response")} {
+		if !response.IsObject() {
+			continue
+		}
+		for _, item := range response.Get("output").Array() {
+			if fault := gatewayItemFault(item); fault.Exists() {
+				return fault
+			}
+		}
+		switch response.Get("status").String() {
+		case "cancelled", "canceled":
+			return response
+		case "incomplete":
+			details := response.Get("incomplete_details")
+			if details.Get("reason").String() != "max_output_tokens" {
+				if details.IsObject() {
+					return details
+				}
+				return response
+			}
+		}
+	}
+	return gjson.Result{}
+}
+
+func gatewayItemFault(item gjson.Result) gjson.Result {
+	if !item.IsObject() {
+		return gjson.Result{}
+	}
+	if fault := gatewayPartFault(item); fault.Exists() {
+		return fault
+	}
+	if parts := item.Get("content"); parts.IsArray() {
+		for _, part := range parts.Array() {
+			if fault := gatewayPartFault(part); fault.Exists() {
+				return fault
+			}
+		}
+	}
+	return gjson.Result{}
+}
+
+func gatewayPartFault(part gjson.Result) gjson.Result {
+	if !part.IsObject() {
+		return gjson.Result{}
+	}
+	if detail := part.Get("error"); detail.Type != gjson.Null {
+		return detail
+	}
+	switch part.Get("type").String() {
+	case "error", "response.error", "server_error", "upstream_error", "invalid_request_error":
+		return part
+	}
+	if part.Get("status").String() == "failed" {
+		return part
+	}
+	return gjson.Result{}
+}
+
 // GatewayProviderFailure is called only on a failed envelope or a malformed
 // result, never on generated text. HTTP, JSON and SSE use the same ordering.
 // Policy and input rejections precede capacity failures, even for 5xx wrappers.
@@ -63,17 +144,7 @@ func GatewayProviderFailure(status int, data string) *types.NewAPIError {
 		detail = root.Get("error")
 	}
 	if detail.Type == gjson.Null {
-		for _, choice := range root.Get("choices").Array() {
-			for _, path := range []string{"error", "delta.error", "message.error"} {
-				if nested := choice.Get(path); nested.Type != gjson.Null {
-					detail = nested
-					break
-				}
-			}
-			if detail.Type != gjson.Null {
-				break
-			}
-		}
+		detail = GatewayOutputFault(root)
 	}
 	if detail.Type == gjson.Null {
 		detail = root
@@ -81,6 +152,9 @@ func GatewayProviderFailure(status int, data string) *types.NewAPIError {
 	code, kind := detail.Get("code").String(), detail.Get("type").String()
 	if code == "" {
 		code = root.Get("code").String()
+	}
+	if reason := detail.Get("reason").String(); reason == "content_filter" || reason == "content_policy_violation" {
+		code = reason
 	}
 	if kind == "" {
 		kind = root.Get("type").String()

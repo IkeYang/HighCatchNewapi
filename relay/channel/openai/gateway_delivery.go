@@ -15,11 +15,12 @@ import (
 
 func gatewayFailedEnvelope(root gjson.Result) bool {
 	if !root.IsObject() || root.Get("error").Type != gjson.Null || root.Get("response.error").Type != gjson.Null ||
-		root.Get("status").String() == "failed" || root.Get("response.status").String() == "failed" || root.Get("success").Type == gjson.False {
+		root.Get("status").String() == "failed" || root.Get("response.status").String() == "failed" || root.Get("success").Type == gjson.False ||
+		service.GatewayOutputFault(root).Exists() {
 		return true
 	}
 	switch root.Get("type").String() {
-	case "error", "response.failed", "response.error", "server_error", "invalid_request_error", "upstream_error", "rate_limit_error", "overloaded_error":
+	case "error", "response.failed", "response.error", "response.cancelled", "response.canceled", "server_error", "invalid_request_error", "upstream_error", "rate_limit_error", "overloaded_error":
 		return true
 	}
 	return false

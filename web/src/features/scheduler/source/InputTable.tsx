@@ -84,7 +84,10 @@ export function InputTable(props: Props) {
     const manual = Boolean(raw.trim())
     const valid = validValue(raw, field === 'cost_rate')
     const effective = row[field]
-    const automatic = effective == null ? '' : String(effective)
+    let automatic = ''
+    if (effective != null) {
+      automatic = field === 'cache_pct' ? number(effective) : String(effective)
+    }
     let hint =
       origins[sourceFor(row, field)] ??
       (props.data.fixed_gateway ? t('Waiting for data') : t('API unavailable'))

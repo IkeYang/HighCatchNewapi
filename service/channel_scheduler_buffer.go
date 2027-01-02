@@ -105,6 +105,9 @@ func ScheduledResponseEventReplaySafe(root gjson.Result) bool {
 	}
 	for _, item := range items {
 		itemType := item.Get("type").String()
+		if itemType == "error" && FixedGateway() && item.Get("error").IsObject() && !item.Get("action").Exists() && !item.Get("arguments").Exists() {
+			continue
+		}
 		if itemType != "" && itemType != "message" && itemType != "reasoning" && itemType != "compaction" && itemType != "function_call" && itemType != "custom_tool_call" && itemType != "web_search_call" && itemType != "file_search_call" {
 			return false
 		}
@@ -121,7 +124,7 @@ func ScheduledResponseEventReplaySafe(root gjson.Result) bool {
 	switch eventType {
 	case "response.created", "response.in_progress", "response.completed", "response.done", "response.failed", "response.incomplete", "error":
 		return true
-	case "response.error", "server_error", "upstream_error", "rate_limit_error", "overloaded_error":
+	case "response.error", "response.cancelled", "response.canceled", "server_error", "upstream_error", "rate_limit_error", "overloaded_error":
 		// Only explicit failure events, after the output/action checks above.
 		return FixedGateway()
 	}
