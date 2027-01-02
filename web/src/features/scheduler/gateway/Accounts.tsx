@@ -151,6 +151,17 @@ export function Accounts(props: View & { now: number }) {
   }
   const verdict = (v?: Outcome) => (v == null ? '—' : <OutcomeText value={v} />)
   const plan = props.published
+  // A quality-only binding always prices its own key. Report a fallback
+  // only for a lane that normally receives its quote from the monitor.
+  const rateFallback =
+    plan?.warnings?.includes('direct_key_billing') &&
+    props.rows.some(
+      (r) =>
+        r.lane?.cost_status === 'supplier_api' &&
+        r.link &&
+        !r.link.quality_only &&
+        r.remote?.latest.rate == null
+    )
   function purchase(row: Row) {
     if (
       plan?.pricing_basis !== 'sub_rate_5' ||
@@ -165,7 +176,23 @@ export function Accounts(props: View & { now: number }) {
   function reason(r: Row) {
     if (r.lane?.short_quality?.standby) return word('low_sample')
     const why = r.lane?.short_quality?.state?.why
-    return why && why !== 'full' ? describe(why) : word(r.lane?.reason)
+    if (why && why !== 'full' && why !== 'normal') return describe(why)
+    const lane = r.lane
+    if (lane?.reason === 'zero_target' && lane.share === 0) {
+      const i = plan?.lanes?.findIndex(
+        (l) =>
+          l.channel_id === lane.channel_id &&
+          l.credential_revision === lane.credential_revision &&
+          l.actual_model === lane.actual_model
+      )
+      const basis = plan?.plan?.allocation_basis
+      if (i != null && i >= 0 && basis && !basis.fallback) {
+        const blocked = basis.blocked?.[i]
+        if (blocked) return word(blocked)
+      }
+      return t('No weight in this mix')
+    }
+    return word(lane?.reason)
   }
   const columns: StaticDataTableColumn<Row>[] = [
     {
@@ -759,7 +786,7 @@ export function Accounts(props: View & { now: number }) {
           )}
         </p>
       )}
-      {plan?.warnings?.includes('direct_key_billing') && (
+      {rateFallback && (
         <p role='status' className='text-xs text-amber-800 dark:text-amber-300'>
           {t(
             'Monitoring rates are missing or delayed. Some rates come directly from the supplier. No new quality scores were inferred.'

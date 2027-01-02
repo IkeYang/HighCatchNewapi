@@ -796,6 +796,38 @@ it('distinguishes an eligible handoff from an original share or a missing mappin
   expect(cells.getByText('No normal share')).toBeVisible()
 })
 
+it('explains zero allocations by credential and model even with healthy protection', () => {
+  const { props, refresh, button } = accounts()
+  const lane = props.rows[0].lane
+  if (!lane) throw new Error('missing lane')
+  Object.assign(lane, {
+    share: 0,
+    reason: 'zero_target',
+    credential_revision: 'current',
+    short_quality: { state: { h: 100, mode: 'live', why: 'normal' } },
+  })
+  const basis = { blocked: ['insufficient_cache', 'new'], fallback: false }
+  props.published = {
+    lanes: [{ ...lane, credential_revision: 'old' }, lane],
+    plan: { allocation_basis: basis },
+  } as unknown as View['published']
+  refresh()
+  const tr = button(/^#17/).closest('tr')
+  if (!tr) throw new Error('missing row')
+  const cells = within(tr)
+  expect(cells.getByText('New channel')).toBeVisible()
+  expect(cells.queryByText('Insufficient cache contribution')).toBeNull()
+  basis.blocked[1] = 'insufficient_cache'
+  refresh()
+  expect(cells.getByText('Insufficient cache contribution')).toBeVisible()
+  basis.fallback = true
+  refresh()
+  expect(cells.getByText('No weight in this mix')).toBeVisible()
+  lane.reason = 'technical_hold'
+  refresh()
+  expect(cells.getByText('Technical hold')).toBeVisible()
+})
+
 function accountInbox(state: string, open: boolean, writable = true) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -931,6 +963,33 @@ it('does not prompt on loss of the monitoring connection', async () => {
   await waitFor(() => expect(read).toHaveBeenCalled())
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(change).not.toHaveBeenCalled()
+})
+
+it('does not report independent pricing as a monitor outage or mask a genuine fallback', () => {
+  const { props, refresh } = accounts()
+  const [shared, other] = props.rows
+  if (!shared.link || !shared.lane || !other.lane || !shared.remote) {
+    throw new Error('missing pair')
+  }
+  props.published = {
+    warnings: ['direct_key_billing'],
+  } as unknown as View['published']
+  shared.link.quality_only = true
+  shared.lane.cost_status = 'supplier_api'
+  refresh()
+  const warning = /Monitoring rates are missing or delayed/
+  expect(screen.queryByText(warning)).toBeNull()
+  other.link = { ...shared.link, channel_id: 18, quality_only: false }
+  other.remote = {
+    ...shared.remote,
+    latest: { ...shared.remote.latest, rate: null },
+  }
+  other.lane.cost_status = 'supplier_api'
+  refresh()
+  expect(screen.getByText(warning)).toBeVisible()
+  other.remote.latest.rate = 0.083
+  refresh()
+  expect(screen.queryByText(warning)).toBeNull()
 })
 
 it('distinguishes a live supplier quote from an expired monitoring price', async () => {
